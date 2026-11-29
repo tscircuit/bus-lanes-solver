@@ -345,6 +345,15 @@ export function pairLengthReports(
   input: SimpleRouteJson,
   traces: Trace[],
 ): BusLengthReport[] {
+  const lengthMatchingPaths = input.buses
+    ?.flatMap((bus) => bus.lengthMatchingPaths ?? [])
+    .filter((path) =>
+      input.connections.some(
+        (connection) =>
+          connection.name === path.connectionName &&
+          connection.pointsToConnect.length > 2,
+      ),
+    )
   return busLengthReports(
     {
       ...input,
@@ -352,6 +361,7 @@ export function pairLengthReports(
         busId: `pair_${i}`,
         connectionNames: p.connectionNames,
         maxLengthSkew: p.lengthTolerance,
+        lengthMatchingPaths,
       })),
     },
     traces,

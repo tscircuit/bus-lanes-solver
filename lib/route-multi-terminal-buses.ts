@@ -7,7 +7,8 @@ import {
   getRouteViaSpanLayers,
 } from "@tscircuit/fanout-solver"
 import { distance } from "./geometry"
-import { busLengthReports } from "./route-lengths"
+import { pairCouplingReports } from "./pair-coupling"
+import { busLengthReports, pairLengthReports } from "./route-lengths"
 import { getSignalPathEndpoints } from "./measure-signal-path"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { selectBranchAttachment } from "./select-branch-attachment"
@@ -36,6 +37,9 @@ export function* routeMultiTerminalBuses(
       .filter((connection) => connection.pointsToConnect.length > 2)
       .map((connection) => connection.name),
   )
+  const branchedPairs = input.differentialPairs?.filter((pair) =>
+    pair.connectionNames.some((name) => branchedNames.has(name)),
+  )
   for (const bus of input.buses ?? []) {
     if (!bus.connectionNames.some((name) => branchedNames.has(name))) continue
     if (
@@ -55,11 +59,6 @@ export function* routeMultiTerminalBuses(
           )
       }
   }
-  for (const pair of input.differentialPairs ?? []) {
-    if (pair.connectionNames.some((name) => branchedNames.has(name)))
-      throw Error("Multi-terminal differential pairs are not supported")
-  }
-
   const padCounts = new Map<ComponentId, number>()
   for (const obstacle of input.obstacles) {
     if (!obstacle.componentId) continue
@@ -96,6 +95,16 @@ export function* routeMultiTerminalBuses(
     const paths = selectedPaths.map((path) =>
       getSignalPathEndpoints({ input, path }),
     )
+    if (
+      !paths.length &&
+      branchedNames.has(connection.name) &&
+      branchedPairs?.some((pair) =>
+        pair.connectionNames.includes(connection.name),
+      )
+    )
+      throw Error(
+        "A branched differential pair requires explicit source-to-load path endpoints",
+      )
     if (!paths.length) continue
     const { from, to } = paths[0]
     if (
@@ -175,9 +184,12 @@ export function* routeMultiTerminalBuses(
             return requested
           })
           .filter((bus) => bus.connectionNames.length > 0),
-        differentialPairs: input.differentialPairs?.filter((pair) =>
-          pair.connectionNames.every((name) => names.has(name)),
-        ),
+        differentialPairs:
+          terminalIndex === 1
+            ? input.differentialPairs?.filter((pair) =>
+                pair.connectionNames.every((name) => names.has(name)),
+              )
+            : [],
       }
       const solver = new BusLanesPipelineSolver(request, options)
       while (!solver.solved && !solver.failed) {
@@ -268,6 +280,17 @@ export function* routeMultiTerminalBuses(
     )
   ) {
     throw Error("Completed branch paths do not meet their length constraints")
+  }
+  if (branchedPairs?.length) {
+    const pairInput = { ...input, differentialPairs: branchedPairs }
+    if (pairLengthReports(pairInput, traces).some((report) => !report.matched))
+      throw Error("Completed differential pair exceeds its source-to-load skew")
+    if (
+      pairCouplingReports(pairInput, traces).some((report) => !report.matched)
+    )
+      throw Error(
+        "Completed differential pair does not meet its coupling constraints",
+      )
   }
   return traces
 }
