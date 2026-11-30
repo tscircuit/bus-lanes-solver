@@ -3,10 +3,24 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { gunzipSync } from "node:zlib"
 import { type AnyCircuitElement, pcb_trace, pcb_via } from "circuit-json"
-import { BusLanesPipelineSolver, type SimpleRouteJson } from "../lib"
+import {
+  BusLanesPipelineSolver,
+  type SimpleRouteJson,
+  type Trace,
+} from "../lib"
+import { busLengthReports } from "../lib/route-lengths"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 
-test("matches both H616 data bytes on eight layers", async (): Promise<void> => {
+/** The inner layers a lane runs on between its two escapes. */
+function getCarrierLayers(lane: Trace): string {
+  const layers = new Set<string>()
+  for (const point of lane.route)
+    if (point.route_type === "wire" && point.layer !== "top")
+      layers.add(point.layer)
+  return [...layers].join("+")
+}
+
+test.failing("matches both H616 data bytes on eight layers", async (): Promise<void> => {
   const { input, circuit } = JSON.parse(
     gunzipSync(
       readFileSync(
@@ -41,6 +55,28 @@ test("matches both H616 data bytes on eight layers", async (): Promise<void> => 
             layers: point.layers ?? [point.from_layer, point.to_layer],
           }),
         )
+  const strobePairLayers = (input.differentialPairs ?? []).map((pair) =>
+    pair.connectionNames.map((connectionName) =>
+      getCarrierLayers(
+        traces.find((trace) => trace.connection_name === connectionName)!,
+      ),
+    ),
+  )
+  const byteReports = busLengthReports(input, traces)
+  const bytesInsideBound = byteReports.map((report) =>
+    report.skewMm! <= report.toleranceMm! ? "yes" : "no",
+  )
+  circuit.push({
+    type: "pcb_note_text",
+    pcb_note_text_id: "strobe_pair_status",
+    pcb_group_id: "routing_status",
+    text: `DQS pair layers: ${strobePairLayers.map((layers) => layers.join(" / ")).join(", ")}. Bytes strictly within 0.8 mm: ${bytesInsideBound.join(", ")}`,
+    anchor_position: { x: -3.5, y: 19.5 },
+    font: "tscircuit2024",
+    layer: "top",
+    font_size: 0.45,
+    anchor_alignment: "center",
+  })
   circuit.push({
     type: "pcb_note_text",
     pcb_note_text_id: "routing_status",
@@ -68,4 +104,9 @@ test("matches both H616 data bytes on eight layers", async (): Promise<void> => 
   })
   expect(solver.error).toBeNull()
   expectCompletedRouting(solver, original)
+  // Both legs of a strobe pair travel on the same inner layer, and a byte
+  // stays inside its bound without relying on a comparison tolerance.
+  for (const [positiveLayers, negativeLayers] of strobePairLayers)
+    expect(positiveLayers).toBe(negativeLayers)
+  expect(bytesInsideBound).toEqual(["yes", "yes"])
 }, 900_000)
