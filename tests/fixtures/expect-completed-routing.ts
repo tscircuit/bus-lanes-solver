@@ -6,6 +6,7 @@ import {
 import {
   BusLanesPipelineSolver,
   type BusLanesSolver,
+  type Connection,
   type SimpleRouteJson,
 } from "../../lib"
 import { busLengthReports, pairLengthReports } from "../../lib/route-lengths"
@@ -16,16 +17,20 @@ import { sharedPairSpacingReports } from "../../lib/shared-pair-spacing"
 export function expectCompletedRouting(
   solver: BusLanesSolver | BusLanesPipelineSolver,
   original: SimpleRouteJson,
+  /** Connections of copper already on the board that the input does not list. */
+  suppliedConnections: Connection[] = [],
 ) {
   expect(solver.solved).toBe(true)
   expect(solver.failed).toBe(false)
   expect(solver.error).toBeNull()
   const input = solver.input
   const output = solver.getOutput()
-  const fixedConnections =
-    solver instanceof BusLanesPipelineSolver
+  const fixedConnections = [
+    ...(solver instanceof BusLanesPipelineSolver
       ? (solver.options.singleCarrier?.fixedConnections ?? [])
-      : []
+      : []),
+    ...suppliedConnections,
+  ]
   const native = {
     inputSrj: nativeValidationSrj({
       ...input,
