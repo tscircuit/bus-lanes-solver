@@ -62,6 +62,7 @@ import {
 import { busLengthReports } from "./route-lengths"
 import { spreadTuningLanes } from "./spread-tuning-lanes"
 import { matchSmoothLengths } from "./smooth-length-tuning"
+import { tuneLengthsWithDisplacement } from "./tune-lengths-with-displacement"
 import { tuneLengths } from "./length-tuning"
 import { layerColor } from "./layer-colors"
 
@@ -876,8 +877,48 @@ export class BusLanesSolver extends BaseSolver {
       this.phase = "route"
       return
     }
+    // Displacement measures every lane between its own ends, so buses matched
+    // along timing paths stay with the attempts above.
+    if (
+      this.options.smoothTuning &&
+      !original.some((trace) => trace.coupledSection) &&
+      !this.input.buses?.some((bus) => bus.lengthMatchingPaths?.length)
+    ) {
+      try {
+        this.matchWithDisplacement(original)
+        this.phase = "validate_output"
+        return
+      } catch (e) {
+        error = e
+      }
+    }
     this.fail("length_matching_failed", String(error))
     return
+  }
+  /** Last length-matching attempt for uncoupled lanes: the lanes missing the
+   * most length take room from unfinished neighbors, on any carrier layer
+   * their terminals reach. Connections adopt the layer their lane ends on. */
+  private matchWithDisplacement(original: Trace[]): void {
+    const input = this.input
+    const candidate = chamferOrdinaryCorners(input, original, this.fixed, 1.5)
+    const targets = minimumLengthTargets(input, candidate)
+    assertLengthTargets(input, targets)
+    this.traces = tuneLengthsWithDisplacement({
+      input,
+      traces: candidate,
+      targets,
+      terminalLayers: this.terminalLayers,
+    })
+    for (const trace of this.traces) {
+      const connection = input.connections.find(
+        (candidate) => candidate.name === trace.connection_name,
+      )!
+      for (const point of connection.pointsToConnect)
+        point.layer = (trace.route[0] as Wire).layer
+    }
+    this.traces = simplifyMatchedTraces(input, this.traces)
+    if (!routeAnglesAreConventional(this.traces))
+      throw Error("Length tuning introduced a sharp corner")
   }
   private validateOutput() {
     if (this.options.smoothTuning && !routeAnglesAreConventional(this.traces))

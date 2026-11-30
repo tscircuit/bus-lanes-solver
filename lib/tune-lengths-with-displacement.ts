@@ -1,0 +1,348 @@
+import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
+import { length } from "./geometry"
+import { GridVisibilitySearch } from "./grid-visibility"
+import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
+import { RouteConflictIndex } from "./route-conflict-index"
+import { fixedRouteLength } from "./route-lengths"
+import {
+  IncompleteLengthTuningError,
+  tuneSmoothLengths,
+} from "./smooth-length-tuning"
+import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
+import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
+
+const MAX_REROUTE_SEARCH_STEPS = 4000
+const MAX_TUNING_ORDERS = 64
+const CORNER_CHAMFER_RATIO = 1.5
+
+/** Position of a lane in the `traces` passed to the tuner. */
+type LaneIndex = number
+type LayerName = string
+
+interface DisplacementTuningContext {
+  input: SimpleRouteJson
+  /** Total planar length each lane must reach, fixed escapes included, in mm. */
+  targets: ReadonlyMap<ConnectionName, number>
+  /** Carrier layers each lane's terminals reach. */
+  terminalLayers: ReadonlyMap<ConnectionName, LayerName[]>
+  /** Copper of the input that no lane may move. */
+  fixed: ReturnType<typeof fixedCopper>
+  clearance: number
+  conflicts: RouteConflictIndex
+  /** Length each lane still lacks before tuning, in mm, by lane index. */
+  missingLengths: number[]
+  /** Lanes that stay as routed: already long enough, or a coupled rail. */
+  settledLanes: LaneIndex[]
+}
+
+/** One attempt to finish every lane in a given order. */
+interface TuningPass {
+  order: LaneIndex[]
+  routes: Trace[]
+  /** Lanes that reached their target, including those never moved. */
+  finished: Set<LaneIndex>
+  /** Lanes this pass lengthened, in the order they were finished. */
+  tuned: LaneIndex[]
+  /** First lane that could not be routed or tuned in this order. */
+  blocked: LaneIndex | null
+}
+
+function getLaneLayer(lane: Trace): LayerName {
+  return (lane.route[0] as Wire).layer
+}
+
+function getLaneWidth(lane: Trace): number {
+  return (lane.route[0] as Wire).width
+}
+
+/** Length the lane's carrier must reach, without its fixed escapes, in mm. */
+function getCarrierTarget(lane: Trace, ctx: DisplacementTuningContext): number {
+  const connectionName = lane.connection_name!
+  return (
+    ctx.targets.get(connectionName)! -
+    fixedRouteLength(ctx.input, connectionName)
+  )
+}
+
+function lanesOverlap(
+  lanes: { first: Trace; second: Trace },
+  ctx: DisplacementTuningContext,
+): boolean {
+  const { first, second } = lanes
+  if (getLaneLayer(first) !== getLaneLayer(second)) return false
+  const minimumSpacing =
+    (getLaneWidth(first) + getLaneWidth(second)) / 2 + ctx.clearance - 1e-8
+  return (
+    ctx.conflicts.firstConflict(first.route, second.route, minimumSpacing) !==
+    null
+  )
+}
+
+/** The routing problem of one lane alone on `layer`, among finished copper. */
+function getSingleLaneInput(
+  params: { pass: TuningPass; laneIndex: LaneIndex; layer: LayerName },
+  ctx: DisplacementTuningContext,
+): SimpleRouteJson {
+  const { pass, laneIndex, layer } = params
+  const connection = ctx.input.connections.find(
+    (candidate) => candidate.name === pass.routes[laneIndex].connection_name,
+  )!
+  return {
+    ...ctx.input,
+    connections: [
+      {
+        ...connection,
+        pointsToConnect: connection.pointsToConnect.map((point) => ({
+          ...point,
+          layer,
+        })) as typeof connection.pointsToConnect,
+      },
+    ],
+    traces: [
+      ...(ctx.input.traces ?? []),
+      ...[...pass.finished].map((finishedLane) => pass.routes[finishedLane]),
+    ],
+    buses: [],
+    differentialPairs: [],
+  }
+}
+
+/**
+ * Shortest clear path on `layer` around finished copper that still fits the
+ * lane's target length. Null when there is none.
+ */
+function rerouteLaneAroundFinishedCopper(
+  params: { pass: TuningPass; laneIndex: LaneIndex; layer: LayerName },
+  ctx: DisplacementTuningContext,
+): Trace | null {
+  const { pass, laneIndex, layer } = params
+  const lane = pass.routes[laneIndex]
+  const singleLaneInput = getSingleLaneInput(params, ctx)
+  const width = getLaneWidth(lane)
+  const hardCopper = [
+    ...ctx.fixed,
+    ...[...pass.finished].flatMap((finishedLane) =>
+      routeCopper(pass.routes[finishedLane]),
+    ),
+  ]
+  const scene = new VectorScene(
+    ctx.input,
+    singleLaneInput.connections[0],
+    width,
+    hardCopper,
+  )
+  const search = new GridVisibilitySearch(
+    scene,
+    lane.route[0],
+    lane.route.at(-1)!,
+    [],
+    0,
+    undefined,
+    {
+      maxLength: getCarrierTarget(lane, ctx),
+      paretoLength: true,
+      checkReachability: true,
+    },
+  )
+  try {
+    let steps = 0
+    while (
+      !search.solved &&
+      !search.failed &&
+      steps++ < MAX_REROUTE_SEARCH_STEPS
+    )
+      search.step()
+    if (!search.solved) return null
+    const rerouted: Trace = {
+      ...lane,
+      curvedSegments: undefined,
+      route: reduceOrdinaryTurns(search.result, scene).map((point) => ({
+        ...point,
+        route_type: "wire",
+        layer,
+        width,
+      })),
+    }
+    return chamferOrdinaryCorners(
+      singleLaneInput,
+      [rerouted],
+      hardCopper,
+      CORNER_CHAMFER_RATIO,
+    )[0]
+  } finally {
+    search.cancel()
+  }
+}
+
+/**
+ * The lane at its target length on `layer`, clear of finished copper. A lane
+ * on another layer, or one that a finished tuning pattern overlaps, is routed
+ * again first. Null when the layer has no room for it.
+ */
+function finishLaneOnLayer(
+  params: { pass: TuningPass; laneIndex: LaneIndex; layer: LayerName },
+  ctx: DisplacementTuningContext,
+): Trace | null {
+  const { pass, laneIndex, layer } = params
+  let lane: Trace | null = pass.routes[laneIndex]
+  const isDisplaced = pass.tuned.some((tunedLane) =>
+    lanesOverlap(
+      { first: pass.routes[laneIndex], second: pass.routes[tunedLane] },
+      ctx,
+    ),
+  )
+  if (getLaneLayer(lane) !== layer || isDisplaced) {
+    lane = rerouteLaneAroundFinishedCopper(params, ctx)
+  }
+  if (!lane) return null
+  const unfinishedLanes = pass.order.filter(
+    (otherLane) => otherLane !== laneIndex && !pass.finished.has(otherLane),
+  )
+  const connectionName = lane.connection_name!
+  try {
+    return tuneSmoothLengths(
+      getSingleLaneInput(params, ctx),
+      [lane],
+      new Map([[connectionName, ctx.targets.get(connectionName)!]]),
+      {
+        maxCandidates: 65536,
+        packMeanders: true,
+        // Prefer the tuning pattern that moves the fewest unfinished lanes.
+        candidateScore: (candidate) =>
+          unfinishedLanes.filter((otherLane) =>
+            lanesOverlap(
+              { first: candidate, second: pass.routes[otherLane] },
+              ctx,
+            ),
+          ).length,
+      },
+    )[0]
+  } catch (error) {
+    if (!(error instanceof IncompleteLengthTuningError)) throw error
+    return null
+  }
+}
+
+/** Length the lanes on `layer` still have to gain in this pass, in mm. */
+function getLayerTuningDemand(
+  params: { pass: TuningPass; layer: LayerName },
+  ctx: DisplacementTuningContext,
+): number {
+  let demand = 0
+  for (const [laneIndex, lane] of params.pass.routes.entries()) {
+    if (getLaneLayer(lane) === params.layer) {
+      demand += ctx.missingLengths[laneIndex]
+    }
+  }
+  return demand
+}
+
+/** Finishes the lanes in `order` and stops at the first one with no room. */
+function tuneLanesInOrder(
+  params: { traces: Trace[]; order: LaneIndex[] },
+  ctx: DisplacementTuningContext,
+): TuningPass {
+  const pass: TuningPass = {
+    order: params.order,
+    routes: [...params.traces],
+    finished: new Set(ctx.settledLanes),
+    tuned: [],
+    blocked: null,
+  }
+  for (const laneIndex of params.order) {
+    const ownLayer = getLaneLayer(pass.routes[laneIndex])
+    const otherLayers = (
+      ctx.terminalLayers.get(pass.routes[laneIndex].connection_name!) ?? []
+    )
+      .filter((layer) => layer !== ownLayer)
+      .sort(
+        (firstLayer, secondLayer) =>
+          getLayerTuningDemand({ pass, layer: firstLayer }, ctx) -
+          getLayerTuningDemand({ pass, layer: secondLayer }, ctx),
+      )
+    let finishedLane: Trace | null = null
+    for (const layer of [ownLayer, ...otherLayers]) {
+      finishedLane = finishLaneOnLayer({ pass, laneIndex, layer }, ctx)
+      if (finishedLane) break
+    }
+    if (!finishedLane) {
+      pass.blocked = laneIndex
+      return pass
+    }
+    pass.routes[laneIndex] = finishedLane
+    pass.finished.add(laneIndex)
+    pass.tuned.push(laneIndex)
+  }
+  return pass
+}
+
+/**
+ * Length matching for lanes whose added length does not fit beside their
+ * neighbors. Lanes are finished one at a time, largest missing length first:
+ * each is tuned against finished copper only, and an unfinished lane that a
+ * finished tuning pattern overlaps is routed again around it before its own
+ * turn, never beyond its own target. A lane with no room on its layer moves to
+ * another layer its terminals reach, least tuning demand first. A lane that
+ * finds no room at all is moved to the front and the order is tried again.
+ * Lanes already at their target and coupled rails stay put. The caller adopts
+ * the returned carrier layers. Lengths are planar board mm and include each
+ * lane's fixed escapes.
+ */
+export function tuneLengthsWithDisplacement(params: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  targets: ReadonlyMap<ConnectionName, number>
+  terminalLayers: ReadonlyMap<ConnectionName, LayerName[]>
+}): Trace[] {
+  const { input, traces, targets, terminalLayers } = params
+  const ctx: DisplacementTuningContext = {
+    input,
+    targets,
+    terminalLayers,
+    fixed: fixedCopper(input),
+    clearance:
+      input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075,
+    conflicts: new RouteConflictIndex(),
+    missingLengths: [],
+    settledLanes: [],
+  }
+  ctx.missingLengths = traces.map(
+    (lane) => getCarrierTarget(lane, ctx) - length(lane.route),
+  )
+  ctx.settledLanes = traces
+    .map((_, laneIndex) => laneIndex)
+    .filter(
+      (laneIndex) =>
+        traces[laneIndex].coupledSection ||
+        ctx.missingLengths[laneIndex] < 1e-8,
+    )
+
+  let order = traces
+    .map((_, laneIndex) => laneIndex)
+    .filter((laneIndex) => !ctx.settledLanes.includes(laneIndex))
+    .sort(
+      (firstLane, secondLane) =>
+        ctx.missingLengths[secondLane] - ctx.missingLengths[firstLane],
+    )
+  const attemptedOrders = new Set<string>()
+  let pass = tuneLanesInOrder({ traces, order }, ctx)
+  while (pass.blocked !== null && attemptedOrders.size < MAX_TUNING_ORDERS) {
+    attemptedOrders.add(order.join())
+    const blockedLane = pass.blocked
+    order = [
+      blockedLane,
+      ...order.filter((laneIndex) => laneIndex !== blockedLane),
+    ]
+    if (attemptedOrders.has(order.join())) break
+    pass = tuneLanesInOrder({ traces, order }, ctx)
+  }
+  if (pass.blocked !== null) {
+    throw new IncompleteLengthTuningError(
+      pass.routes,
+      order
+        .filter((laneIndex) => !pass.finished.has(laneIndex))
+        .map((laneIndex) => traces[laneIndex].connection_name!),
+    )
+  }
+  return pass.routes
+}

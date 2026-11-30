@@ -6,7 +6,7 @@ import { type AnyCircuitElement, pcb_trace, pcb_via } from "circuit-json"
 import { BusLanesPipelineSolver, type SimpleRouteJson } from "../lib"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 
-test.failing("matches both H616 data bytes on eight layers", async (): Promise<void> => {
+test("matches both H616 data bytes on eight layers", async (): Promise<void> => {
   const { input, circuit } = JSON.parse(
     gunzipSync(
       readFileSync(
