@@ -10,7 +10,7 @@ import {
 } from "../lib"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 
-test.failing("matches H616 address, control and clock on eight layers", async (): Promise<void> => {
+test("matches H616 address, control and clock on eight layers", async (): Promise<void> => {
   const { input, fixedConnections, circuit } = JSON.parse(
     gunzipSync(
       readFileSync(

@@ -877,16 +877,14 @@ export class BusLanesSolver extends BaseSolver {
       this.phase = "route"
       return
     }
-    // Displacement measures every lane between its own ends, so buses matched
-    // along timing paths stay with the attempts above.
     if (
       this.options.smoothTuning &&
-      !original.some((trace) => trace.coupledSection) &&
-      !this.input.buses?.some((bus) => bus.lengthMatchingPaths?.length)
+      !original.some((trace) => trace.coupledSection)
     ) {
       try {
         this.matchWithDisplacement(original)
-        this.phase = "validate_output"
+        // A displaced layout that misses a bound is one more failed attempt.
+        this.validateOutput()
         return
       } catch (e) {
         error = e

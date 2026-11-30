@@ -107,7 +107,7 @@
     "tests/h3-native-carrier-self-clearance.test.ts": 0,
     "tests/h3-native-carrier-source.test.ts": 21.2,
     "tests/h3-preloaded-byte.test.ts": 15.6,
-    "tests/h616-eight-layer-address-clock.test.ts": 600,
+    "tests/h616-eight-layer-address-clock.test.ts": 400,
     "tests/h616-eight-layer-data-bytes.test.ts": 20,
     "tests/h616-full-board-byte0.test.ts": 7.1,
     "tests/h616-preloaded-byte1.test.ts": 2.7,

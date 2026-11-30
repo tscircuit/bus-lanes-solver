@@ -199,11 +199,17 @@ function finishLaneOnLayer(
     (otherLane) => otherLane !== laneIndex && !pass.finished.has(otherLane),
   )
   const connectionName = lane.connection_name!
+  const singleLaneInput = getSingleLaneInput(params, ctx)
+  // Alone, the lane has no timing path, so its fixed escapes are measured
+  // from its own ends. The carrier still has to reach the same length.
+  const singleLaneTarget =
+    getCarrierTarget(lane, ctx) +
+    fixedRouteLength(singleLaneInput, connectionName)
   try {
     return tuneSmoothLengths(
-      getSingleLaneInput(params, ctx),
+      singleLaneInput,
       [lane],
-      new Map([[connectionName, ctx.targets.get(connectionName)!]]),
+      new Map([[connectionName, singleLaneTarget]]),
       {
         maxCandidates: 65536,
         packMeanders: true,
