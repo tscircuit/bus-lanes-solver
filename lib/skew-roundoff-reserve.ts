@@ -6,9 +6,11 @@ function reserveSkewRoundoff(limit: number): number {
   return limit - margin
 }
 
-/** Private targets for clearance-limited paired polygons, in board-world mm. Polygon cleanup and envelope
- * optimization use small geometric epsilons; reserve at most 1 nm inside each
- * requested skew bound so final copper also satisfies strict downstream checks.
+/** Private targets for clearance-limited paired polygons and length-only
+ * pairs of a length-matched bus, in board-world mm. Polygon cleanup, envelope
+ * optimization and length tuning use small epsilons; reserve at most 1 nm
+ * inside each requested skew bound so final copper also satisfies strict
+ * downstream checks.
  * Public input, output constraints and physical clearances remain unchanged. */
 export function withSkewRoundoffReserve(
   input: SimpleRouteJson,
@@ -18,9 +20,19 @@ export function withSkewRoundoffReserve(
   const affectedPairs = new Set(
     (input.differentialPairs ?? []).filter((pair) => {
       // Match BusLanesSolver.coupledPairs: length-only groups have no polygon.
+      // Inside a length-matched bus their lanes are still tuned, and land
+      // within the solver's own 1e-7 mm acceptance of the bound, which strict
+      // downstream checks reject. A length-only pair on its own is left as is.
       const isCoupledPair =
         pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined
-      if (!isCoupledPair) return false
+      if (!isCoupledPair)
+        return (input.buses ?? []).some(
+          (bus) =>
+            bus.maxLengthSkew !== undefined &&
+            pair.connectionNames.some((name) =>
+              bus.connectionNames.includes(name),
+            ),
+        )
       const gap = pair.traceGap ?? clearance
       return pair.connectionNames.some((name) => {
         const connection = input.connections.find(

@@ -1034,7 +1034,19 @@ export class BusLanesPipelineSolver extends BaseSolver {
     // Existing handoffs retain their manufactured copper and reachable layers.
     const terminalLayers = new Map<string, string[]>()
     this.hasNativeCarrierAlternatives = false
+    // Length-only partners are negotiated as two separate lanes, so a layer
+    // choice made per lane would split the pair across carrier layers.
+    const lengthOnlyPartners = new Set(
+      (this.routingInput.differentialPairs ?? [])
+        .filter(
+          (pair) =>
+            pair.traceGap === undefined &&
+            pair.maxUncoupledLength === undefined,
+        )
+        .flatMap((pair) => pair.connectionNames),
+    )
     for (const connection of this.routingInput.connections) {
+      if (lengthOnlyPartners.has(connection.name)) continue
       const explicitPadLayer = connection.pointsToConnect.every((point) =>
         this.routingInput.allowedLayers?.includes(point.layer),
       )

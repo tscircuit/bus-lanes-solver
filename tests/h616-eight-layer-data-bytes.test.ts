@@ -20,7 +20,7 @@ function getCarrierLayers(lane: Trace): string {
   return [...layers].join("+")
 }
 
-test.failing("matches both H616 data bytes on eight layers", async (): Promise<void> => {
+test("matches both H616 data bytes on eight layers", async (): Promise<void> => {
   const { input, circuit } = JSON.parse(
     gunzipSync(
       readFileSync(
