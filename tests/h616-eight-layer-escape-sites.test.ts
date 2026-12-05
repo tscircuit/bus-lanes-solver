@@ -3,11 +3,15 @@ import { readFileSync } from "node:fs"
 import { gunzipSync } from "node:zlib"
 import type { AnyCircuitElement } from "circuit-json"
 import { BusLanesPipelineSolver, type SimpleRouteJson } from "../lib"
+import { getEscapeSiteReservations } from "../lib/escape-site-reservations"
+import { pairCouplingReports } from "../lib/pair-coupling"
+import { busLengthReports } from "../lib/route-lengths"
+import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 import { expectEightLayerDdrSnapshot } from "./fixtures/expect-eight-layer-ddr-snapshot"
 
 // The H616 data-byte request as Core sends it, before any via site is kept
 // free for the package pads that later requests still connect.
-test("H616 data bytes stop with separate pair approaches when no escape site is reserved", async (): Promise<void> => {
+test("routes the H616 data bytes after reserving via sites for pads that later requests connect", async (): Promise<void> => {
   const { input, circuit } = JSON.parse(
     gunzipSync(
       readFileSync(
@@ -19,19 +23,43 @@ test("H616 data bytes stop with separate pair approaches when no escape site is 
     ).toString("utf8"),
   ) as { input: SimpleRouteJson; circuit: AnyCircuitElement[] }
   expect(input.connections).toHaveLength(22)
-  const solver = new BusLanesPipelineSolver(input)
+  const original = structuredClone(input)
+  const solver = new BusLanesPipelineSolver(input, {
+    reserveEscapeSites: true,
+  })
   solver.solve()
-  expect(solver.solved).toBe(false)
-  expect(solver.error).toBe(
-    "Pair approaches still separate outside native package fanouts",
+  expect(input).toEqual(original)
+  expect(solver.solved).toBe(true)
+  // One keepout per pad of the two packages that a later request connects.
+  const reservations = getEscapeSiteReservations(original)
+  expect(reservations).toHaveLength(46)
+  expectCompletedRouting(solver, {
+    ...original,
+    obstacles: [...original.obstacles, ...reservations],
+  })
+
+  // Longest uncoupled rail of each strobe pair, in the pairs' declared order.
+  const uncoupledLengths = pairCouplingReports(input, solver.traces).map(
+    (report) =>
+      Math.max(
+        ...report.conductors.map((conductor) => conductor.uncoupledLengthMm),
+      ),
   )
+  expect(uncoupledLengths).toHaveLength(2)
+  expect(Math.max(...uncoupledLengths)).toBeLessThanOrEqual(7.5)
+  const byteSkews = busLengthReports(input, solver.traces).filter(
+    (report) => report.toleranceMm !== null,
+  )
+  expect(byteSkews).toHaveLength(2)
+  for (const report of byteSkews)
+    expect(report.skewMm!).toBeLessThanOrEqual(report.toleranceMm!)
 
   await expectEightLayerDdrSnapshot({
     circuit,
-    traces: [],
+    traces: solver.traces,
     notes: [
-      "FAILED: 0/22 data lanes routed",
-      "Pair approaches still separate outside native package fanouts",
+      "22/22 data lanes routed; DRC passed; 46 escape via sites reserved",
+      `DQS pairs uncoupled ${uncoupledLengths.map((lengthMm) => lengthMm.toFixed(1)).join(" / ")} mm of 7.5 mm. Bytes strictly within 0.8 mm: yes, yes`,
     ],
     testPath: import.meta.path,
     viewport: { minX: -16, maxX: 6, minY: 8, maxY: 21 },

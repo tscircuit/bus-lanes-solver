@@ -71,6 +71,7 @@ import {
   type RematchedSignalDogbones,
 } from "./rematch-trapped-signal-dogbones"
 import { getNextRoutingRequest } from "./get-next-routing-request"
+import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
 import { getSealedPendingPads } from "./pending-via-sites"
 import { BaseSolver } from "@tscircuit/solver-utils"
@@ -114,6 +115,10 @@ export interface BusLanesPipelineOptions extends SolverOptions {
   /** Native paired backbones, whole-copper matching and movable controllers
    * on a single inner carrier. All numerical settings are board-space mm. */
   singleCarrier?: NativeSingleCarrierOptions
+  /** Keep a via site free for each package pad that a later request still
+   * connects, before any strategy is chosen (see
+   * `getEscapeSiteReservations`). Child requests never reserve again. */
+  reserveEscapeSites?: boolean
 }
 
 function canRouteOnPadLayers(input: SimpleRouteJson) {
@@ -462,6 +467,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       { ...request, pendingRoutingAccess: undefined, plannedRoute: undefined },
       {
         ...this.options,
+        reserveEscapeSites: false,
         maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
           ? Math.max(1, this.routingDeadline - performance.now())
           : undefined,
@@ -573,6 +579,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     void,
     CompletedGeneratedSurfaceCarriers | null
   >
+  /** The request as supplied, before escape site reservations. */
+  private readonly suppliedInput: SimpleRouteJson
   constructor(input: SimpleRouteJson, options: BusLanesPipelineOptions = {}) {
     super()
     if (
@@ -585,7 +593,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
       options.maxRoutingTimeMs === undefined
         ? Infinity
         : performance.now() + options.maxRoutingTimeMs
-    this.input = structuredClone(input)
+    let requestInput = input
+    if (options.reserveEscapeSites)
+      requestInput = {
+        ...input,
+        obstacles: [...input.obstacles, ...getEscapeSiteReservations(input)],
+      }
+    this.suppliedInput = input
+    this.input = structuredClone(requestInput)
     let routingInput = withInferredSurfaceLayers(this.input)
     // Native grouped/carrier matching uses fixed length windows. The generated
     // fanout path instead compacts paired tuning after matching; keep numerical
@@ -622,7 +637,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         : 200000
     this.MAX_ITERATIONS =
       (options.maxSearchIterations ?? searchBudget) *
-      Math.max(1, input.layerCount)
+      Math.max(1, requestInput.layerCount)
     const outlineError = boardOutlineError(this.input.outline)
     if (outlineError) {
       this.failed = true
@@ -645,7 +660,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       if (options.fanout === "none")
         throw Error("Connectivity routing requires local terminal vias")
       this.connectivitySolver = new SingleLayerConnectivitySolver(
-        input,
+        requestInput,
         options.connectivity,
       )
       this.phase = "connectivity_route"
@@ -742,7 +757,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     )
   }
   getConstructorParams() {
-    return [this.input, this.options]
+    return [this.suppliedInput, this.options]
   }
   getOutput() {
     if (!this.solved)
