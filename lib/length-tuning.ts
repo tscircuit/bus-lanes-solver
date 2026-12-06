@@ -154,8 +154,13 @@ export function tuneLengths(
 
 /** Returning arms must retain clearance; adjacent monotone corner geometry
  * belongs to the same uninterrupted copper body. */
-export function tuningPathIsSelfClear(path: Point[], required: number) {
+export function tuningPathIsSelfClear(
+  path: Point[],
+  required: number,
+): boolean {
   const cumulative = [0]
+  const forwardFrames = [false]
+  let octilinear = true
   const turning = [0]
   const unsafeBends = [0]
   for (let i = 1; i < path.length - 1; i++) {
@@ -178,8 +183,15 @@ export function tuningPathIsSelfClear(path: Point[], required: number) {
         Number(angle > Math.PI / 8 + 1e-8 || radius < required / 2 - 1e-8),
     )
   }
-  for (let i = 1; i < path.length; i++)
+  for (let i = 1; i < path.length; i++) {
     cumulative.push(cumulative[i - 1] + distance(path[i - 1], path[i]))
+    const dx = Math.abs(path[i].x - path[i - 1].x)
+    const dy = Math.abs(path[i].y - path[i - 1].y)
+    if (Math.min(dx, dy) > 1e-8 && Math.abs(dx - dy) > 1e-8) octilinear = false
+  }
+  // Sampled tuning arcs retain their radius/turn checks. Grid bends also
+  // need the diagonal frame, since their legs can straddle a board axis.
+  if (octilinear) forwardFrames.push(true)
   const pairIsClear = (i: number, j: number) => {
     const a = path[i],
       b = path[i + 1],
@@ -209,21 +221,27 @@ export function tuningPathIsSelfClear(path: Point[], required: number) {
     )
       return true
     if (separation >= required - 1e-8) return true
-    let sx = 0,
-      sy = 0
-    for (let k = i; k <= j; k++) {
-      const dx = path[k + 1].x - path[k].x,
-        dy = path[k + 1].y - path[k].y
-      if (Math.abs(dx) > 1e-8) {
-        if (sx && sx !== Math.sign(dx)) return false
-        sx = Math.sign(dx)
+    // Test both axes of the octilinear routing grid.
+    for (const diagonal of forwardFrames) {
+      let sx = 0,
+        sy = 0,
+        monotone = true
+      for (let k = i; k <= j; k++) {
+        let dx = path[k + 1].x - path[k].x,
+          dy = path[k + 1].y - path[k].y
+        if (diagonal) [dx, dy] = [dx + dy, dx - dy]
+        if (Math.abs(dx) > 1e-8) {
+          if (sx && sx !== Math.sign(dx)) monotone = false
+          sx = Math.sign(dx)
+        }
+        if (Math.abs(dy) > 1e-8) {
+          if (sy && sy !== Math.sign(dy)) monotone = false
+          sy = Math.sign(dy)
+        }
       }
-      if (Math.abs(dy) > 1e-8) {
-        if (sy && sy !== Math.sign(dy)) return false
-        sy = Math.sign(dy)
-      }
+      if (monotone) return true
     }
-    return true
+    return false
   }
   const padding = Math.max(required, 1e-9)
   if (path.length > 64) {
