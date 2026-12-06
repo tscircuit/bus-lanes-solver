@@ -4,26 +4,57 @@ import type { Trace, Wire } from "./types"
 /** Include collinear approach copper that already continues the paired trunk.
  * Only redundant vertices/section boundaries change; copper does not move. */
 export function extendCoupledSectionEnds(traces: Trace[]): Trace[] {
-  if (traces.length !== 2 || traces.some((t) => !t.coupledSection))
+  if (traces.length !== 2) return traces
+  const firstSection = traces[0]?.coupledSection
+  const secondSection = traces[1]?.coupledSection
+  if (!firstSection || !secondSection) return traces
+  const ends = [firstSection[1], secondSection[1]]
+  const endWires: Wire[] = []
+  const directions: { x: number; y: number }[] = []
+  for (let i = 0; i < 2; i++) {
+    const trace = traces[i]
+    const endIndex = ends[i]
+    if (!trace || endIndex === undefined || endIndex < 1) return traces
+    const prevPoint = trace.route[endIndex - 1]
+    const endPoint = trace.route[endIndex]
+    if (
+      !prevPoint ||
+      !endPoint ||
+      prevPoint.route_type !== "wire" ||
+      endPoint.route_type !== "wire"
+    )
+      return traces
+    const segLength = distance(prevPoint, endPoint)
+    if (segLength <= 1e-8) return traces
+    endWires.push(endPoint)
+    directions.push({
+      x: (endPoint.x - prevPoint.x) / segLength,
+      y: (endPoint.y - prevPoint.y) / segLength,
+    })
+  }
+  const firstDir = directions[0]
+  const secondDir = directions[1]
+  if (!firstDir || !secondDir || distance(firstDir, secondDir) > 1e-7)
     return traces
-  const ends = traces.map((t) => t.coupledSection![1])
-  const points = traces.map((t, i) => t.route[ends[i]])
-  const directions = traces.map((t, i) => {
-    const a = t.route[ends[i] - 1],
-      b = points[i],
-      d = distance(a, b)
-    return { x: (b.x - a.x) / d, y: (b.y - a.y) / d }
-  })
-  if (distance(directions[0], directions[1]) > 1e-7) return traces
-  const direction = directions[0]
   const spans = traces.map((t, i) => {
+    const origin = endWires[i]
+    const endIndex = ends[i]
+    if (!origin || endIndex === undefined) return 0
     let span = 0
-    for (let k = ends[i] + 1; k < t.route.length; k++) {
-      const p = t.route[k],
-        dx = p.x - points[i].x,
-        dy = p.y - points[i].y
-      const along = dx * direction.x + dy * direction.y
-      if (Math.abs(dx * direction.y - dy * direction.x) > 1e-8 || along < span)
+    for (let k = endIndex + 1; k < t.route.length; k++) {
+      const step = t.route[k]
+      if (
+        !step ||
+        step.route_type !== "wire" ||
+        step.layer !== origin.layer ||
+        Math.abs(step.width - origin.width) > 1e-8 ||
+        t.curvedSegments?.includes(k)
+      )
+        break
+      const dx = step.x - origin.x
+      const dy = step.y - origin.y
+      const along = dx * firstDir.x + dy * firstDir.y
+      if (Math.abs(dx * firstDir.y - dy * firstDir.x) > 1e-8 || along < span)
         break
       span = along
     }
@@ -32,18 +63,30 @@ export function extendCoupledSectionEnds(traces: Trace[]): Trace[] {
   const advance = Math.min(...spans)
   if (advance < 1e-8) return traces
   return traces.map((t, i) => {
-    const endpoint = {
-      ...points[i],
-      x: points[i].x + direction.x * advance,
-      y: points[i].y + direction.y * advance,
-    } as Wire
-    let tail = ends[i] + 1
+    const origin = endWires[i]
+    const endIndex = ends[i]
+    if (!origin || endIndex === undefined) return t
+    const endpoint: Wire = {
+      ...origin,
+      x: origin.x + firstDir.x * advance,
+      y: origin.y + firstDir.y * advance,
+    }
+    let tail = endIndex + 1
     while (tail < t.route.length) {
-      const dx = t.route[tail].x - points[i].x,
-        dy = t.route[tail].y - points[i].y
+      const step = t.route[tail]
       if (
-        Math.abs(dx * direction.y - dy * direction.x) > 1e-8 ||
-        dx * direction.x + dy * direction.y > advance + 1e-8
+        !step ||
+        step.route_type !== "wire" ||
+        step.layer !== origin.layer ||
+        Math.abs(step.width - origin.width) > 1e-8 ||
+        t.curvedSegments?.includes(tail)
+      )
+        break
+      const dx = step.x - origin.x
+      const dy = step.y - origin.y
+      if (
+        Math.abs(dx * firstDir.y - dy * firstDir.x) > 1e-8 ||
+        dx * firstDir.x + dy * firstDir.y > advance + 1e-8
       )
         break
       tail++
@@ -51,9 +94,9 @@ export function extendCoupledSectionEnds(traces: Trace[]): Trace[] {
     return {
       ...t,
       curvedSegments: t.curvedSegments
-        ?.filter((n) => n <= ends[i] || n >= tail)
-        .map((n) => (n >= tail ? n - (tail - ends[i] - 1) : n)),
-      route: [...t.route.slice(0, ends[i]), endpoint, ...t.route.slice(tail)],
+        ?.filter((n) => n <= endIndex || n >= tail)
+        .map((n) => (n >= tail ? n - (tail - endIndex - 1) : n)),
+      route: [...t.route.slice(0, endIndex), endpoint, ...t.route.slice(tail)],
     }
   })
 }
