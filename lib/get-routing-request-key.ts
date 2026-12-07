@@ -7,8 +7,6 @@ const requestCollections = new Set([
   "connections",
   "buses",
   "differentialPairs",
-  "pendingRoutingAccess",
-  "plannedRoute",
 ])
 
 /** Identifies a routing problem: its rules, pads, supplied copper, the
@@ -38,7 +36,12 @@ export function getRoutingRequestKey(
     input.connections,
     input.buses ?? [],
     input.differentialPairs ?? [],
-    input.pendingRoutingAccess ?? [],
-    { ...options, maxRoutingTimeMs: undefined },
+    options.laterRoutingRequests ?? [],
+    {
+      ...options,
+      laterRoutingRequests: undefined,
+      plannedRoute: undefined,
+      maxRoutingTimeMs: undefined,
+    },
   ])
 }

@@ -86,6 +86,7 @@ import {
 import type {
   Connection,
   ConnectionName,
+  LaterRoutingRequest,
   Obstacle,
   PcbPortId,
   PlannedRoute,
@@ -119,6 +120,13 @@ export interface BusLanesPipelineOptions extends SolverOptions {
    * connects, before any strategy is chosen (see
    * `getEscapeSiteReservations`). Child requests never reserve again. */
   reserveEscapeSites?: boolean
+  /** The routing requests that follow this one on the same board, in their
+   * order. The solver keeps the pads they start from reachable and plans the
+   * buses of the first one (see `nextRequestPlannedRoute`). */
+  laterRoutingRequests?: LaterRoutingRequest[]
+  /** The `nextRequestPlannedRoute` of the previous request on this board,
+   * handed over unchanged. Used only when its key is this request's key. */
+  plannedRoute?: PlannedRoute
 }
 
 function canRouteOnPadLayers(input: SimpleRouteJson) {
@@ -164,9 +172,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private nativeGroupsActive = false
   private acceptedTraces?: Trace[]
   /** The route this request planned for the next one on its board, once
-   * solved. The caller hands it to that request as `plannedRoute`. */
+   * solved. The caller hands it to that request as its `plannedRoute` option. */
   nextRequestPlannedRoute?: PlannedRoute
-  /** `input.plannedRoute`, when it was planned for exactly this request. */
+  /** `options.plannedRoute`, when it was planned for exactly this request. */
   private plannedTraces?: Trace[]
   private nextRequestPlanning?: Generator<void, void>
   private envelopeOptimization?: Generator<void, void>
@@ -439,7 +447,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       throw Error("Final pad-to-pad signal geometry is invalid")
     this.traces = structuredClone(this.acceptedTraces)
     this.stats = { ...this.stats, optimizationStoppedEarly: early }
-    if (!early && this.input.pendingRoutingAccess?.[0]?.buses?.length) {
+    if (!early && this.options.laterRoutingRequests?.[0]?.buses?.length) {
       this.nextRequestPlanning = this.planNextRequest()
       this.phase = "plan_next_request"
       return
@@ -463,16 +471,15 @@ export class BusLanesPipelineSolver extends BaseSolver {
     request: SimpleRouteJson,
     maxIterations = Infinity,
   ): Generator<void, BusLanesPipelineSolver | null> {
-    const solver = new BusLanesPipelineSolver(
-      { ...request, pendingRoutingAccess: undefined, plannedRoute: undefined },
-      {
-        ...this.options,
-        reserveEscapeSites: false,
-        maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
-          ? Math.max(1, this.routingDeadline - performance.now())
-          : undefined,
-      },
-    )
+    const solver = new BusLanesPipelineSolver(request, {
+      ...this.options,
+      laterRoutingRequests: undefined,
+      plannedRoute: undefined,
+      reserveEscapeSites: false,
+      maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
+        ? Math.max(1, this.routingDeadline - performance.now())
+        : undefined,
+    })
     solver.MAX_ITERATIONS = Math.min(solver.MAX_ITERATIONS, maxIterations)
     this.MAX_ITERATIONS += solver.MAX_ITERATIONS
     while (!solver.solved && !solver.failed) {
@@ -487,9 +494,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
    * starts from, one via site of that pad is kept out of both: the next bus
    * is planned again and this bus is rerouted around the plan. */
   private *planNextRequest(): Generator<void, void> {
-    const [next, ...later] = this.input.pendingRoutingAccess!
+    const [next, ...later] = this.options.laterRoutingRequests ?? []
+    if (!next) throw Error("There is no later routing request to plan")
     const plain = yield* this.routeChild(
       getNextRoutingRequest(this.input, {
+        laterRoutingRequest: next,
         ownTraces: this.traces,
         keepouts: [],
       }),
@@ -504,16 +513,22 @@ export class BusLanesPipelineSolver extends BaseSolver {
       const sealed = getSealedPendingPads(
         {
           ...this.input,
-          connections: [...this.input.connections, ...next!.connections],
-          pendingRoutingAccess: later,
+          connections: [...this.input.connections, ...next.connections],
         },
-        [...ownTraces, ...plannedTraces],
+        {
+          laterRoutingRequests: later,
+          traces: [...ownTraces, ...plannedTraces],
+        },
       )
       if (!sealed.length) break
       keepouts.push(...sealed.flatMap((pad) => pad.viaSiteKeepouts))
       protectedPcbPortIds.push(...sealed.map((pad) => pad.pcb_port_id))
       const protectedPlan = yield* this.routeChild(
-        getNextRoutingRequest(this.input, { ownTraces: [], keepouts }),
+        getNextRoutingRequest(this.input, {
+          laterRoutingRequest: next,
+          ownTraces: [],
+          keepouts,
+        }),
         maxIterations,
       )
       const reroute =
@@ -541,8 +556,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.traces = ownTraces
     this.nextRequestPlannedRoute = {
       requestKey: getRoutingRequestKey(
-        getNextRoutingRequest(this.input, { ownTraces, keepouts: [] }),
-        this.options,
+        getNextRoutingRequest(this.input, {
+          laterRoutingRequest: next,
+          ownTraces,
+          keepouts: [],
+        }),
+        { ...this.options, laterRoutingRequests: later },
       ),
       traces: plannedTraces,
     }
@@ -620,7 +639,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.routingInput = routingInput
     this.options = { smoothTuning: true, denseSearch: true, ...options }
     this.stats = { carrierStrategy: this.carrierStrategy.name }
-    const plannedRoute = this.input.plannedRoute
+    const plannedRoute = this.options.plannedRoute
     if (
       plannedRoute &&
       plannedRoute.requestKey === getRoutingRequestKey(this.input, this.options)
@@ -798,6 +817,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
       : 0
     return {
       ...this.options,
+      laterRoutingRequests: undefined,
+      plannedRoute: undefined,
       analyticFallback:
         this.options.analyticFallback ||
         (this.carrierStrategy.name === "native_fallback" &&

@@ -1,23 +1,29 @@
 import { applyDrcTolerances } from "./apply-drc-tolerances"
-import type { Obstacle, SimpleRouteJson, Trace } from "./types"
+import type {
+  LaterRoutingRequest,
+  Obstacle,
+  SimpleRouteJson,
+  Trace,
+} from "./types"
 
-/** The request after `input`: its first pending request under that request's
- * DRC tolerances, on the board `ownTraces` leave, with `keepouts` added to its
- * obstacles. */
+/** The input of `laterRoutingRequest`, the request after `input`: its
+ * connections and buses under its own DRC tolerances, on the board
+ * `ownTraces` leave, with `keepouts` added to its obstacles. */
 export function getNextRoutingRequest(
   input: SimpleRouteJson,
-  params: { ownTraces: Trace[]; keepouts: Obstacle[] },
+  params: {
+    laterRoutingRequest: LaterRoutingRequest
+    ownTraces: Trace[]
+    keepouts: Obstacle[]
+  },
 ): SimpleRouteJson {
-  const [next, ...later] = input.pendingRoutingAccess ?? []
-  if (!next) throw Error("The request lists no later routing request")
+  const { laterRoutingRequest, ownTraces, keepouts } = params
   return {
-    ...applyDrcTolerances(input, next.drcTolerances),
-    connections: next.connections,
-    buses: next.buses,
+    ...applyDrcTolerances(input, laterRoutingRequest.drcTolerances),
+    connections: laterRoutingRequest.connections,
+    buses: laterRoutingRequest.buses,
     differentialPairs: undefined,
-    obstacles: [...input.obstacles, ...params.keepouts],
-    traces: [...(input.traces ?? []), ...params.ownTraces],
-    pendingRoutingAccess: later,
-    plannedRoute: undefined,
+    obstacles: [...input.obstacles, ...keepouts],
+    traces: [...(input.traces ?? []), ...ownTraces],
   }
 }

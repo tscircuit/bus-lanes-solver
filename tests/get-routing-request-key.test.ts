@@ -42,12 +42,12 @@ test("a routing request key names the problem, not how it is labelled", (): void
   }))
   expect(
     getRoutingRequestKey(
+      { ...request, traces: relabeled },
       {
-        ...request,
-        traces: relabeled,
+        ...options,
+        maxRoutingTimeMs: 5_000,
         plannedRoute: { requestKey: key, traces: [wire("next", 2)] },
       },
-      { ...options, maxRoutingTimeMs: 5_000 },
     ),
   ).toBe(key)
 
@@ -68,9 +68,9 @@ test("a routing request key names the problem, not how it is labelled", (): void
   ).not.toBe(key)
   expect(getRoutingRequestKey(request, { smoothTuning: false })).not.toBe(key)
   expect(
-    getRoutingRequestKey(
-      { ...request, pendingRoutingAccess: [{ connections: [] }] },
-      options,
-    ),
+    getRoutingRequestKey(request, {
+      ...options,
+      laterRoutingRequests: [{ connections: [] }],
+    }),
   ).not.toBe(key)
 })

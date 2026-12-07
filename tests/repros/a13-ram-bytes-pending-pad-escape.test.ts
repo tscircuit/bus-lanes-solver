@@ -13,7 +13,7 @@ import {
   type Connection,
   type SimpleRouteJson,
 } from "../../lib"
-import type { Terminal } from "../../lib/types"
+import type { LaterRoutingRequest, Terminal } from "../../lib/types"
 import { nativeValidationSrj } from "../fixtures/expect-completed-routing"
 import { getPadEscape } from "../../lib/pad-escape"
 
@@ -21,8 +21,8 @@ type SealedPad = { connection: Connection; terminal: Terminal }
 
 // Olimex A13 DDR3, Core's `routing` attempt: the request Core hands to the
 // solver for the first RAM-side data byte, with both CPU-side bytes supplied
-// as traces and the two later phases (second RAM byte, then everything else)
-// listed in `pendingRoutingAccess`. Board coordinates in mm, +X right, +Y up.
+// as traces, and the two later phases (second RAM byte, then everything else)
+// as its later routing requests. Board coordinates in mm, +X right, +Y up.
 // The RAM (U200) is on the left and the A13 (U100) on the right.
 const fixtureUrl = (name: string): URL =>
   new URL(
@@ -34,14 +34,20 @@ const ramByte0Request = JSON.parse(
     readFileSync(fixtureUrl("ram-byte0-request.srj.json.gz")),
   ).toString(),
 ) as SimpleRouteJson
+const laterRoutingRequests = JSON.parse(
+  gunzipSync(
+    readFileSync(fixtureUrl("later-routing-requests.json.gz")),
+  ).toString(),
+) as LaterRoutingRequest[]
 const fixedConnections = JSON.parse(
   readFileSync(fixtureUrl("fixed-connections.json"), "utf8"),
 ) as Connection[]
 
 test("A13 RAM bytes leave every pad of the remaining phase an escape", async (): Promise<void> => {
-  const [ramByte1Phase, remainingPhase] = ramByte0Request.pendingRoutingAccess!
-  // Core hands each phase request to the solver without options.
-  const first = new BusLanesPipelineSolver(ramByte0Request)
+  const [ramByte1Phase, remainingPhase] = laterRoutingRequests
+  const first = new BusLanesPipelineSolver(ramByte0Request, {
+    laterRoutingRequests,
+  })
   first.solve()
   expect(first.error).toBeNull()
   expect(first.solved).toBe(true)
@@ -51,11 +57,12 @@ test("A13 RAM bytes leave every pad of the remaining phase an escape", async ():
     connections: ramByte1Phase!.connections,
     buses: ramByte1Phase!.buses,
     traces: first.getOutput().traces,
-    pendingRoutingAccess: [remainingPhase!],
+  }
+  const second = new BusLanesPipelineSolver(ramByte1Request, {
+    laterRoutingRequests: [remainingPhase!],
     // Core hands the first byte's plan to the request it was made for.
     plannedRoute: first.nextRequestPlannedRoute,
-  }
-  const second = new BusLanesPipelineSolver(ramByte1Request)
+  })
   second.solve()
   expect(second.error).toBeNull()
   expect(second.solved).toBe(true)

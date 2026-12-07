@@ -112,20 +112,15 @@ export interface SimpleRouteJson {
     traceGap?: number
     maxUncoupledLength?: number
   }>
-  /** Connections, buses and DRC tolerances of the later routing requests on
-   * this board, in their order. Obstacles and fixed copper come from this
-   * request. */
-  pendingRoutingAccess?: PendingRoutingAccess[]
-  /** The route the previous request on this board planned for this one. The
-   * caller hands it over unchanged; it is used only when its key is this
-   * request's key. */
-  plannedRoute?: PlannedRoute
 }
-export type PendingRoutingAccess = Pick<
+/** A routing request that follows another on the same board: the connections
+ * and buses it will route. Its obstacles and fixed copper are the earlier
+ * request's, plus what is routed until then. */
+export type LaterRoutingRequest = Pick<
   SimpleRouteJson,
   "connections" | "buses"
 > & {
-  /** Tolerances of that request which differ from this request's. */
+  /** Tolerances of this request which differ from the earlier request's. */
   drcTolerances?: RoutingDrcTolerances
 }
 export type RoutingDrcTolerances = Partial<

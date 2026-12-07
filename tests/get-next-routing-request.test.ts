@@ -3,7 +3,7 @@ import { getNextRoutingRequest } from "../lib/get-next-routing-request"
 import { getRoutingRequestKey } from "../lib/get-routing-request-key"
 import type {
   Connection,
-  PendingRoutingAccess,
+  LaterRoutingRequest,
   SimpleRouteJson,
   Trace,
 } from "../lib/types"
@@ -30,7 +30,7 @@ const ownTraces: Trace[] = [
 
 // Board coordinates in mm. The next request routes wider traces with more
 // pad clearance; the one after it sets no tolerance of its own.
-const nextAccess: PendingRoutingAccess = {
+const nextRequest: LaterRoutingRequest = {
   connections: [connection("next", 1)],
   drcTolerances: {
     minTraceWidth: 0.2,
@@ -38,7 +38,7 @@ const nextAccess: PendingRoutingAccess = {
     minViaPadDiameter: undefined,
   },
 }
-const lastAccess: PendingRoutingAccess = {
+const lastRequest: LaterRoutingRequest = {
   connections: [connection("last", 2)],
 }
 const request: SimpleRouteJson = {
@@ -49,33 +49,36 @@ const request: SimpleRouteJson = {
   bounds: { minX: -1, maxX: 6, minY: -1, maxY: 3 },
   obstacles: [],
   connections: [connection("current", 0)],
-  pendingRoutingAccess: [nextAccess, lastAccess],
 }
 
 test("the next routing request is planned under its own DRC tolerances", (): void => {
-  const planned = getNextRoutingRequest(request, { ownTraces, keepouts: [] })
+  const planned = getNextRoutingRequest(request, {
+    laterRoutingRequest: nextRequest,
+    ownTraces,
+    keepouts: [],
+  })
 
-  expect(planned.connections).toEqual(nextAccess.connections)
+  expect(planned.connections).toEqual(nextRequest.connections)
   expect(planned.traces).toEqual(ownTraces)
-  expect(planned.pendingRoutingAccess).toEqual([lastAccess])
   expect(planned.minTraceWidth).toBe(0.2)
   expect(planned.minTraceToPadEdgeClearance).toBe(0.15)
   // A tolerance the next request leaves unset keeps this request's value.
   expect(planned.minViaPadDiameter).toBe(0.3)
 
-  // The caller sends the next request with those tolerances applied, so a
-  // route planned for it carries that request's key.
+  // The caller sends the next request with those tolerances applied and the
+  // requests after it as an option, so a route planned for it carries that
+  // request's key.
   const sent: SimpleRouteJson = {
     ...request,
     minTraceWidth: 0.2,
     minTraceToPadEdgeClearance: 0.15,
-    connections: nextAccess.connections,
+    connections: nextRequest.connections,
     traces: ownTraces,
-    pendingRoutingAccess: [lastAccess],
   }
-  const plannedKey = getRoutingRequestKey(planned, {})
-  expect(getRoutingRequestKey(sent, {})).toBe(plannedKey)
-  expect(getRoutingRequestKey({ ...sent, minTraceWidth: 0.1 }, {})).not.toBe(
-    plannedKey,
-  )
+  const laterOptions = { laterRoutingRequests: [lastRequest] }
+  const plannedKey = getRoutingRequestKey(planned, laterOptions)
+  expect(getRoutingRequestKey(sent, laterOptions)).toBe(plannedKey)
+  expect(
+    getRoutingRequestKey({ ...sent, minTraceWidth: 0.1 }, laterOptions),
+  ).not.toBe(plannedKey)
 })

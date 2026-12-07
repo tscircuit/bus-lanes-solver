@@ -8,6 +8,7 @@ import {
 import { distance } from "./geometry"
 import { getPadEscape } from "./pad-escape"
 import type {
+  LaterRoutingRequest,
   Obstacle,
   PcbPortId,
   Point,
@@ -108,8 +109,6 @@ const requestCollections = new Set([
   "connections",
   "buses",
   "differentialPairs",
-  "pendingRoutingAccess",
-  "plannedRoute",
 ])
 
 /** Via sites of one pending pad: those the solver's own expanded signal site
@@ -456,13 +455,14 @@ export type SealedPendingPad = {
   viaSiteKeepouts: Obstacle[]
 }
 
-/** Pads of `input.pendingRoutingAccess` that `traces` seal: they block every
- * via site the pad had and leave it no way out on its own layer. Pads on the
- * via target layer need no via and are never sealed. */
+/** Pads of `laterRoutingRequests` that `traces` seal on the board of `input`:
+ * they block every via site the pad had and leave it no way out on its own
+ * layer. Pads on the via target layer need no via and are never sealed. */
 export function getSealedPendingPads(
   input: SimpleRouteJson,
-  traces: Trace[],
+  params: { laterRoutingRequests: LaterRoutingRequest[]; traces: Trace[] },
 ): SealedPendingPad[] {
+  const { laterRoutingRequests, traces } = params
   const targetLayer = getCopperLayerNames(input.layerCount).at(-1)!
   const supplied = fixedCopper({ ...input, obstacles: [] })
   const routed = traces.flatMap(routeCopper)
@@ -472,7 +472,7 @@ export function getSealedPendingPads(
     ),
   )
   const sealed: SealedPendingPad[] = []
-  for (const pending of input.pendingRoutingAccess ?? []) {
+  for (const pending of laterRoutingRequests) {
     // A later request reaches its pads under its own tolerances.
     const pendingInput = applyDrcTolerances(input, pending.drcTolerances)
     const clearance =
