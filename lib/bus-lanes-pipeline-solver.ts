@@ -1,4 +1,8 @@
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
+import {
+  getLengthOnlyPairsOfMatchedBuses,
+  getSharedLayersOfLengthOnlyPairs,
+} from "./length-only-pairs-of-matched-buses"
 import { nativeGroupsEligible, routeNativeGroups } from "./route-native-groups"
 import {
   pinnedNativeBusesEligible,
@@ -16,6 +20,7 @@ import {
 import { withInferredSurfaceLayers } from "./effective-carrier-layers"
 import { withSkewRoundoffReserve } from "./skew-roundoff-reserve"
 import { initialSignalDogbones } from "./initial-signal-dogbones"
+import { resiteUncoupledPairDogbones } from "./resite-uncoupled-pair-dogbones"
 import { routeMultiTerminalBuses } from "./route-multi-terminal-buses"
 import { routeGeneratedSignalSites } from "./route-generated-signal-sites"
 import { independentBusGroups } from "./route-independent-buses"
@@ -52,7 +57,11 @@ import { routeBackwardPackageBuses } from "./route-backward-package-buses"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { shortenPairApproaches } from "./shorten-pair-approaches"
-import { busLengthReports, pairLengthReports } from "./route-lengths"
+import {
+  busLengthReports,
+  pairLengthReports,
+  hasLengthConstraints,
+} from "./route-lengths"
 import { extendPackageCoupling } from "./extend-package-coupling"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
 import { backwardFacingPackageTerminals } from "./backward-facing-package-terminals"
@@ -61,19 +70,37 @@ import {
   rematchTrappedSignalDogbones,
   type RematchedSignalDogbones,
 } from "./rematch-trapped-signal-dogbones"
+import { getNextRoutingRequest } from "./get-next-routing-request"
+import { getEscapeSiteReservations } from "./escape-site-reservations"
+import { getRoutingRequestKey } from "./get-routing-request-key"
+import { getSealedPendingPads } from "./pending-via-sites"
 import { BaseSolver } from "@tscircuit/solver-utils"
 import {
   getCopperLayerNames,
   getRouteViaSpanLayers,
 } from "@tscircuit/fanout-solver"
-import { BusLanesSolver } from "./bus-lanes-solver"
+import {
+  BusLanesSolver,
+  getProvisionalCarrierSearchIterations,
+} from "./bus-lanes-solver"
 import type {
   Connection,
+  ConnectionName,
+  Obstacle,
+  PcbPortId,
+  PlannedRoute,
   SimpleRouteJson,
   SolverOptions,
   Terminal,
   Trace,
 } from "./types"
+
+/** Keeping a via site out makes a bus harder to route, and it is not always
+ * possible. A protected route may search this many times as long as the plain
+ * plan before the plain routes are kept. The ten Core DDR boards route the
+ * same at 2, 4 and 8: the one protection that succeeds (A13) needs 1.1, and
+ * a larger factor only spends longer on attempts that fail (A64). */
+const PROTECTED_ROUTE_SEARCH_FACTOR = 4
 
 export interface BusLanesPipelineOptions extends SolverOptions {
   fanout?: "auto" | "none"
@@ -88,6 +115,10 @@ export interface BusLanesPipelineOptions extends SolverOptions {
   /** Native paired backbones, whole-copper matching and movable controllers
    * on a single inner carrier. All numerical settings are board-space mm. */
   singleCarrier?: NativeSingleCarrierOptions
+  /** Keep a via site free for each package pad that a later request still
+   * connects, before any strategy is chosen (see
+   * `getEscapeSiteReservations`). Child requests never reserve again. */
+  reserveEscapeSites?: boolean
 }
 
 function canRouteOnPadLayers(input: SimpleRouteJson) {
@@ -132,6 +163,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private routingDeadline = Infinity
   private nativeGroupsActive = false
   private acceptedTraces?: Trace[]
+  /** The route this request planned for the next one on its board, once
+   * solved. The caller hands it to that request as `plannedRoute`. */
+  nextRequestPlannedRoute?: PlannedRoute
+  /** `input.plannedRoute`, when it was planned for exactly this request. */
+  private plannedTraces?: Trace[]
+  private nextRequestPlanning?: Generator<void, void>
   private envelopeOptimization?: Generator<void, void>
   /** Runs only after a complete accepted route exists. A budget interrupt or
    * exception restores that private snapshot, never mutable work-in-progress. */
@@ -401,13 +438,114 @@ export class BusLanesPipelineSolver extends BaseSolver {
     )
       throw Error("Final pad-to-pad signal geometry is invalid")
     this.traces = structuredClone(this.acceptedTraces)
+    this.stats = { ...this.stats, optimizationStoppedEarly: early }
+    if (!early && this.input.pendingRoutingAccess?.[0]?.buses?.length) {
+      this.nextRequestPlanning = this.planNextRequest()
+      this.phase = "plan_next_request"
+      return
+    }
+    this.finishSolved()
+  }
+
+  private finishSolved(): void {
+    this.nextRequestPlanning = undefined
     this.solved = true
     this.failed = false
     this.error = null
     this.failureCode = null
     this.phase = "solved"
     this.progress = 1
-    this.stats = { ...this.stats, optimizationStoppedEarly: early }
+  }
+
+  /** Routes `request` as a child of this solver, one step per step of this
+   * one, within this solver's remaining time. Null if it does not route. */
+  private *routeChild(
+    request: SimpleRouteJson,
+    maxIterations = Infinity,
+  ): Generator<void, BusLanesPipelineSolver | null> {
+    const solver = new BusLanesPipelineSolver(
+      { ...request, pendingRoutingAccess: undefined, plannedRoute: undefined },
+      {
+        ...this.options,
+        reserveEscapeSites: false,
+        maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
+          ? Math.max(1, this.routingDeadline - performance.now())
+          : undefined,
+      },
+    )
+    solver.MAX_ITERATIONS = Math.min(solver.MAX_ITERATIONS, maxIterations)
+    this.MAX_ITERATIONS += solver.MAX_ITERATIONS
+    while (!solver.solved && !solver.failed) {
+      solver.step()
+      yield
+    }
+    return solver.solved ? solver : null
+  }
+
+  /** Routes the next bus on the board this request leaves and keeps that
+   * route for its request. While the two buses seal a pad a later request
+   * starts from, one via site of that pad is kept out of both: the next bus
+   * is planned again and this bus is rerouted around the plan. */
+  private *planNextRequest(): Generator<void, void> {
+    const [next, ...later] = this.input.pendingRoutingAccess!
+    const plain = yield* this.routeChild(
+      getNextRoutingRequest(this.input, {
+        ownTraces: this.traces,
+        keepouts: [],
+      }),
+    )
+    if (!plain) return
+    const maxIterations = PROTECTED_ROUTE_SEARCH_FACTOR * plain.iterations
+    const keepouts: Obstacle[] = []
+    const protectedPcbPortIds: PcbPortId[] = []
+    let ownTraces = this.traces
+    let plannedTraces = plain.traces
+    for (;;) {
+      const sealed = getSealedPendingPads(
+        {
+          ...this.input,
+          connections: [...this.input.connections, ...next!.connections],
+          pendingRoutingAccess: later,
+        },
+        [...ownTraces, ...plannedTraces],
+      )
+      if (!sealed.length) break
+      keepouts.push(...sealed.flatMap((pad) => pad.viaSiteKeepouts))
+      protectedPcbPortIds.push(...sealed.map((pad) => pad.pcb_port_id))
+      const protectedPlan = yield* this.routeChild(
+        getNextRoutingRequest(this.input, { ownTraces: [], keepouts }),
+        maxIterations,
+      )
+      const reroute =
+        protectedPlan &&
+        (yield* this.routeChild(
+          {
+            ...this.input,
+            obstacles: [...this.input.obstacles, ...keepouts],
+            traces: [...(this.input.traces ?? []), ...protectedPlan.traces],
+          },
+          maxIterations,
+        ))
+      if (!reroute) {
+        // No route keeps these pads open: the plain routes stay.
+        protectedPcbPortIds.length = 0
+        ownTraces = this.traces
+        plannedTraces = plain.traces
+        break
+      }
+      ownTraces = reroute.traces
+      plannedTraces = protectedPlan.traces
+    }
+    if (protectedPcbPortIds.length)
+      this.stats = { ...this.stats, protectedPcbPortIds }
+    this.traces = ownTraces
+    this.nextRequestPlannedRoute = {
+      requestKey: getRoutingRequestKey(
+        getNextRoutingRequest(this.input, { ownTraces, keepouts: [] }),
+        this.options,
+      ),
+      traces: plannedTraces,
+    }
   }
 
   private sharedPackages?: Generator<void, RepairedBusDogbones | null>
@@ -419,6 +557,13 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private remainingInput?: SimpleRouteJson
   private followingInput?: SimpleRouteJson
   private siteRematch?: Generator<void, RematchedSignalDogbones>
+  // Pairs with an uncoupled budget: re-site fresh dogbones that leave no
+  // coupled corridor out of the package before the first negotiation.
+  private initialPairResite?: Generator<void, RematchedSignalDogbones>
+  private initialPairResiteContext?: {
+    laneInput: SimpleRouteJson
+    terminalLayers: Map<ConnectionName, string[]>
+  }
   private packageCoupling?: Generator<void, Trace[]>
   private terminalLayers = new Map<string, string[]>()
   private hasNativeCarrierAlternatives = false
@@ -434,6 +579,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     void,
     CompletedGeneratedSurfaceCarriers | null
   >
+  /** The request as supplied, before escape site reservations. */
+  private readonly suppliedInput: SimpleRouteJson
   constructor(input: SimpleRouteJson, options: BusLanesPipelineOptions = {}) {
     super()
     if (
@@ -446,7 +593,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
       options.maxRoutingTimeMs === undefined
         ? Infinity
         : performance.now() + options.maxRoutingTimeMs
-    this.input = structuredClone(input)
+    let requestInput = input
+    if (options.reserveEscapeSites)
+      requestInput = {
+        ...input,
+        obstacles: [...input.obstacles, ...getEscapeSiteReservations(input)],
+      }
+    this.suppliedInput = input
+    this.input = structuredClone(requestInput)
     let routingInput = withInferredSurfaceLayers(this.input)
     // Native grouped/carrier matching uses fixed length windows. The generated
     // fanout path instead compacts paired tuning after matching; keep numerical
@@ -466,6 +620,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.routingInput = routingInput
     this.options = { smoothTuning: true, denseSearch: true, ...options }
     this.stats = { carrierStrategy: this.carrierStrategy.name }
+    const plannedRoute = this.input.plannedRoute
+    if (
+      plannedRoute &&
+      plannedRoute.requestKey === getRoutingRequestKey(this.input, this.options)
+    )
+      this.plannedTraces = plannedRoute.traces
     // Surface routing negotiates carrier layers and owned approaches before
     // matching and control repair. Its aggregate work reserve includes those
     // stages; an explicitly supplied search budget remains authoritative.
@@ -477,7 +637,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         : 200000
     this.MAX_ITERATIONS =
       (options.maxSearchIterations ?? searchBudget) *
-      Math.max(1, input.layerCount)
+      Math.max(1, requestInput.layerCount)
     const outlineError = boardOutlineError(this.input.outline)
     if (outlineError) {
       this.failed = true
@@ -500,7 +660,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       if (options.fanout === "none")
         throw Error("Connectivity routing requires local terminal vias")
       this.connectivitySolver = new SingleLayerConnectivitySolver(
-        input,
+        requestInput,
         options.connectivity,
       )
       this.phase = "connectivity_route"
@@ -597,7 +757,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     )
   }
   getConstructorParams() {
-    return [this.input, this.options]
+    return [this.suppliedInput, this.options]
   }
   getOutput() {
     if (!this.solved)
@@ -625,6 +785,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.packageCoupling = undefined
     this.siteRematch?.return({ connections: [], escapes: [] })
     this.siteRematch = undefined
+    this.initialPairResite?.return({ connections: [], escapes: [] })
+    this.initialPairResite = undefined
     this.child?.tryFinalAcceptance()
     this.failureCode = "search_budget_exhausted"
     this.traces = []
@@ -636,6 +798,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
       : 0
     return {
       ...this.options,
+      analyticFallback:
+        this.options.analyticFallback ||
+        (this.carrierStrategy.name === "native_fallback" &&
+          hasLengthConstraints(this.routingInput)),
       // Keep the aggregate pipeline budget. Restarting a dense bus at the
       // old per-layer cutoff discards compatible computed alternatives just
       // before they converge. Unconstrained controls retain a work reserve.
@@ -661,6 +827,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.packageCoupling = undefined
     this.siteRematch?.return({ connections: [], escapes: [] })
     this.siteRematch = undefined
+    this.initialPairResite?.return({ connections: [], escapes: [] })
+    this.initialPairResite = undefined
     this.child?.tryFinalAcceptance()
     this.child = undefined
     this.escapes = []
@@ -974,21 +1142,22 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.routingInput.minTraceWidth,
     )
     // The shared site matcher uses a conservative width while reserving sites.
+    const dogboneOptions = {
+      targetLayers: targets,
+      viaDiameter: this.routingInput.minViaPadDiameter ?? 0.6,
+      viaHoleDiameter: this.routingInput.minViaHoleDiameter ?? 0.3,
+      traceWidth: Math.max(this.routingInput.minTraceWidth, ...widths),
+      clearance:
+        this.routingInput.minTraceToPadEdgeClearance ??
+        this.routingInput.defaultObstacleMargin ??
+        0.075,
+      boardEdgeClearance: this.routingInput.minBoardEdgeClearance,
+      holeToHoleClearance:
+        this.routingInput.minViaHoleEdgeToViaHoleEdgeClearance,
+    }
     const result = initialSignalDogbones(
       this.routingInput,
-      {
-        targetLayers: targets,
-        viaDiameter: this.routingInput.minViaPadDiameter ?? 0.6,
-        viaHoleDiameter: this.routingInput.minViaHoleDiameter ?? 0.3,
-        traceWidth: Math.max(this.routingInput.minTraceWidth, ...widths),
-        clearance:
-          this.routingInput.minTraceToPadEdgeClearance ??
-          this.routingInput.defaultObstacleMargin ??
-          0.075,
-        boardEdgeClearance: this.routingInput.minBoardEdgeClearance,
-        holeToHoleClearance:
-          this.routingInput.minViaHoleEdgeToViaHoleEdgeClearance,
-      },
+      dogboneOptions,
       this.attempt,
     )
     this.escapes = result.traces.map((t) => ({
@@ -1023,6 +1192,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
     // Existing handoffs retain their manufactured copper and reachable layers.
     const terminalLayers = new Map<string, string[]>()
     this.hasNativeCarrierAlternatives = false
+    // Length-only pairs of a matched bus are negotiated as two separate
+    // lanes. Both legs are offered only the layers they share; lane
+    // negotiation and its candidate selection keep the two on one layer.
+    const lengthOnlyPairs = getLengthOnlyPairsOfMatchedBuses(this.routingInput)
+    const lengthOnlyPartners = new Set(
+      lengthOnlyPairs.flatMap((pair) => pair.connectionNames),
+    )
+    const partnerLayers = new Map<ConnectionName, string[]>()
     for (const connection of this.routingInput.connections) {
       const explicitPadLayer = connection.pointsToConnect.every((point) =>
         this.routingInput.allowedLayers?.includes(point.layer),
@@ -1073,8 +1250,28 @@ export class BusLanesPipelineSolver extends BaseSolver {
       )
       if (available.length < supported.length)
         this.hasNativeCarrierAlternatives = true
-      if (available.length > 1) terminalLayers.set(connection.name, available)
+      if (lengthOnlyPartners.has(connection.name))
+        partnerLayers.set(connection.name, available)
+      else if (available.length > 1)
+        terminalLayers.set(connection.name, available)
     }
+    // A leg whose approach is fixed (supplied copper, or a net with more pads)
+    // runs on the layer its escape ends on, so its partner is offered that.
+    for (const connection of result.connections) {
+      const point = connection.pointsToConnect[0]
+      if (
+        lengthOnlyPartners.has(connection.name) &&
+        !partnerLayers.has(connection.name) &&
+        point &&
+        "layer" in point
+      )
+        partnerLayers.set(connection.name, [point.layer])
+    }
+    for (const [name, shared] of getSharedLayersOfLengthOnlyPairs({
+      pairs: lengthOnlyPairs,
+      reachableLayers: partnerLayers,
+    }))
+      terminalLayers.set(name, shared)
     this.terminalLayers = terminalLayers
     const laneInput: SimpleRouteJson = {
       ...this.routingInput,
@@ -1314,18 +1511,44 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.childOptions(true),
         terminalLayers,
       )
+    } else if (
+      laneInput.differentialPairs?.some(
+        (pair) => pair.maxUncoupledLength !== undefined,
+      )
+    ) {
+      this.initialPairResite = resiteUncoupledPairDogbones({
+        nativeInput: this.routingInput,
+        laneInput,
+        escapes: this.escapes,
+        dogboneOptions,
+      })
+      this.initialPairResiteContext = { laneInput, terminalLayers }
+      return
     } else
       this.child = new BusLanesSolver(
         laneInput,
         this.childOptions(),
         terminalLayers,
       )
-    // Preserve successful allocations, while reserving aggregate work for
-    // movable sites if these provisional fixed approaches cannot route.
-    if (this.canNegotiateGeneratedSites)
-      this.child.MAX_ITERATIONS = Math.min(this.child.MAX_ITERATIONS, 12000)
+    this.child.MAX_ITERATIONS = getProvisionalCarrierSearchIterations({
+      input: laneInput,
+      availableIterations: this.child.MAX_ITERATIONS,
+      canNegotiateGeneratedSites: this.canNegotiateGeneratedSites,
+    })
   }
   _step() {
+    if (this.plannedTraces) {
+      this.acceptedTraces = this.plannedTraces
+      this.plannedTraces = undefined
+      this.stats = { ...this.stats, reusedPlannedRoute: true }
+      this.finishAccepted(false)
+      return
+    }
+    if (this.nextRequestPlanning) {
+      // The accepted route stands whatever planning finds, deadline included.
+      if (this.nextRequestPlanning.next().done) this.finishSolved()
+      return
+    }
     if (performance.now() >= this.routingDeadline) {
       this.nativeSingleCarrier?.return(null)
       this.nativeSingleCarrier = undefined
@@ -1423,8 +1646,35 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.siteRematch = undefined
         return
       }
-      if (!this.child && !this.backwardPackages && !this.sharedPackages)
+      if (this.initialPairResite) {
+        const step = this.initialPairResite.next()
+        this.phase = "resite_pair_dogbones"
+        if (!step.done) return
+        this.initialPairResite = undefined
+        const { laneInput, terminalLayers } = this.initialPairResiteContext!
+        this.initialPairResiteContext = undefined
+        this.escapes = step.value.escapes
+        const input = {
+          ...laneInput,
+          connections: step.value.connections,
+          traces: [...(this.routingInput.traces ?? []), ...this.escapes],
+        }
+        this.child = new BusLanesSolver(
+          input,
+          this.childOptions(),
+          terminalLayers,
+        )
+        this.child.MAX_ITERATIONS = getProvisionalCarrierSearchIterations({
+          input,
+          availableIterations: this.child.MAX_ITERATIONS,
+          canNegotiateGeneratedSites: this.canNegotiateGeneratedSites,
+        })
+        return
+      }
+      if (!this.child && !this.backwardPackages && !this.sharedPackages) {
         this.prepare()
+        if (this.initialPairResite) return
+      }
       if (this.sharedPackages) {
         this.phase = "route_shared_layers"
         const state = this.sharedPackages.next()
@@ -1614,6 +1864,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.surfaceFinishing = undefined
       this.siteRematch?.return({ connections: [], escapes: [] })
       this.siteRematch = undefined
+      this.initialPairResite?.return({ connections: [], escapes: [] })
+      this.initialPairResite = undefined
       this.attempt++
       if (
         this.options.fanout !== "none" &&

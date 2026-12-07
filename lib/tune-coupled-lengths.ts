@@ -262,10 +262,16 @@ export function tuneCoupledLengths(
     })
   }
   // Shared additions can raise overlapping bus targets; propagate before tuning singles.
-  return tuneSmoothLengths(
-    input,
-    result,
-    minimumLengthTargets(input, result),
-    options,
-  )
+  // The minimum-clearance rebuild is otherwise kept for buses without pairs;
+  // a pair with an uncoupled budget allows it, and the final pair check still
+  // holds each pair to that budget.
+  const pairsAllowUncoupledLength =
+    !!input.differentialPairs?.length &&
+    input.differentialPairs.every(
+      (pair) => pair.maxUncoupledLength !== undefined,
+    )
+  return tuneSmoothLengths(input, result, minimumLengthTargets(input, result), {
+    ...options,
+    pairsAllowUncoupledLength,
+  })
 }

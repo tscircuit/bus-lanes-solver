@@ -1,0 +1,17 @@
+{
+  "capture": "Native TSX DDR bus: actual routed carrier geometry before length matching. The repro uses BusLanesSolver.forRefinement.",
+  "runtime": {
+    "tscircuit": "0.0.3302",
+    "busLanesMain": "43e32af3f42c7d2dbe7cd692018b035ec7e22630"
+  },
+  "connections": 50,
+  "suppliedTraces": 97,
+  "timingGroups": 93,
+  "lengthOnlyPairs": 3,
+  "geometry": "Captured coordinates, native pad records, supplied copper and matching constraints are unchanged. Only display records outside the DDR viewport and the board outline are omitted from pads.circuit.json.gz.",
+  "source": "Existing native hardware fixture; see tests/fixtures/orangecrab-core-data-bytes/provenance.json",
+  "sha256": {
+    "input.json.gz": "f58519fc064af92530e95d63288ff40ea9840714d8c1f689df087b09aff88a84",
+    "pads.circuit.json.gz": "f17ab1f41f0ccdc52f02bd1f35833266a17e726a4bb0b210d28a0f818e707a6e"
+  }
+}

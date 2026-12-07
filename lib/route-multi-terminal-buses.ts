@@ -6,8 +6,13 @@ import {
   getCopperLayerNames,
   getRouteViaSpanLayers,
 } from "@tscircuit/fanout-solver"
+import { distance } from "./geometry"
+import { busLengthReports } from "./route-lengths"
+import { getSignalPathEndpoints } from "./measure-signal-path"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { selectBranchAttachment } from "./select-branch-attachment"
+import { joinMultiTerminalEscapes } from "./join-multi-terminal-escapes"
+import { prepareMultiTerminalFanouts } from "./prepare-multi-terminal-fanouts"
 import type {
   Connection,
   Obstacle,
@@ -19,9 +24,9 @@ import type {
 type ComponentId = NonNullable<Obstacle["componentId"]>
 type CopperLayer = Terminal["layer"]
 
-/** Board-world points in mm, +X right and +Y up. Route the main packages first,
- * then attach each extra terminal through existing same-net copper.
- * Timing-constrained trees need path-length semantics rather than lane skew. */
+/** Board-world points in mm, +X right and +Y up. Reserve fresh local
+ * terminations before routing the primary package paths. Existing copper
+ * keeps the original main-first branch attachment behavior. */
 export function* routeMultiTerminalBuses(
   input: SimpleRouteJson,
   options: BusLanesPipelineOptions,
@@ -38,7 +43,17 @@ export function* routeMultiTerminalBuses(
       bus.maxLength !== undefined ||
       bus.maxLengthSkew !== undefined
     )
-      throw Error("Multi-terminal buses do not support length constraints")
+      for (const connectionName of bus.connectionNames) {
+        if (!branchedNames.has(connectionName)) continue
+        if (
+          !bus.lengthMatchingPaths?.some(
+            (path) => path.connectionName === connectionName,
+          )
+        )
+          throw Error(
+            "A branched timing constraint requires explicit path endpoints",
+          )
+      }
   }
   for (const pair of input.differentialPairs ?? []) {
     if (pair.connectionNames.some((name) => branchedNames.has(name)))
@@ -53,7 +68,7 @@ export function* routeMultiTerminalBuses(
       (padCounts.get(obstacle.componentId) ?? 0) + 1,
     )
   }
-  const connections = input.connections.map((connection) => ({
+  let connections = input.connections.map((connection) => ({
     ...connection,
     pointsToConnect: connection.pointsToConnect
       .map((terminal) => {
@@ -73,7 +88,53 @@ export function* routeMultiTerminalBuses(
       .sort((a, b) => b.padCount - a.padCount)
       .map(({ terminal }) => terminal),
   }))
-  const completed: Trace[] = []
+  for (const connection of connections) {
+    const selectedPaths =
+      input.buses
+        ?.flatMap((bus) => bus.lengthMatchingPaths ?? [])
+        .filter((path) => path.connectionName === connection.name) ?? []
+    const paths = selectedPaths.map((path) =>
+      getSignalPathEndpoints({ input, path }),
+    )
+    if (!paths.length) continue
+    const { from, to } = paths[0]
+    if (
+      paths.some(
+        (path) =>
+          distance(path.from, from) > 1e-8 ||
+          path.from.layer !== from.layer ||
+          distance(path.to, to) > 1e-8 ||
+          path.to.layer !== to.layer,
+      )
+    )
+      throw Error(
+        "Overlapping timing constraints select different endpoint paths",
+      )
+    const first = connection.pointsToConnect.find(
+      (terminal) =>
+        terminal.layer === from.layer && distance(terminal, from) < 1e-8,
+    )
+    const second = connection.pointsToConnect.find(
+      (terminal) =>
+        terminal.layer === to.layer && distance(terminal, to) < 1e-8,
+    )
+    if (!first || !second || first === second)
+      throw Error("Timing path endpoints must belong to the routed connection")
+    connection.pointsToConnect = [
+      first,
+      second,
+      ...connection.pointsToConnect.filter(
+        (terminal) => terminal !== first && terminal !== second,
+      ),
+    ]
+  }
+  const prepared = yield* prepareMultiTerminalFanouts({
+    input,
+    connections,
+    options,
+  })
+  connections = prepared.connections
+  const completed: Trace[] = [...prepared.traces]
   const physicalLayers = getCopperLayerNames(input.layerCount)
   let groups: Connection[][] = [
     connections.map((connection) => ({
@@ -92,12 +153,27 @@ export function* routeMultiTerminalBuses(
         connections: group,
         traces: [...(input.traces ?? []), ...completed],
         buses: input.buses
-          ?.map((bus) => ({
-            ...bus,
-            connectionNames: bus.connectionNames.filter((name) =>
-              names.has(name),
-            ),
-          }))
+          ?.map((bus) => {
+            const requested = {
+              ...bus,
+              lengthMatchingPaths: bus.lengthMatchingPaths?.map((path) => ({
+                ...path,
+                ...getSignalPathEndpoints({ input, path }),
+              })),
+              connectionNames: bus.connectionNames.filter((name) =>
+                names.has(name),
+              ),
+            }
+            if (terminalIndex > 1) {
+              requested.minLength = undefined
+              requested.maxLength = undefined
+              requested.maxLengthSkew = undefined
+              requested.skewReference = undefined
+              requested.referenceConnectionNames = undefined
+              requested.lengthMatchingPaths = undefined
+            }
+            return requested
+          })
           .filter((bus) => bus.connectionNames.length > 0),
         differentialPairs: input.differentialPairs?.filter((pair) =>
           pair.connectionNames.every((name) => names.has(name)),
@@ -110,12 +186,12 @@ export function* routeMultiTerminalBuses(
       }
       if (!solver.solved)
         throw Error(solver.error ?? "Multi-terminal routing failed")
-      completed.push(
-        ...solver.traces.map((trace) => ({
+      for (const trace of solver.traces) {
+        completed.push({
           ...trace,
           pcb_trace_id: `multi_terminal_${terminalIndex}_${trace.pcb_trace_id}`,
-        })),
-      )
+        })
+      }
     }
     const branches = new Map<CopperLayer, Connection[]>()
     for (const connection of connections) {
@@ -179,5 +255,19 @@ export function* routeMultiTerminalBuses(
     }
     groups = [...branches.values()]
   }
-  return completed
+  const traces = joinMultiTerminalEscapes({
+    traces: completed,
+    escapes: prepared.escapes,
+  })
+  if (
+    busLengthReports(input, traces).some(
+      (report) =>
+        !report.aboveMinimumLength ||
+        !report.withinLengthLimit ||
+        (report.toleranceMm !== null && !report.matched),
+    )
+  ) {
+    throw Error("Completed branch paths do not meet their length constraints")
+  }
+  return traces
 }

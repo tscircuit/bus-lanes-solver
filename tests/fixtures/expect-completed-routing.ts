@@ -6,6 +6,7 @@ import {
 import {
   BusLanesPipelineSolver,
   type BusLanesSolver,
+  type Connection,
   type SimpleRouteJson,
 } from "../../lib"
 import { busLengthReports, pairLengthReports } from "../../lib/route-lengths"
@@ -17,15 +18,35 @@ export function expectCompletedRouting(
   solver: BusLanesSolver | BusLanesPipelineSolver,
   original: SimpleRouteJson,
 ) {
+  expectCompletedRoutingWithSuppliedCopper(solver, {
+    original,
+    suppliedConnections: [],
+  })
+}
+
+/**
+ * The same checks for an input whose fixed copper was routed by an earlier
+ * phase: `suppliedConnections` are the connections that copper belongs to,
+ * which the input itself does not list.
+ */
+export function expectCompletedRoutingWithSuppliedCopper(
+  solver: BusLanesSolver | BusLanesPipelineSolver,
+  {
+    original,
+    suppliedConnections,
+  }: { original: SimpleRouteJson; suppliedConnections: Connection[] },
+) {
   expect(solver.solved).toBe(true)
   expect(solver.failed).toBe(false)
   expect(solver.error).toBeNull()
   const input = solver.input
   const output = solver.getOutput()
-  const fixedConnections =
-    solver instanceof BusLanesPipelineSolver
+  const fixedConnections = [
+    ...(solver instanceof BusLanesPipelineSolver
       ? (solver.options.singleCarrier?.fixedConnections ?? [])
-      : []
+      : []),
+    ...suppliedConnections,
+  ]
   const native = {
     inputSrj: nativeValidationSrj({
       ...input,

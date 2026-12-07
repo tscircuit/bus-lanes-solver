@@ -16,6 +16,21 @@ export interface Connection {
   nominalTraceWidth?: number
   width?: number
 }
+export type ConnectionName = Connection["name"]
+export type PcbPortId = NonNullable<Terminal["pcb_port_id"]>
+export interface BusLengthMatchingPath {
+  connectionName: ConnectionName
+  pcbPortIds: [string, string]
+  /** Physical endpoints remain available after the connection is completed. */
+  from?: Terminal
+  to?: Terminal
+}
+export interface LengthSkewConstraint {
+  names: ConnectionName[]
+  tolerance: number
+  skewReference?: "range" | "mean" | "references"
+  referenceNames?: ConnectionName[]
+}
 export interface Bus {
   busId: string
   name?: string
@@ -25,6 +40,10 @@ export interface Bus {
   /** Minimum total planar copper per member, including supplied fanouts, in mm. */
   minLength?: number
   maxLengthSkew?: number
+  /** Measure skew as a range (default) or maximum deviation from the mean. */
+  skewReference?: LengthSkewConstraint["skewReference"]
+  referenceConnectionNames?: ConnectionName[]
+  lengthMatchingPaths?: BusLengthMatchingPath[]
   traceWidth?: number
   preferredLayer?: string
   preferredLayers?: string[]
@@ -84,6 +103,7 @@ export interface SimpleRouteJson {
   buses?: Bus[]
   defaultObstacleMargin?: number
   minTraceToPadEdgeClearance?: number
+  minViaEdgeToPadEdgeClearance?: number
   minBoardEdgeClearance?: number
   outline?: Point[]
   differentialPairs?: Array<{
@@ -92,8 +112,45 @@ export interface SimpleRouteJson {
     traceGap?: number
     maxUncoupledLength?: number
   }>
+  /** Connections, buses and DRC tolerances of the later routing requests on
+   * this board, in their order. Obstacles and fixed copper come from this
+   * request. */
+  pendingRoutingAccess?: PendingRoutingAccess[]
+  /** The route the previous request on this board planned for this one. The
+   * caller hands it over unchanged; it is used only when its key is this
+   * request's key. */
+  plannedRoute?: PlannedRoute
+}
+export type PendingRoutingAccess = Pick<
+  SimpleRouteJson,
+  "connections" | "buses"
+> & {
+  /** Tolerances of that request which differ from this request's. */
+  drcTolerances?: RoutingDrcTolerances
+}
+export type RoutingDrcTolerances = Partial<
+  Pick<
+    SimpleRouteJson,
+    | "minTraceWidth"
+    | "minViaPadDiameter"
+    | "minViaHoleDiameter"
+    | "minViaHoleEdgeToViaHoleEdgeClearance"
+    | "minTraceToPadEdgeClearance"
+    | "minBoardEdgeClearance"
+  >
+>
+/** Names one routing problem (see `getRoutingRequestKey`). Two requests with
+ * the same key have the same routes. */
+export type RoutingRequestKey = string
+/** A route planned for a later request, with the key of the request it
+ * routes. */
+export interface PlannedRoute {
+  requestKey: RoutingRequestKey
+  traces: Trace[]
 }
 export interface SolverOptions {
+  /** Recover narrow passages analytically after all raster layers fail. */
+  analyticFallback?: boolean
   /** Reject paired tuning that folds back into a generated terminal via land. */
   protectPairedTerminalVias?: boolean
   /** Candidate budget for tuning the original paired corridor. */

@@ -4,10 +4,21 @@ import { foldedTuningLobes } from "./folded-tuning"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { tuningPathIsSelfClear } from "./length-tuning"
 import { smoothTuningLobes, roundedTuningLobes } from "./smooth-tuning"
-import { fixedRouteLength } from "./route-lengths"
+import {
+  fixedRouteLength,
+  minimumBalancedLengthTargets,
+  assertLengthTargets,
+} from "./route-lengths"
 import { distance, length, simplify, segmentDistance } from "./geometry"
+import { createPendingViaSiteGuard } from "./pending-via-sites"
 import { VectorScene, fixedCopper, routeCopper } from "./vector-scene"
-import type { SimpleRouteJson, Trace, Point, Wire } from "./types"
+import type {
+  SimpleRouteJson,
+  Trace,
+  Point,
+  Wire,
+  ConnectionName,
+} from "./types"
 
 /** A feasible partial tuning state is diagnostic input for a joint reroute,
  * never an accepted solution. */
@@ -17,6 +28,39 @@ export class IncompleteLengthTuningError extends Error {
     readonly unfinished: string[],
   ) {
     super(`Insufficient tuning clearance for ${unfinished.join(", ")}`)
+  }
+}
+
+/** Retry a blocked mean-matching bank with the same minimum total copper,
+ * distributed across the available lanes. Successful target plans stay intact. */
+export function matchSmoothLengths({
+  input,
+  traces,
+  targets,
+  packageOnlyPairTuning,
+}: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  targets: Map<ConnectionName, number>
+  packageOnlyPairTuning: boolean
+}): Trace[] {
+  try {
+    return tuneSmoothLengths(input, traces, targets, {
+      packageOnlyPairTuning,
+      keepPendingViaSites: true,
+    })
+  } catch (error) {
+    if (
+      !(error instanceof IncompleteLengthTuningError) ||
+      !input.buses?.some((bus) => bus.skewReference === "mean")
+    )
+      throw error
+    const balanced = minimumBalancedLengthTargets({ input, traces })
+    assertLengthTargets(input, balanced)
+    return tuneSmoothLengths(input, traces, balanced, {
+      packageOnlyPairTuning,
+      keepPendingViaSites: true,
+    })
   }
 }
 
@@ -36,14 +80,32 @@ export function tuneSmoothLengths(
      * still be resolved before accepting the complete circuit. */
     candidateScore?: (trace: Trace) => number
     alignPeriods?: boolean
+    /** Completed-bus matching: a bank must leave every pad of a net routed by
+     * a later request at least one via site it still had. */
+    keepPendingViaSites?: boolean
+    /** With keepPendingViaSites: a site Core reserved for the pad's net counts
+     * as one, not only the solver's own sites beside the pad. */
+    countReservedViaSites?: boolean
+    /** Every pair declares an uncoupled budget, so the lanes may be rebuilt
+     * with minimum-clearance bends like an unpaired bus. */
+    pairsAllowUncoupledLength?: boolean
   } = {},
 ) {
   let attempted = 0
   let allowFolded = false
+  let allowClearanceBends = false
+  const hasCoupledPairs = input.differentialPairs?.some(
+    (pair) =>
+      pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
+  )
+  const hasCoupledSections =
+    input.traces?.some((trace) => trace.coupledSection) ||
+    traces.some((trace) => trace.coupledSection)
   const fixed = fixedCopper(input)
   function* candidates(
     t: Trace,
     scene: VectorScene,
+    keepsPendingViaSites: ReturnType<typeof createPendingViaSiteGuard>,
     fractionOfDeficit = 1,
   ): Generator<Trace> {
     const connection = input.connections.find(
@@ -79,7 +141,13 @@ export function tuneSmoothLengths(
           )
         : []
     const returnSpacing = width + clearance
-    const pitch = 4 * Math.max(width * 1.2, clearance)
+    // Opposing return arms need one trace width plus the requested clearance.
+    // Keep the established bend size first; a blocked ordinary bank can retry
+    // at this physical minimum without relaxing its copper validators.
+    const minRadius = allowClearanceBends
+      ? returnSpacing / 2
+      : Math.max(width * 1.2, clearance)
+    const pitch = 4 * minRadius
     // Tune the long interior runs before considering short terminal approaches.
     const segments = t.route
       .slice(1)
@@ -91,7 +159,7 @@ export function tuneSmoothLengths(
           span > 1e-8
             ? { x: -(p.y - a.y) / span, y: (p.x - a.x) / span }
             : { x: 0, y: 0 }
-        const height = 2 * Math.max(width * 1.2, clearance)
+        const height = 2 * minRadius
         const openSides = [-1, 1].filter((side) =>
           scene.visible(midpoint, {
             x: midpoint.x + side * normal.x * height,
@@ -222,7 +290,7 @@ export function tuneSmoothLengths(
                 delta,
                 teeth,
                 side,
-                Math.max(width * 1.2, clearance),
+                minRadius,
               )
               if (
                 !lobes ||
@@ -244,7 +312,12 @@ export function tuneSmoothLengths(
                 continue
               if (
                 !terminalViaCopperIsClear(next) ||
-                !tuningPathIsSelfClear(next, returnSpacing)
+                !tuningPathIsSelfClear(next, returnSpacing) ||
+                !keepsPendingViaSites(
+                  bump,
+                  connection.pointsToConnect[0].layer,
+                  width,
+                )
               )
                 continue
               const candidate: Trace = {
@@ -295,6 +368,7 @@ export function tuneSmoothLengths(
       }),
   )
   const partialBanks = new Map<number, number>()
+  const tuningOrder = [...pending]
   let allowPartial = false
   let changed = true
   while (pending.size && changed) {
@@ -309,13 +383,25 @@ export function tuneSmoothLengths(
         (result[index].route[0] as Wire).width,
         [...fixed, ...result.flatMap(routeCopper)],
       )
+      const keepsPendingViaSites = options.keepPendingViaSites
+        ? createPendingViaSiteGuard({
+            input,
+            traces: result,
+            countReservedSites: options.countReservedViaSites ?? false,
+          })
+        : () => true
       let next: Trace | undefined
       if (!options.candidateScore)
-        next = candidates(result[index], scene).next().value
+        next = candidates(result[index], scene, keepsPendingViaSites).next()
+          .value
       else {
         let best = Infinity,
           evaluated = 0
-        for (const candidate of candidates(result[index], scene)) {
+        for (const candidate of candidates(
+          result[index],
+          scene,
+          keepsPendingViaSites,
+        )) {
           const score = options.candidateScore(candidate)
           if (score < best) {
             best = score
@@ -330,7 +416,12 @@ export function tuneSmoothLengths(
       // pending lane has exhausted those candidates.
       if (!next && allowPartial && (partialBanks.get(index) ?? 0) < 8) {
         for (const fraction of [0.5, 0.25]) {
-          next = candidates(result[index], scene, fraction).next().value
+          next = candidates(
+            result[index],
+            scene,
+            keepsPendingViaSites,
+            fraction,
+          ).next().value
           if (next) {
             partialBanks.set(index, (partialBanks.get(index) ?? 0) + 1)
             break
@@ -349,7 +440,7 @@ export function tuneSmoothLengths(
     if (!changed && !allowPartial) {
       allowPartial = true
       changed = true
-    } else if (!changed && !allowFolded && options.packMeanders) {
+    } else if (!changed && !allowFolded) {
       // Preserve all ordinary and partial-bank solutions before trying folded
       // pockets. Their separate bounded budget cannot starve package tuning.
       allowFolded = true
@@ -359,6 +450,25 @@ export function tuneSmoothLengths(
       // can make a previously solved small deficit impossible to fold.
       for (const index of pending) result[index] = traces[index]
       partialBanks.clear()
+      changed = true
+    } else if (
+      !changed &&
+      !allowClearanceBends &&
+      (options.pairsAllowUncoupledLength ||
+        (!hasCoupledPairs && !hasCoupledSections))
+    ) {
+      // Larger bends in a completed neighboring bank may occupy the space a
+      // blocked lane needs. Rebuild the ordinary banks from their original
+      // carriers, retaining the successful first-pass behavior above.
+      allowClearanceBends = true
+      allowFolded = allowPartial = false
+      attempted = 0
+      partialBanks.clear()
+      pending.clear()
+      for (const index of tuningOrder) {
+        result[index] = traces[index]
+        pending.add(index)
+      }
       changed = true
     }
   }

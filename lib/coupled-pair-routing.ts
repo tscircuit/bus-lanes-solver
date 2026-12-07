@@ -2,6 +2,7 @@ import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import { sharedPairSpacingReports } from "./shared-pair-spacing"
+import { pairCouplingReports } from "./pair-coupling"
 import { tuneSmoothLengths } from "./smooth-length-tuning"
 import { minimumLengthTargets } from "./route-lengths"
 import { backwardFacingPackageTerminals } from "./backward-facing-package-terminals"
@@ -905,6 +906,22 @@ export function* routeCoupledPairTopology({
             }
             if (!finished) continue
             traces = finished
+            // A declared uncoupled-length limit is a routing constraint, not
+            // only a final check: a short split route must not win over a
+            // longer coupled one.
+            const couplingReports =
+              pair.maxUncoupledLength === undefined
+                ? []
+                : pairCouplingReports(pairInput, traces)
+            const uncoupledLength = Math.max(
+              0,
+              ...couplingReports.flatMap((report) =>
+                report.conductors.map(
+                  (conductor) => conductor.uncoupledLengthMm,
+                ),
+              ),
+            )
+            if (couplingReports.some((report) => !report.matched)) continue
             if (negotiation?.excludedPairRoutes?.has(pairRouteKey(traces))) {
               excludedAlternative = true
               continue
@@ -934,10 +951,13 @@ export function* routeCoupledPairTopology({
                 length(traces[1].route) -
                 fixedLengths[1],
             )
-            let candidateScore = negotiation
-              ? skew +
-                0.05 * traces.reduce((sum, t) => sum + length(t.route), 0)
-              : traces.reduce((sum, t) => sum + length(t.route), 0)
+            // Uncoupled length dominates for a pair with a declared limit.
+            let candidateScore =
+              (negotiation
+                ? skew +
+                  0.05 * traces.reduce((sum, t) => sum + length(t.route), 0)
+                : traces.reduce((sum, t) => sum + length(t.route), 0)) +
+              uncoupledLength
             const pending = (negotiation ? enclosed : input.connections).filter(
               (c) =>
                 !pair.connectionNames.includes(c.name) &&
