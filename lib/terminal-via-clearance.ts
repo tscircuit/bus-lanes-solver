@@ -8,9 +8,26 @@ export function createTerminalViaClearanceChecker(
   trace: Trace,
   options: { preserveExistingApproach?: boolean } = {},
 ) {
-  const width = (trace.route[0] as Wire).width
+  const firstWire = trace.route.find(
+    (point): point is Wire => point.route_type === "wire",
+  )
+  if (!firstWire) return (_path: Point[]) => true
+  const width = firstWire.width
+  const sourceTraceId =
+    trace.source_trace_id ??
+    input.connections.find(
+      (connection) => connection.name === trace.connection_name,
+    )?.source_trace_id
   const vias = (input.traces ?? [])
-    .filter((fixed) => fixed.connection_name === trace.connection_name)
+    .filter(
+      (fixed) =>
+        (Boolean(trace.connection_name) &&
+          (fixed.connection_name === trace.connection_name ||
+            fixed.source_trace_id === trace.connection_name)) ||
+        (Boolean(sourceTraceId) &&
+          (fixed.source_trace_id === sourceTraceId ||
+            fixed.connection_name === sourceTraceId)),
+    )
     .flatMap((fixed) =>
       fixed.route.filter((point) => point.route_type === "via"),
     )
@@ -23,6 +40,7 @@ export function createTerminalViaClearanceChecker(
   const same = (a: Point, b: Point) =>
     Math.abs(a.x - b.x) < 1e-8 && Math.abs(a.y - b.y) < 1e-8
   return (path: Point[]) => {
+    if (path.length < 2) return true
     let prefix = 0,
       suffix = 0
     while (
