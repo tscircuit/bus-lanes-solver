@@ -72,12 +72,12 @@ export function* prepareMultiTerminalFanoutsTogether({
       }),
     }
   })
-  const preparedByName = new Map<ConnectionName, Connection>()
+  const prepared: Connection[] = []
   for (const connection of result.connections) {
     const original = connectionsByName.get(connection.name)!
-    preparedByName.set(connection.name, {
+    prepared.push({
       ...connection,
-      pointsToConnect: connection.pointsToConnect.map((point, index) => {
+      pointsToConnect: connection.pointsToConnect.map((point, index): Terminal => {
         const escape = traces.find(
           (trace) =>
             trace.connection_name === connection.name &&
@@ -90,12 +90,9 @@ export function* prepareMultiTerminalFanoutsTogether({
           ...(via?.route_type === "via" ? { layers: via.layers } : {}),
         }
       }),
-    } as Connection)
+    })
     yield
   }
-  const prepared = connections.map(
-    (connection) => preparedByName.get(connection.name) ?? connection,
-  )
   const escapes = [...traces]
   return { connections: prepared, traces, escapes }
 }
