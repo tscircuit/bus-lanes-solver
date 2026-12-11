@@ -151,9 +151,7 @@ export function* routeCoupledPairTopology({
   const nativePairPads = pairHasUnroutedNativePads(input, pair)
   // Bound fresh package approaches before ordinary lanes consume their
   // tuning space. Supplied handoffs keep their existing matching contract.
-  const boundedPackageHandoffs =
-    negotiation?.preferPackageOnlyTuning === true &&
-    pair.maxUncoupledLength !== undefined
+  const boundedPackageHandoffs = negotiation?.preferPackageOnlyTuning !== false
   const hasEndpointPads =
     boundedPackageHandoffs &&
     members.every((connection) =>
