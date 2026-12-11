@@ -21,7 +21,7 @@ export function* prepareMultiTerminalFanouts({
   options: BusLanesPipelineOptions
 }): Generator<
   void,
-  { connections: Connection[]; traces: Trace[]; escapes: Trace[] }
+  { connections: Connection[]; traces: Trace[]; escapes: Trace[] } | null
 > {
   const traces: Trace[] = []
   const generatedEscapes: Trace[] = []
@@ -164,8 +164,7 @@ export function* prepareMultiTerminalFanouts({
       solver.step()
       yield
     }
-    if (!solver.solved)
-      throw Error(solver.error ?? "Local termination routing failed")
+    if (!solver.solved) return null
     traces.push(
       ...solver.traces.map((trace) => ({
         ...trace,

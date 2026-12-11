@@ -10,6 +10,8 @@ export interface Terminal extends Point {
   layers?: string[]
 }
 export interface Connection {
+  /** Internal carrier branch of this original multi-terminal connection. */
+  parentConnectionName?: ConnectionName
   name: string
   source_trace_id?: string
   pointsToConnect: Terminal[]
@@ -85,6 +87,8 @@ export interface Obstacle {
   connectedTo: string[]
 }
 /** Structural SimpleRouteJson boundary; unknown routing primitives are rejected. */
+export type PcbTraceId = Trace["pcb_trace_id"]
+
 export interface SimpleRouteJson {
   layerCount: number
   /** Allowed signal carrier layers; fixed copper and pad dogbones may use other physical layers. */

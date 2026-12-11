@@ -336,7 +336,7 @@ export class BusLanesSolver extends BaseSolver {
           b: p,
           layer: p.layer,
           radius: this.widths.get(c.name)! / 2,
-          owners: [c.name],
+          owners: [c.name, c.source_trace_id ?? c.name],
         })
     const negotiatePairs = this.useNegotiation
     const paired = new Set(

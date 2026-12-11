@@ -213,6 +213,11 @@ export class RouteCandidatePool {
     }
     for (const first of a.traces)
       for (const second of b.traces) {
+        if (
+          first.source_trace_id &&
+          first.source_trace_id === second.source_trace_id
+        )
+          continue
         if ((first.route[0] as Wire).layer !== (second.route[0] as Wire).layer)
           continue
         const required =

@@ -3,8 +3,7 @@ import type { SimpleRouteJson, Trace, Wire } from "./types"
 
 /** Work on the longest continuous carrier run of each completed connection.
  * The surrounding local escapes, including every via, become fixed copper.
- * Reassembly preserves route indices and annotations because compaction only
- * translates vertices; it never inserts or removes them. */
+ * Reassembly adjusts annotations when refinement changes the carrier vertices. */
 export function carrierCompactionView(input: SimpleRouteJson, traces: Trace[]) {
   const runs = traces.map((trace) => {
     let best = { start: 0, end: 0, length: 0 }
@@ -75,15 +74,35 @@ export function carrierCompactionView(input: SimpleRouteJson, traces: Trace[]) {
   return {
     input: local,
     carriers,
-    join: (result: Trace[]) =>
-      traces.map((trace, i) => ({
-        ...trace,
-        route: [
-          ...trace.route.slice(0, runs[i].start),
-          ...result[i].route,
-          ...trace.route.slice(runs[i].end + 1),
-        ],
-      })),
+    join: (result: Trace[]): Trace[] =>
+      traces.map((trace, i) => {
+        const { start, end } = runs[i]
+        const carrier = result[i]
+        const offset = carrier.route.length - (end - start + 1)
+        const joined: Trace = {
+          ...trace,
+          route: [
+            ...trace.route.slice(0, start),
+            ...carrier.route,
+            ...trace.route.slice(end + 1),
+          ],
+        }
+        if (trace.curvedSegments || carrier.curvedSegments) {
+          joined.curvedSegments = [
+            ...(trace.curvedSegments ?? []).filter((index) => index <= start),
+            ...(carrier.curvedSegments ?? []).map((index) => index + start),
+            ...(trace.curvedSegments ?? [])
+              .filter((index) => index > end)
+              .map((index) => index + offset),
+          ]
+        }
+        if (trace.coupledSection || carrier.coupledSection) {
+          joined.coupledSection = carrier.coupledSection?.map(
+            (index) => index + start,
+          ) as Trace["coupledSection"]
+        }
+        return joined
+      }),
   }
 }
 

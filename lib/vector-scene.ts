@@ -143,12 +143,15 @@ export function fixedCopper(input: SimpleRouteJson): Copper[] {
   return result
 }
 export function routeCopper(t: Trace): Copper[] {
+  const owners = [t.connection_name ?? ""]
+  if (t.source_trace_id && t.source_trace_id !== t.connection_name)
+    owners.push(t.source_trace_id)
   return t.route.slice(1).map((p, i) => ({
     a: t.route[i],
     b: p,
     radius: (p as any).width / 2,
     layer: (p as any).layer,
-    owners: [t.connection_name ?? ""],
+    owners,
   }))
 }
 const intersectsRect = (a: Point, b: Point, r: NonNullable<Copper["rect"]>) => {

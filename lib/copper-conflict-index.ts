@@ -134,6 +134,12 @@ export class CopperConflictIndex {
         const d = second[j],
           bj = j * 4
         if (
+          (c.owners[0] && c.owners[0] === d.owners[0]) ||
+          ((c.owners.length > 1 || d.owners.length > 1) &&
+            c.owners.some((owner) => owner && d.owners.includes(owner)))
+        )
+          continue
+        if (
           c.layer !== d.layer ||
           a.bounds[ai + 1] + clearance < b.bounds[bj] ||
           b.bounds[bj + 1] + clearance < a.bounds[ai] ||

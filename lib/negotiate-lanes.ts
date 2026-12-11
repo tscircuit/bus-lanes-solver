@@ -85,6 +85,8 @@ export function* negotiateLanes({
       ]
     }),
   )
+  // Short taps must not claim the primary paths' corridors first. The queue
+  // still negotiates and moves every provisional route after this initial order.
   const units = [
     ...pairs.map((pair) => ({
       pair,
@@ -98,6 +100,8 @@ export function* negotiateLanes({
   ].sort(
     (a, b) =>
       Number(!a.pair) - Number(!b.pair) ||
+      Number(a.connections[0].parentConnectionName !== undefined) -
+        Number(b.connections[0].parentConnectionName !== undefined) ||
       length(a.connections[0].pointsToConnect) -
         length(b.connections[0].pointsToConnect),
   )
@@ -227,6 +231,11 @@ export function* negotiateLanes({
       const layerCost = (layer: string) => {
         let cost = layer === connection.pointsToConnect[0].layer ? 0 : 0.25
         for (const other of routed.values()) {
+          if (
+            (connection.source_trace_id ?? connection.name) ===
+            other.source_trace_id
+          )
+            continue
           if ((other.route[0] as Wire).layer !== layer) continue
           const hit = projected.some((trace) =>
             conflicts.firstConflict(
@@ -496,6 +505,11 @@ export function* negotiateLanes({
             continue
           let hits = 0
           for (const other of routed.values()) {
+            if (
+              (connection.source_trace_id ?? connection.name) ===
+              other.source_trace_id
+            )
+              continue
             if ((other.route[0] as Wire).layer !== candidateLayer) continue
             const hit = conflicts.firstConflict(
               path,
@@ -582,6 +596,11 @@ export function* negotiateLanes({
       for (let b = 0; b < a; b++) {
         const first = lanes[a],
           second = lanes[b]
+        if (
+          first.source_trace_id &&
+          first.source_trace_id === second.source_trace_id
+        )
+          continue
         const layer = (first.route[0] as Wire).layer
         if (layer !== (second.route[0] as Wire).layer) continue
         const required =

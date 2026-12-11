@@ -1214,8 +1214,30 @@ export class BusLanesPipelineSolver extends BaseSolver {
     const lengthOnlyPartners = new Set(
       lengthOnlyPairs.flatMap((pair) => pair.connectionNames),
     )
+    const hasMultiTerminalBranches = this.routingInput.connections.some(
+      (connection) => connection.parentConnectionName !== undefined,
+    )
     const partnerLayers = new Map<ConnectionName, string[]>()
     for (const connection of this.routingInput.connections) {
+      // Branch handoffs retain every permitted layer of their manufactured vias.
+      if (
+        hasMultiTerminalBranches &&
+        connection.pointsToConnect.every((point) => point.layers !== undefined)
+      ) {
+        const reachable = effectiveCarrierLayers(
+          this.routingInput,
+          connection,
+        ).filter((layer) =>
+          connection.pointsToConnect.every((point) =>
+            point.layers!.includes(layer),
+          ),
+        )
+        if (lengthOnlyPartners.has(connection.name))
+          partnerLayers.set(connection.name, reachable)
+        else if (reachable.length > 1)
+          terminalLayers.set(connection.name, reachable)
+        continue
+      }
       const explicitPadLayer = connection.pointsToConnect.every((point) =>
         this.routingInput.allowedLayers?.includes(point.layer),
       )
