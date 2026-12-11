@@ -77,19 +77,22 @@ export function* prepareMultiTerminalFanoutsTogether({
     const original = connectionsByName.get(connection.name)!
     prepared.push({
       ...connection,
-      pointsToConnect: connection.pointsToConnect.map((point, index): Terminal => {
-        const escape = traces.find(
-          (trace) =>
-            trace.connection_name === connection.name &&
-            distance(trace.route[0], original.pointsToConnect[index]) < 1e-8,
-        )
-        const via = escape?.route.find((at) => at.route_type === "via")
-        return {
-          ...point,
-          layer: "layer" in point ? point.layer : targets.get(connection.name)!,
-          ...(via?.route_type === "via" ? { layers: via.layers } : {}),
-        }
-      }),
+      pointsToConnect: connection.pointsToConnect.map(
+        (point, index): Terminal => {
+          const escape = traces.find(
+            (trace) =>
+              trace.connection_name === connection.name &&
+              distance(trace.route[0], original.pointsToConnect[index]) < 1e-8,
+          )
+          const via = escape?.route.find((at) => at.route_type === "via")
+          return {
+            ...point,
+            layer:
+              "layer" in point ? point.layer : targets.get(connection.name)!,
+            ...(via?.route_type === "via" ? { layers: via.layers } : {}),
+          }
+        },
+      ),
     })
     yield
   }

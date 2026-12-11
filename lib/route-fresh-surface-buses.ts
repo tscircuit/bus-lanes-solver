@@ -790,23 +790,34 @@ function* insertFreshPair(
   const alternateLayers = layers.filter(
     (layer) => !nativeLayers.includes(layer),
   )
-  const phase = (
-    layer: string,
-    releaseOrdinary: boolean,
-    firstCandidateOnly = false,
-  ) => ({
-    layer,
-    releaseOrdinary,
-    firstCandidateOnly,
-  })
   // Give a native surface repair an early, finite opportunity. Trying every
   // native repair before a clear alternate plane can consume the whole request.
   const phases = [
-    ...nativeLayers.map((layer) => phase(layer, false, true)),
-    ...nativeLayers.map((layer) => phase(layer, true, true)),
-    ...alternateLayers.map((layer) => phase(layer, false)),
-    ...nativeLayers.map((layer) => phase(layer, true)),
-    ...alternateLayers.map((layer) => phase(layer, true)),
+    ...nativeLayers.map((layer) => ({
+      layer,
+      releaseOrdinary: false,
+      firstCandidateOnly: true,
+    })),
+    ...nativeLayers.map((layer) => ({
+      layer,
+      releaseOrdinary: true,
+      firstCandidateOnly: true,
+    })),
+    ...alternateLayers.map((layer) => ({
+      layer,
+      releaseOrdinary: false,
+      firstCandidateOnly: false,
+    })),
+    ...nativeLayers.map((layer) => ({
+      layer,
+      releaseOrdinary: true,
+      firstCandidateOnly: false,
+    })),
+    ...alternateLayers.map((layer) => ({
+      layer,
+      releaseOrdinary: true,
+      firstCandidateOnly: false,
+    })),
   ]
   const triedSoft = new Set<string>()
   for (const { layer, releaseOrdinary, firstCandidateOnly } of phases) {
