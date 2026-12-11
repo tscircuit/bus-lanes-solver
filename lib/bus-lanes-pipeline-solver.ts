@@ -121,8 +121,9 @@ export interface BusLanesPipelineOptions extends SolverOptions {
   singleCarrier?: NativeSingleCarrierOptions
   /** Keep a via site free for each package pad that a later request still
    * connects, before any strategy is chosen (see
-   * `getEscapeSiteReservations`). Auto reserves only a fresh joint bus request;
-   * staged requests need an explicit decision. Child requests never reserve again. */
+   * `getEscapeSiteReservations`). Auto reserves a fresh joint bus request and
+   * every request of a via-in-pad board; other staged requests need an
+   * explicit decision. Child requests never reserve again. */
   reserveEscapeSites?: boolean | "auto"
   /** A later stage routes more buses. Automatic reservations require all bus
    * terminals together, before any bus copper has been committed. */
@@ -598,11 +599,16 @@ export class BusLanesPipelineSolver extends BaseSolver {
         ? Infinity
         : performance.now() + options.maxRoutingTimeMs
     let requestInput = input
+    // A site between pads is chosen together with the sites of the request's
+    // lane terminals, so one stage of a staged bus cannot choose it for the
+    // other stages. With via-in-pad a pending pad keeps the spot under itself,
+    // which no lane terminal of any stage needs.
+    const isFreshJointBusRequest =
+      !input.traces?.length && !options.hasLaterBusRequest
     const reserveEscapeSites =
       options.reserveEscapeSites === true ||
       (options.reserveEscapeSites === "auto" &&
-        !input.traces?.length &&
-        !options.hasLaterBusRequest)
+        (input.allowViaInPad === true || isFreshJointBusRequest))
     if (reserveEscapeSites)
       requestInput = {
         ...input,
