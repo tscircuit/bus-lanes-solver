@@ -71,7 +71,16 @@ export function routeAlternateSignalDogbones(
   }
   const result = routeLocalSignalDogbones(
     rotated as Parameters<typeof routeLocalSignalDogbones>[0],
-    options,
+    {
+      ...options,
+      // An uncoupled-length bound can need farther native midpoint sites.
+      allowNonAdjacentBoundarySites:
+        options.allowNonAdjacentBoundarySites ??
+        (input.differentialPairs?.some(
+          (pair) => pair.maxUncoupledLength !== undefined,
+        ) ||
+          undefined),
+    },
   )
   return {
     connections: result.connections.map((c) => ({

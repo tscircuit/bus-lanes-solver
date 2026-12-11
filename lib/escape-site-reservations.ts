@@ -240,14 +240,24 @@ function getPackageEscapeDemands(
     padsByComponentId[obstacle.componentId] ??= []
     padsByComponentId[obstacle.componentId]!.push(obstacle)
   }
+  const future = {
+    ...escapeReservationContext,
+    terminals:
+      simpleRouteJson.pendingRoutingAccess?.flatMap((request) =>
+        request.connections.flatMap((connection) => connection.pointsToConnect),
+      ) ?? [],
+  }
   const demands: PackageEscapeDemand[] = []
   for (const [componentId, pads] of Object.entries(padsByComponentId)) {
     const terminalPads = pads.filter((pad) =>
       isRequestTerminalPad(pad, escapeReservationContext),
     )
+    const futurePads = pads.filter(
+      (pad) => !terminalPads.includes(pad) && isRequestTerminalPad(pad, future),
+    )
     // Local dogbones are only meaningful on a two-dimensional pad grid.
     if (
-      terminalPads.length === 0 ||
+      (terminalPads.length === 0 && futurePads.length === 0) ||
       new Set(
         pads.map((pad) => pad.center.x.toFixed(PAD_GRID_COORDINATE_DECIMALS)),
       ).size < 2 ||
@@ -273,10 +283,11 @@ function getPackageEscapeDemands(
       (pad) =>
         !terminalPads.includes(pad) &&
         isConnectedPad(pad, escapeReservationContext) &&
-        pad.center.x >= minX &&
-        pad.center.x <= maxX &&
-        pad.center.y >= minY &&
-        pad.center.y <= maxY &&
+        (futurePads.includes(pad) ||
+          (pad.center.x >= minX &&
+            pad.center.x <= maxX &&
+            pad.center.y >= minY &&
+            pad.center.y <= maxY)) &&
         // Copper already attached to the pad is its escape.
         !routedPoints.some((point) => isSamePosition(point, pad.center)),
     )

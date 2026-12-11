@@ -12,15 +12,18 @@ import type {
   Trace,
 } from "./types"
 
+export function hasBusLengthConstraints(bus: Bus): boolean {
+  return (
+    bus.minLength !== undefined ||
+    bus.maxLength !== undefined ||
+    bus.maxLengthSkew !== undefined
+  )
+}
+
 export function hasLengthConstraints(input: SimpleRouteJson): boolean {
   return Boolean(
     input.differentialPairs?.length ||
-      input.buses?.some(
-        (bus) =>
-          bus.minLength !== undefined ||
-          bus.maxLength !== undefined ||
-          bus.maxLengthSkew !== undefined,
-      ),
+      input.buses?.some(hasBusLengthConstraints),
   )
 }
 

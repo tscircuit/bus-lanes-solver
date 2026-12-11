@@ -232,6 +232,20 @@ function* routeMultiTerminalBusesAttempt({
     ...connections.map((connection) => connection.pointsToConnect.length),
   )
   for (let terminalIndex = 1; terminalIndex < terminalCount; terminalIndex++) {
+    const pendingConnections = connections
+      .filter(
+        (connection) => connection.pointsToConnect.length > terminalIndex + 1,
+      )
+      .map((connection) => ({
+        ...connection,
+        pointsToConnect: [
+          connection.pointsToConnect[0],
+          ...connection.pointsToConnect.slice(terminalIndex + 1),
+        ],
+      }))
+    const pendingRoutingAccess = [...(input.pendingRoutingAccess ?? [])]
+    if (pendingConnections.length)
+      pendingRoutingAccess.unshift({ connections: pendingConnections })
     for (const group of groups) {
       const names = new Set(group.map((connection) => connection.name))
       const request = {
@@ -261,6 +275,7 @@ function* routeMultiTerminalBusesAttempt({
             return requested
           })
           .filter((bus) => bus.connectionNames.length > 0),
+        pendingRoutingAccess,
         differentialPairs: input.differentialPairs?.filter((pair) =>
           pair.connectionNames.every((name) => names.has(name)),
         ),

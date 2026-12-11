@@ -93,7 +93,7 @@ export function* finishSurfaceTiming(
         before
           .filter(
             (trace) =>
-              policy.preserveTiming &&
+              (policy.preserveTiming || coupled.has(trace.connection_name!)) &&
               timing.has(trace.connection_name!) &&
               geometryIsValid(trace),
           )

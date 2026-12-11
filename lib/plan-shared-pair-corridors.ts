@@ -144,6 +144,7 @@ export function* planSharedPairCorridors(
         {
           copper: [],
           penalty: 0,
+          terminalLayers,
           preferPackageOnlyTuning: options.preferPackageOnlyTuning,
           allowProvisionalPairTuning,
           ...(typeof variant === "number"

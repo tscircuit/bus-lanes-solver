@@ -1,3 +1,4 @@
+import { hasBusLengthConstraints } from "./route-lengths"
 import type { FlexibleSignalState } from "./flexible-signal-state"
 import { pointSegmentDistanceToPoints } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
@@ -22,7 +23,9 @@ export function* insertSurfaceSignal(
       (candidate) => candidate.name === name,
     ),
     constrained = new Set([
-      ...(native.buses?.flatMap((bus) => bus.connectionNames) ?? []),
+      ...(native.buses
+        ?.filter(hasBusLengthConstraints)
+        .flatMap((bus) => bus.connectionNames) ?? []),
       ...(native.differentialPairs?.flatMap((pair) => pair.connectionNames) ??
         []),
     ])

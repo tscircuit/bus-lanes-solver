@@ -9,6 +9,7 @@ import { tuningPathIsSelfClear } from "./length-tuning"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import {
   busLengthReports,
+  hasBusLengthConstraints,
   fixedRouteLength,
   pairLengthReports,
 } from "./route-lengths"
@@ -72,7 +73,9 @@ function* prepare(
       fullNative.differentialPairs?.flatMap((pair) => pair.connectionNames),
     ),
     timing = new Set([
-      ...(fullNative.buses?.flatMap((bus) => bus.connectionNames) ?? []),
+      ...(fullNative.buses
+        ?.filter(hasBusLengthConstraints)
+        .flatMap((bus) => bus.connectionNames) ?? []),
       ...paired,
     ]),
     supplied = fullNative.traces ?? [],
@@ -99,6 +102,15 @@ function* prepare(
       timing.has(connection.name),
     ),
     traces: supplied,
+    buses: fullNative.buses
+      ?.map((bus) => ({
+        ...bus,
+        connectionNames: bus.connectionNames.filter((name) => timing.has(name)),
+        lengthMatchingPaths: bus.lengthMatchingPaths?.filter((path) =>
+          timing.has(path.connectionName),
+        ),
+      }))
+      .filter((bus) => bus.connectionNames.length),
   }
   if (native.connections.length !== timing.size) return null
   if (
