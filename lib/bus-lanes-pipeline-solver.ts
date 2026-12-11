@@ -3,7 +3,10 @@ import {
   surfaceBridgeEligible,
   surfaceCarrierLayers,
 } from "./route-surface-bridge"
-import { effectiveCarrierLayers } from "./effective-carrier-layers"
+import {
+  effectiveCarrierLayers,
+  explicitlyAllowsCarrierLayer,
+} from "./effective-carrier-layers"
 import {
   getLengthOnlyPairsOfMatchedBuses,
   getSharedLayersOfLengthOnlyPairs,
@@ -821,10 +824,6 @@ export class BusLanesPipelineSolver extends BaseSolver {
       : 0
     return {
       ...this.options,
-      analyticFallback:
-        this.options.analyticFallback ||
-        (this.carrierStrategy.name === "native_fallback" &&
-          hasLengthConstraints(this.routingInput)),
       // Keep the aggregate pipeline budget. Restarting a dense bus at the
       // old per-layer cutoff discards compatible computed alternatives just
       // before they converge. Unconstrained controls retain a work reserve.
@@ -1240,7 +1239,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
         continue
       }
       const explicitPadLayer = connection.pointsToConnect.every((point) =>
-        this.routingInput.allowedLayers?.includes(point.layer),
+        explicitlyAllowsCarrierLayer(
+          this.routingInput,
+          connection,
+          point.layer,
+        ),
       )
       if (
         !explicitPadLayer &&
@@ -1283,7 +1286,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
           vias.every(
             (via) =>
               layer !== via.from_layer ||
-              this.routingInput.allowedLayers?.includes(layer),
+              explicitlyAllowsCarrierLayer(
+                this.routingInput,
+                connection,
+                layer,
+              ),
           ),
       )
       if (available.length < supported.length)

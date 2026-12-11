@@ -1,0 +1,10 @@
+{
+  "board": "H616",
+  "benchmarkRepository": "ShiboSoftwareDev/core-ddr-benchmark",
+  "benchmarkRevision": "02a2dee87536092d61312265bdd9c51f575a30e4",
+  "stage": "Native Fanout output entering BusLanesSolver negotiation",
+  "nativeInputEvidence": "https://github.com/tscircuit/core/actions/runs/48889873960",
+  "nativeInputSha256": "3f0c02a2e9781131c9980be8e5017857d1c833527e4c1e088055b0273270506a",
+  "capture": "The complete negotiation input retains all 386 native pad obstacles, 104 generated dogbones and six provisional paired carriers. No board geometry, widths, clearance rules, bus members or via positions were edited. Tests select one ordinary lane or the first differential pair from this captured routing state.",
+  "fixtureSha256": "a216041e0f6dea8676992eded258385dcd1b1b671d329ae1093761a4b2470e09"
+}

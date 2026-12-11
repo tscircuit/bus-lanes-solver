@@ -39,7 +39,7 @@ export function* negotiateLanes({
   enableTerminalReservations = () => true,
   deferRetainedSelfClearance = false,
   checkReachability = false,
-  analyticFallback = false,
+  analyticFallback = true,
 }: {
   input: SimpleRouteJson
   connections: Connection[]
@@ -291,6 +291,7 @@ export function* negotiateLanes({
           copper: [],
           penalty: 0,
           variant: visit - 1,
+          preferPackageOnlyTuning: true,
         })
         let step = generator.next()
         try {
