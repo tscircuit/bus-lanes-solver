@@ -9,9 +9,9 @@ import { busLengthReports } from "../lib/route-lengths"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 import { expectEightLayerDdrSnapshot } from "./fixtures/expect-eight-layer-ddr-snapshot"
 
-// The H616 data-byte request as Core sends it, before any via site is kept
-// free for the package pads that later requests still connect.
-test("routes the H616 data bytes after reserving via sites for pads that later requests connect", async (): Promise<void> => {
+// The H616 data-byte request as Core sends it for a board routed in stages:
+// the address and clock lanes follow in a later request.
+test("routes the H616 data bytes as the first stage of a staged bus", async (): Promise<void> => {
   const { input, circuit } = JSON.parse(
     gunzipSync(
       readFileSync(
@@ -25,12 +25,13 @@ test("routes the H616 data bytes after reserving via sites for pads that later r
   expect(input.connections).toHaveLength(22)
   const original = structuredClone(input)
   const solver = new BusLanesPipelineSolver(input, {
-    reserveEscapeSites: true,
+    reserveEscapeSites: "auto",
+    hasLaterBusRequest: true,
   })
   solver.solve()
   expect(input).toEqual(original)
   expect(solver.solved).toBe(true)
-  // One keepout per pad of the two packages that a later request connects.
+  // The board allows via-in-pad, so this stage reserves like a joint request.
   const reservations = getEscapeSiteReservations(original)
   expect(reservations).toHaveLength(46)
   expectCompletedRouting(solver, {
