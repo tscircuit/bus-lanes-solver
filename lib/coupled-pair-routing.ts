@@ -391,7 +391,8 @@ export function* routeCoupledPairTopology({
     connection_name: c.name,
     source_trace_id: c.source_trace_id ?? c.name,
     route: (keepVertices ? points : simplify(points)).map((p) => ({
-      ...p,
+      x: p.x,
+      y: p.y,
       route_type: "wire",
       layer,
       width,
