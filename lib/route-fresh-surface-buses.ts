@@ -56,6 +56,9 @@ export function* routeFreshSurfaceBuses(
     (pair) =>
       pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
   )
+  const hasUncoupledLengthLimit = native.differentialPairs?.some(
+    (pair) => pair.maxUncoupledLength !== undefined,
+  )
   const needsBusMatching = native.buses?.some(
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
   )
@@ -105,8 +108,13 @@ export function* routeFreshSurfaceBuses(
             escapes: finished.escapes,
           }
       }
-      if (candidate?.controlOrdersComplete) {
-        if (matchedTiming) {
+      // Coordinate bounded coupling before controls consume the pair approaches.
+      if (
+        candidate &&
+        (candidate.controlOrdersComplete ||
+          (candidate.phase === "timing" && hasUncoupledLengthLimit))
+      ) {
+        if (matchedTiming && candidate.controlOrdersComplete) {
           const timing = yield* prepareSurfaceTimingBanks(
             native,
             candidate.state,
@@ -210,7 +218,10 @@ export function* routeFreshSurfaceSeeds(
       .flatMap((bus) => bus.connectionNames),
   )
   for (const pair of native.differentialPairs ?? [])
-    if (pair.connectionNames.some((name) => timingNames.has(name)))
+    if (
+      pair.maxUncoupledLength !== undefined ||
+      pair.connectionNames.some((name) => timingNames.has(name))
+    )
       for (const name of pair.connectionNames) timingNames.add(name)
   const timing = scopeInput(native, timingNames)
   const timingPairs = new Set(
