@@ -640,7 +640,7 @@ export function* routeCoupledPairTopology({
           ]) {
             const escapes: Trace[][] = [[], []]
             let failed = false
-            for (let end = 0; end < 2; end++)
+            for (let end = 0; end < 2 && !failed; end++)
               for (const i of escapeOrders[end]) {
                 const c = members[i],
                   target = ordered[i][end === 0 ? 0 : ordered[i].length - 1],
