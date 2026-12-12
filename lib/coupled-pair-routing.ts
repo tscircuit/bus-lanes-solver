@@ -152,7 +152,7 @@ export function* routeCoupledPairTopology({
   // Bound fresh package approaches before ordinary lanes consume their
   // tuning space. Supplied handoffs keep their existing matching contract.
   const boundedPackageHandoffs =
-    negotiation?.preferPackageOnlyTuning === true &&
+    negotiation?.preferPackageOnlyTuning !== false &&
     pair.maxUncoupledLength !== undefined
   const hasEndpointPads =
     boundedPackageHandoffs &&
