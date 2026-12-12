@@ -2,10 +2,7 @@ import type { FlexibleSignalState } from "./flexible-signal-state"
 import { length } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { busLengthReports, fixedRouteLength } from "./route-lengths"
-import {
-  routeSurfaceBridge,
-  surfaceBridgeEligible,
-} from "./route-surface-bridge"
+import { routeSurfaceBridgeOnCarriers } from "./route-surface-bridge-on-carriers"
 import type { Wire } from "./types"
 
 /** Reduce a bus's length target before allocating its shared tuning space.
@@ -53,8 +50,7 @@ export function* surfaceBusShortcutCandidates(
       (candidate) => candidate.name === name,
     )
     const old = joined.find((trace) => trace.connection_name === name)
-    if (!connection || !old || !surfaceBridgeEligible(state.native, connection))
-      continue
+    if (!connection || !old) continue
     const oldLength = length(old.route)
     const local = {
       ...state.native,
@@ -71,14 +67,22 @@ export function* surfaceBusShortcutCandidates(
             ceiling,
             target.nextLongest - fixedRouteLength(state.native, name) - 1e-6,
           )
-    let replacement = yield* routeSurfaceBridge(local, connection, {
-      maxLength: nextCeiling,
-      maxExpansions: options.maxExpansions ?? 750000,
+    let replacement = yield* routeSurfaceBridgeOnCarriers({
+      input: local,
+      connection,
+      options: {
+        maxLength: nextCeiling,
+        maxExpansions: options.maxExpansions ?? 750000,
+      },
     })
     if (!replacement && nextCeiling < ceiling - 1e-6)
-      replacement = yield* routeSurfaceBridge(local, connection, {
-        maxLength: ceiling,
-        maxExpansions: options.maxExpansions ?? 750000,
+      replacement = yield* routeSurfaceBridgeOnCarriers({
+        input: local,
+        connection,
+        options: {
+          maxLength: ceiling,
+          maxExpansions: options.maxExpansions ?? 750000,
+        },
       })
     if (!replacement) continue
     const improved = joinSignalEscapes(replacement.carrier, replacement.escapes)

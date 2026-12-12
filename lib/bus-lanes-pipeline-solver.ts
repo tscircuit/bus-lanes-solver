@@ -140,14 +140,34 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
       )
       .flatMap((pair) => pair.connectionNames),
   )
-  // Pair-only timing uses the coupled corridor planner. Ordinary matched
-  // buses retain lane matching before negotiating surface approaches.
-  const needsGroupedRouting = input.buses?.some(
-    (bus) =>
-      bus.connectionNames.length > 1 &&
-      bus.maxLengthSkew !== undefined &&
-      bus.connectionNames.some((name) => !coupledNames.has(name)),
-  )
+  // Joint matching needs a bounded coupled reference and a shared carrier.
+  // Buses assigned to separate carriers retain their existing lane matching.
+  const needsGroupedRouting = input.buses?.some((bus) => {
+    if (
+      bus.connectionNames.length < 2 ||
+      bus.maxLengthSkew === undefined ||
+      bus.connectionNames.every((name) => coupledNames.has(name))
+    )
+      return false
+    const hasCoupledReference = input.differentialPairs?.some(
+      (pair) =>
+        pair.maxUncoupledLength !== undefined &&
+        pair.connectionNames.every((name) =>
+          bus.connectionNames.includes(name),
+        ),
+    )
+    if (!hasCoupledReference) return true
+    const carrierDomains = input.connections
+      .filter((connection) => bus.connectionNames.includes(connection.name))
+      .map((connection) =>
+        effectiveCarrierLayers(input, connection).filter(
+          (layer) => layer !== connection.pointsToConnect[0].layer,
+        ),
+      )
+    return !carrierDomains[0]?.some((layer) =>
+      carrierDomains.every((layers) => layers.includes(layer)),
+    )
+  })
   return (
     input.connections.length > 0 &&
     input.connections.every(

@@ -54,7 +54,6 @@ function fixture(): FlexibleSignalState {
   ])
   const native: SimpleRouteJson = {
     layerCount: 4,
-    allowedLayers: ["top", "bottom"],
     minTraceWidth: 0.1,
     minTraceToPadEdgeClearance: 0.05,
     minViaPadDiameter: 0.3,
@@ -79,6 +78,7 @@ function fixture(): FlexibleSignalState {
     buses: [
       {
         busId: "BYTE",
+        allowedLayers: ["top", "inner1", "inner2", "bottom"],
         connectionNames: ["A", "B"],
         traceWidth: 0.1,
         maxLengthSkew: 0.1,
@@ -113,7 +113,7 @@ function drc(input: SimpleRouteJson, traces: Trace[]) {
   } as Parameters<typeof validateRoutedCopperDrc>[0])
 }
 
-test("bus shortcuts lower the actual longest copper target and retain every matching fallback", () => {
+test("four-layer bus shortcuts lower the actual longest copper target and retain every matching fallback", () => {
   const previous = fixture()
   const original = structuredClone(previous)
   expect(
