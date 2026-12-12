@@ -132,12 +132,36 @@ export interface BusLanesPipelineOptions extends SolverOptions {
 }
 
 function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
+  const coupledNames = new Set(
+    input.differentialPairs
+      ?.filter(
+        (pair) =>
+          pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
+      )
+      .flatMap((pair) => pair.connectionNames),
+  )
+  // A bus with a bounded coupled reference must allocate its lanes and pair
+  // corridor together. Other ordinary matched buses retain lane matching.
+  const needsGroupedRouting = input.buses?.some(
+    (bus) =>
+      bus.connectionNames.length > 1 &&
+      bus.maxLengthSkew !== undefined &&
+      bus.connectionNames.some((name) => !coupledNames.has(name)) &&
+      !input.differentialPairs?.some(
+        (pair) =>
+          pair.maxUncoupledLength !== undefined &&
+          pair.connectionNames.every((name) =>
+            bus.connectionNames.includes(name),
+          ),
+      ),
+  )
   return (
     input.connections.length > 0 &&
     input.connections.every(
       (connection) =>
         (surfaceBridgeEligible(input, connection) ||
-          surfaceCarrierLayers({ input, connection }).length > 0) &&
+          (!needsGroupedRouting &&
+            surfaceCarrierLayers({ input, connection }).length > 0)) &&
         connection.pointsToConnect.every((point) =>
           isUnroutedComponentPad(input, connection, point),
         ),
