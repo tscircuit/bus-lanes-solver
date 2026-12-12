@@ -843,8 +843,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       ...this.options,
       analyticFallback:
         this.options.analyticFallback ||
-        (this.carrierStrategy.name === "native_fallback" &&
-          hasLengthConstraints(this.routingInput)),
+        hasLengthConstraints(this.routingInput),
       // Keep the aggregate pipeline budget. Restarting a dense bus at the
       // old per-layer cutoff discards compatible computed alternatives just
       // before they converge. Unconstrained controls retain a work reserve.
@@ -1295,10 +1294,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
             ).includes(layer),
           ),
       )
-      // Preserve the established non-pad search first. Newly supported native
-      // carriers participate only after that strategy has actually failed.
+      // Matching may need the pad layer to leave room for tuning. Keep every
+      // reachable, permitted carrier available to that bounded search.
       const available = supported.filter(
         (layer) =>
+          hasLengthConstraints(this.routingInput) ||
           this.carrierStrategy.name === "native_fallback" ||
           vias.every(
             (via) =>
