@@ -755,10 +755,7 @@ export function* negotiateLanes({
         width,
       }))
     }
-    if (
-      !deferRetainedSelfClearance &&
-      input.buses?.some((bus) => bus.skewReference)
-    ) {
+    if (!deferRetainedSelfClearance) {
       const repair = repairGridJogs(input, result, fixedCopper)
       let repaired = repair.next()
       try {
