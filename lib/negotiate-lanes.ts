@@ -39,7 +39,7 @@ export function* negotiateLanes({
   enableTerminalReservations = () => true,
   deferRetainedSelfClearance = false,
   checkReachability = false,
-  analyticFallback = true,
+  analyticFallback = false,
 }: {
   input: SimpleRouteJson
   connections: Connection[]

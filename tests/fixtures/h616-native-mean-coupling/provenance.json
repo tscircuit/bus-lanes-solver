@@ -5,6 +5,6 @@
   "stage": "Native Fanout output entering BusLanesSolver negotiation",
   "nativeInputEvidence": "https://github.com/tscircuit/core/actions/runs/48889873960",
   "nativeInputSha256": "3f0c02a2e9781131c9980be8e5017857d1c833527e4c1e088055b0273270506a",
-  "capture": "The complete negotiation input retains all 386 native pad obstacles, 104 generated dogbones and six provisional paired carriers. No board geometry, widths, clearance rules, bus members or via positions were edited. Tests select one ordinary lane or the first differential pair from this captured routing state.",
-  "fixtureSha256": "a216041e0f6dea8676992eded258385dcd1b1b671d329ae1093761a4b2470e09"
+  "capture": "The complete negotiation input retains all 386 native pad obstacles and 104 generated dogbones. No board geometry, widths, clearance rules, bus members or via positions were edited. The unit test selects the first differential pair and verifies its completed package approaches.",
+  "fixtureSha256": "e8a73ebea980aaaf26109b31dd84a30262e9be7658467b570465127413490c8e"
 }
