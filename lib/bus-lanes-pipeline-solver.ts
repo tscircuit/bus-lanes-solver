@@ -149,23 +149,23 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
       bus.connectionNames.every((name) => coupledNames.has(name))
     )
       return false
-    const reference = input.differentialPairs?.find(
+    const hasCoupledReference = input.differentialPairs?.some(
       (pair) =>
         pair.maxUncoupledLength !== undefined &&
         pair.connectionNames.every((name) =>
           bus.connectionNames.includes(name),
         ),
     )
-    if (!reference) return true
-    const carriers = input.connections
+    if (!hasCoupledReference) return true
+    const carrierDomains = input.connections
       .filter((connection) => bus.connectionNames.includes(connection.name))
       .map((connection) =>
         effectiveCarrierLayers(input, connection).filter(
           (layer) => layer !== connection.pointsToConnect[0].layer,
         ),
       )
-    return !carriers[0]?.some((layer) =>
-      carriers.every((layers) => layers.includes(layer)),
+    return !carrierDomains[0]?.some((layer) =>
+      carrierDomains.every((layers) => layers.includes(layer)),
     )
   })
   return (
