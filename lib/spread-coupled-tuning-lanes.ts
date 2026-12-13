@@ -5,7 +5,6 @@ import { alignCoupledSectionBoundaries } from "./align-coupled-section-boundarie
 import { sharedStraightSection } from "./shared-straight-section"
 import { coalesceSharedRuns } from "./coalesce-shared-runs"
 import { interPackageTuningWindow } from "./inter-package-tuning-window"
-import { pairCouplingReports } from "./pair-coupling"
 import { roundSharedTuningCorners } from "./round-shared-tuning-corners"
 import { offsetPath } from "./coupled-pair-routing"
 import { distance, simplify } from "./geometry"
@@ -136,33 +135,23 @@ function getCoupledBankTraces({
   separation: number
   clearance: number
 }): Trace[] | null {
-  const proposal = getPairedBankTraces({ rails, centerPath, separation })
-  if (!proposal) return null
   const pair = input.differentialPairs?.find((pair) =>
     pair.connectionNames.includes(rails[0].connection_name!),
   )
-  if (pair?.maxUncoupledLength === undefined) return proposal
-  const request = { ...input, differentialPairs: [pair] }
-  if (pairCouplingReports(request, proposal).every((report) => report.matched))
-    return proposal
+  if (pair?.maxUncoupledLength === undefined)
+    return getPairedBankTraces({ rails, centerPath, separation })
   const rounded = roundSharedTuningCorners({
     points: centerPath,
     spacing: separation,
     width: (rails[0].route[0] as Wire).width,
     clearance,
   })
-  const alternative = getPairedBankTraces({
+  return getPairedBankTraces({
     rails,
     centerPath: rounded.points,
     separation,
     curvedSegments: rounded.curvedSegments,
   })
-  if (
-    alternative &&
-    pairCouplingReports(request, alternative).every((report) => report.matched)
-  )
-    return alternative
-  return proposal
 }
 
 /** Port of the reference's compact-bays/bays.py. Open ordered tuning banks
