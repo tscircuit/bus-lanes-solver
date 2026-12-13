@@ -849,11 +849,13 @@ export class BusLanesSolver extends BaseSolver {
             )
               throw Error("Length tuning introduced a sharp corner")
             if (
-              sharedPairSpacingReports(input, this.traces).some(
-                (p) => !p.matched,
+              pairCouplingReports(input, this.traces).some(
+                (pair) => !pair.matched,
               )
             )
-              throw Error("Length tuning separated the shared pair rails")
+              throw Error(
+                "Length tuning violated pair spacing or uncoupled length",
+              )
             if (
               packageOnlyPairTuning &&
               exteriorPairSpacingReports(input, this.traces).some(

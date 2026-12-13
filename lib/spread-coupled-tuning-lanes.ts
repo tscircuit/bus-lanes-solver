@@ -5,6 +5,7 @@ import { alignCoupledSectionBoundaries } from "./align-coupled-section-boundarie
 import { sharedStraightSection } from "./shared-straight-section"
 import { coalesceSharedRuns } from "./coalesce-shared-runs"
 import { interPackageTuningWindow } from "./inter-package-tuning-window"
+import { roundSharedTuningCorners } from "./round-shared-tuning-corners"
 import { offsetPath } from "./coupled-pair-routing"
 import { distance, simplify } from "./geometry"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -365,10 +366,16 @@ export function spreadCoupledTuningLanes(
                 })),
               })
             } else {
-              const centerPath = path.map(xy),
-                rails = channel.traces
-              const separation =
-                channel.width - (rails[0].route[0] as Wire).width
+              const rails = channel.traces
+              const railWidth = (rails[0].route[0] as Wire).width
+              const separation = channel.width - railWidth
+              const rounded = roundSharedTuningCorners({
+                points: path.map(xy),
+                spacing: separation,
+                width: railWidth,
+                clearance,
+              })
+              const centerPath = rounded.points
               const offsets = [-separation / 2, separation / 2].sort(
                 (a, b) =>
                   distance(
@@ -391,11 +398,14 @@ export function spreadCoupledTuningLanes(
                 replacements.push({
                   ...trace,
                   coupledSection: [s, s + points.length - 1],
-                  curvedSegments: remapCurvedSegments(trace, [
-                    ...trace.route.slice(0, s),
-                    ...points,
-                    ...trace.route.slice(e + 1),
-                  ]),
+                  curvedSegments: [
+                    ...remapCurvedSegments(trace, [
+                      ...trace.route.slice(0, s),
+                      ...points,
+                      ...trace.route.slice(e + 1),
+                    ]),
+                    ...rounded.curvedSegments.map((index) => s + index),
+                  ].sort((a, b) => a - b),
                   route: [
                     ...trace.route.slice(0, s),
                     ...points.map((p) => ({

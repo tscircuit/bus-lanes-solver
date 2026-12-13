@@ -3,6 +3,31 @@ import { distance, pointSegmentDistanceToPoints } from "./geometry"
 import { sharedPairSpacingReports } from "./shared-pair-spacing"
 import type { SimpleRouteJson, Trace } from "./types"
 
+/** Distance to the nearest copper is 1-Lipschitz. Refine only intervals
+ * whose midpoint cannot prove either coupling or separation; count the
+ * unresolved sub-micron remainder as uncoupled. */
+function uncoupledIntervalLength({
+  start,
+  end,
+  tolerance,
+  errorAt,
+}: {
+  start: number
+  end: number
+  tolerance: number
+  errorAt: (position: number) => number
+}): number {
+  const middle = (start + end) / 2
+  const radius = (end - start) / 2
+  const error = errorAt(middle)
+  if (error + radius <= tolerance) return 0
+  if (error - radius > tolerance || end - start <= 0.0001) return end - start
+  return (
+    uncoupledIntervalLength({ start, end: middle, tolerance, errorAt }) +
+    uncoupledIntervalLength({ start: middle, end, tolerance, errorAt })
+  )
+}
+
 /** Measure total uncoupled copper per conductor in board-world mm (+X right,
  * +Y up). Fixed dogbones count too. Sampling reports a conservative interval:
  * ambiguous intervals count as uncoupled, never as proof of compliance. */
@@ -68,13 +93,20 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
                 (a.width + s.radius * 2) / 2,
               a.width / 2,
             ) ?? Infinity
-          for (let k = 0; k < count; k++) {
-            const t = (k + 0.5) / count,
-              p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
-            const error = Math.abs(spacing(p) - gap)
-            if (error + span / (2 * count) > tolerance)
-              uncoupled += span / count
+          const errorAt = (position: number): number => {
+            const t = position / span
+            return Math.abs(
+              spacing({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }) -
+                gap,
+            )
           }
+          for (let k = 0; k < count; k++)
+            uncoupled += uncoupledIntervalLength({
+              start: (span * k) / count,
+              end: (span * (k + 1)) / count,
+              tolerance,
+              errorAt,
+            })
         }
         return {
           name: pair.connectionNames[index],
