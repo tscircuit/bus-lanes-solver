@@ -3,6 +3,13 @@ import { distance, pointSegmentDistanceToPoints } from "./geometry"
 import { sharedPairSpacingReports } from "./shared-pair-spacing"
 import type { SimpleRouteJson, Trace } from "./types"
 
+type CouplingInterval = {
+  start: number
+  end: number
+  tolerance: number
+  errorAt: (position: number) => number
+}
+
 /** Distance to the nearest copper is 1-Lipschitz. Refine only intervals
  * whose midpoint cannot prove either coupling or separation; count the
  * unresolved sub-micron remainder as uncoupled. */
@@ -11,12 +18,7 @@ function uncoupledIntervalLength({
   end,
   tolerance,
   errorAt,
-}: {
-  start: number
-  end: number
-  tolerance: number
-  errorAt: (position: number) => number
-}): number {
+}: CouplingInterval): number {
   const middle = (start + end) / 2
   const radius = (end - start) / 2
   const error = errorAt(middle)
@@ -80,6 +82,7 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
       const conductors = routes.map((route, index) => {
         let uncoupled = 0,
           total = 0
+        const uncertainIntervals: CouplingInterval[] = []
         for (const { a, b } of route) {
           const span = distance(a, b),
             count = Math.max(1, Math.ceil(span / (tolerance / 2)))
@@ -94,20 +97,42 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
               a.width / 2,
             ) ?? Infinity
           const errorAt = (position: number): number => {
-            const t = position / span
+            const fraction = position / span
             return Math.abs(
-              spacing({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }) -
-                gap,
+              spacing({
+                x: a.x + (b.x - a.x) * fraction,
+                y: a.y + (b.y - a.y) * fraction,
+              }) - gap,
             )
           }
-          for (let k = 0; k < count; k++)
-            uncoupled += uncoupledIntervalLength({
-              start: (span * k) / count,
-              end: (span * (k + 1)) / count,
-              tolerance,
-              errorAt,
-            })
+          for (let k = 0; k < count; k++) {
+            const t = (k + 0.5) / count,
+              p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+            const error = Math.abs(spacing(p) - gap)
+            if (error + span / (2 * count) <= tolerance) continue
+            uncoupled += span / count
+            if (
+              pair.maxUncoupledLength !== undefined &&
+              error - span / (2 * count) <= tolerance
+            )
+              uncertainIntervals.push({
+                start: (span * k) / count,
+                end: (span * (k + 1)) / count,
+                tolerance,
+                errorAt,
+              })
+          }
         }
+        // Preserve a proven conservative pass. Only ambiguous intervals can
+        // turn an apparent budget failure into a valid coupled route.
+        if (
+          pair.maxUncoupledLength !== undefined &&
+          uncoupled > pair.maxUncoupledLength
+        )
+          for (const interval of uncertainIntervals)
+            uncoupled +=
+              uncoupledIntervalLength(interval) -
+              (interval.end - interval.start)
         return {
           name: pair.connectionNames[index],
           totalLengthMm: total,
