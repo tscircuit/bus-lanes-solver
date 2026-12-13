@@ -96,15 +96,6 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
                 (a.width + s.radius * 2) / 2,
               a.width / 2,
             ) ?? Infinity
-          const errorAt = (position: number): number => {
-            const fraction = position / span
-            return Math.abs(
-              spacing({
-                x: a.x + (b.x - a.x) * fraction,
-                y: a.y + (b.y - a.y) * fraction,
-              }) - gap,
-            )
-          }
           for (let k = 0; k < count; k++) {
             const t = (k + 0.5) / count,
               p = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
@@ -119,7 +110,15 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
                 start: (span * k) / count,
                 end: (span * (k + 1)) / count,
                 tolerance,
-                errorAt,
+                errorAt: (position: number): number => {
+                  const fraction = position / span
+                  return Math.abs(
+                    spacing({
+                      x: a.x + (b.x - a.x) * fraction,
+                      y: a.y + (b.y - a.y) * fraction,
+                    }) - gap,
+                  )
+                },
               })
           }
         }
