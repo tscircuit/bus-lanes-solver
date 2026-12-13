@@ -90,7 +90,9 @@ export class CopperIndex {
     const lowerBound = (box: Box) => {
       const dx = Math.max(box.minX - point.x, 0, point.x - box.maxX)
       const dy = Math.max(box.minY - point.y, 0, point.y - box.maxY)
-      return dx || dy ? Math.hypot(dx, dy) - queryRadius : -Infinity
+      // Pruning needs a lower bound; leaf predicates measure exact clearance.
+      if (dx === 0 && dy === 0) return -Infinity
+      return Math.max(dx, dy) - queryRadius
     }
     const visit = (node: Node, bound: number) => {
       if (bound >= nearest) return
