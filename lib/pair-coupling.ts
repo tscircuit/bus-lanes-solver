@@ -81,6 +81,7 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
       })
       const conductors = routes.map((route, index) => {
         let uncoupled = 0,
+          provedUncoupled = 0,
           total = 0
         const uncertainIntervals: CouplingInterval[] = []
         for (const { a, b } of route) {
@@ -102,9 +103,13 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
             const error = Math.abs(spacing(p) - gap)
             if (error + span / (2 * count) <= tolerance) continue
             uncoupled += span / count
+            if (error - span / (2 * count) > tolerance) {
+              provedUncoupled += span / count
+              continue
+            }
             if (
               pair.maxUncoupledLength !== undefined &&
-              error - span / (2 * count) <= tolerance
+              provedUncoupled <= pair.maxUncoupledLength + 1e-8
             )
               uncertainIntervals.push({
                 start: (span * k) / count,
@@ -123,10 +128,12 @@ export function pairCouplingReports(input: SimpleRouteJson, traces: Trace[]) {
           }
         }
         // Preserve a proven conservative pass. Only ambiguous intervals can
-        // turn an apparent budget failure into a valid coupled route.
+        // turn an apparent budget failure into a valid coupled route. A proven
+        // uncoupled lower bound above the budget needs no finer measurement.
         if (
           pair.maxUncoupledLength !== undefined &&
-          uncoupled > pair.maxUncoupledLength
+          uncoupled > pair.maxUncoupledLength &&
+          provedUncoupled <= pair.maxUncoupledLength + 1e-8
         )
           for (const interval of uncertainIntervals)
             uncoupled +=
