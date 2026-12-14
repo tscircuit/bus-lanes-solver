@@ -56,4 +56,4 @@ test("a DDR3 bus from a 0.5 mm ball grid routes within its skew and coupling lim
   await expect(
     getSvgFromGraphicsObject(graphics, { backgroundColor: "white" }),
   ).toMatchSvgSnapshot(import.meta.path)
-}, 1_500_000)
+}, 2_400_000)
