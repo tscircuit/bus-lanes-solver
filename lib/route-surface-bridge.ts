@@ -67,6 +67,12 @@ interface Label {
   via?: boolean
 }
 
+function distanceToGoalBounds(point: Point, bounds: SimpleRouteJson["bounds"]): number {
+  const dx = Math.max(bounds.minX - point.x, point.x - bounds.maxX, 0)
+  const dy = Math.max(bounds.minY - point.y, point.y - bounds.maxY, 0)
+  return Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy)
+}
+
 /** A single inner carrier uses the native pad layer only for local escapes. */
 function innerCarrier(input: SimpleRouteJson) {
   return input.allowedLayers?.length === 1 &&
@@ -534,6 +540,16 @@ export function* routeSurfaceBridge(
     !attachments[1].some((a) => a.size)
   )
     return null
+  const goalBounds = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity }
+  for (const plane of attachments[1]) {
+    for (const cell of plane.keys()) {
+      const at = point(cell)
+      goalBounds.minX = Math.min(goalBounds.minX, at.x)
+      goalBounds.maxX = Math.max(goalBounds.maxX, at.x)
+      goalBounds.minY = Math.min(goalBounds.minY, at.y)
+      goalBounds.maxY = Math.max(goalBounds.maxY, at.y)
+    }
+  }
   // A freshly placed first barrel must not suppress a longer middle-plane
   // path that has travelled far enough to place a second barrel. Keep those
   // drill-clear states separate while retaining a bounded raster state count.
@@ -564,7 +580,7 @@ export function* routeSurfaceBridge(
         count: plane,
         g,
         routeLength: g,
-        f: g + distance(point(cell), pads[1]),
+        f: g + distanceToGoalBounds(point(cell), goalBounds),
         attachment,
       }
       labels.set(id, label)
@@ -631,7 +647,7 @@ export function* routeSurfaceBridge(
         count: current.count,
         g,
         routeLength,
-        f: g + distance(point(cell), pads[1]),
+        f: g + distanceToGoalBounds(point(cell), goalBounds),
         firstVia: current.firstVia,
         viaCells: current.viaCells,
         parent: current,
@@ -668,7 +684,7 @@ export function* routeSurfaceBridge(
           count,
           g,
           routeLength: current.routeLength,
-          f: g + distance(point(current.cell), pads[1]),
+          f: g + distanceToGoalBounds(point(current.cell), goalBounds),
           firstVia,
           viaCells: [...(current.viaCells ?? []), current.cell],
           parent: current,
