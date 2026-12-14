@@ -549,6 +549,16 @@ export function* routeSurfaceBridge(
   const queue = new MinHeap<Label>(),
     costs = new Float64Array(size * maxVias * 2)
   costs.fill(Infinity)
+  const remainingViaPenalties = new Array<number>(maxVias + 1).fill(Infinity)
+  for (let count = maxVias; count >= 0; count--) {
+    if (
+      carrierLayers.includes(count === 0 ? surface : bridge) &&
+      attachments[1][count % 2].size
+    )
+      remainingViaPenalties[count] = 0
+    else if (count < maxVias)
+      remainingViaPenalties[count] = viaPenalty + remainingViaPenalties[count + 1]
+  }
   // An owned barrel can enter the carrier without manufacturing a new via.
   for (const plane of [0, 1])
     for (const [cell, attachment] of attachments[0][plane]) {
@@ -562,7 +572,7 @@ export function* routeSurfaceBridge(
         count: plane,
         g,
         routeLength: g,
-        f: g + distance(point(cell), pads[1]),
+        f: g + distance(point(cell), pads[1]) + remainingViaPenalties[plane],
         attachment,
       })
     }
@@ -625,7 +635,7 @@ export function* routeSurfaceBridge(
         count: current.count,
         g,
         routeLength,
-        f: g + distance(point(cell), pads[1]),
+        f: g + distance(point(cell), pads[1]) + remainingViaPenalties[current.count],
         firstVia: current.firstVia,
         viaCells: current.viaCells,
         parent: current,
@@ -660,7 +670,7 @@ export function* routeSurfaceBridge(
           count,
           g,
           routeLength: current.routeLength,
-          f: g + distance(point(current.cell), pads[1]),
+          f: g + distance(point(current.cell), pads[1]) + remainingViaPenalties[count],
           firstVia,
           viaCells: [...(current.viaCells ?? []), current.cell],
           parent: current,
