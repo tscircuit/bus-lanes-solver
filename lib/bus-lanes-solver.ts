@@ -883,12 +883,9 @@ export class BusLanesSolver extends BaseSolver {
       this.phase = "route"
       return
     }
-    if (
-      this.options.smoothTuning &&
-      !original.some((trace) => trace.coupledSection)
-    ) {
+    if (this.options.smoothTuning) {
       try {
-        this.acceptDisplacedLayout(original)
+        this.acceptDisplacedLayout(original, { packageOnlyPairTuning })
         return
       } catch (e) {
         error = e
@@ -898,17 +895,21 @@ export class BusLanesSolver extends BaseSolver {
     return
   }
   /**
-   * Last length-matching attempt for uncoupled lanes. The layout is
+   * Last length-matching attempt: lanes take room from unfinished neighbors,
+   * coupled pairs first. The layout is
    * validated here rather than in the `validate_output` phase, so one that
    * misses a bound counts as one more failed matching attempt; the carrier
    * layers it gave the connections are then taken back off the input.
    */
-  private acceptDisplacedLayout(original: Trace[]): void {
+  private acceptDisplacedLayout(
+    original: Trace[],
+    options: { packageOnlyPairTuning: boolean },
+  ): void {
     const terminalLayersBefore = this.input.connections.map((connection) =>
       connection.pointsToConnect.map((point) => point.layer),
     )
     try {
-      this.matchWithDisplacement(original)
+      this.matchWithDisplacement(original, options)
       this.validateOutput()
     } catch (error) {
       for (const [
@@ -920,12 +921,20 @@ export class BusLanesSolver extends BaseSolver {
       throw error
     }
   }
-  /** The lanes missing the most length take room from unfinished neighbors,
-   * on any carrier layer their terminals reach. Connections adopt the layer
-   * their lane ends on. */
-  private matchWithDisplacement(original: Trace[]): void {
+  /** Coupled pairs, then the lanes missing the most length, take room from
+   * unfinished neighbors, on any carrier layer their terminals reach (a pair
+   * stays on its layer). Connections adopt the layer their lane ends on. */
+  private matchWithDisplacement(
+    original: Trace[],
+    options: { packageOnlyPairTuning: boolean },
+  ): void {
     const input = this.input
-    const candidate = chamferOrdinaryCorners(input, original, this.fixed)
+    const candidate = alignCoupledSectionBoundaries(
+      input,
+      chamferOrdinaryCorners(input, original, this.fixed),
+    )
+    if (sharedPairSpacingReports(input, candidate).some((p) => !p.matched))
+      throw Error("Pair approach refinement separated the shared rails")
     const targets = minimumLengthTargets(input, candidate)
     assertLengthTargets(input, targets)
     this.traces = tuneLengthsWithDisplacement({
@@ -933,6 +942,10 @@ export class BusLanesSolver extends BaseSolver {
       traces: candidate,
       targets,
       terminalLayers: this.terminalLayers,
+      pairTuning: {
+        packageOnlyPairTuning: options.packageOnlyPairTuning,
+        protectPairedTerminalVias: this.options.protectPairedTerminalVias,
+      },
     })
     for (const trace of this.traces) {
       const connection = input.connections.find(
@@ -944,6 +957,15 @@ export class BusLanesSolver extends BaseSolver {
     this.traces = simplifyMatchedTraces(input, this.traces)
     if (!routeAnglesAreConventional(this.traces))
       throw Error("Length tuning introduced a sharp corner")
+    if (sharedPairSpacingReports(input, this.traces).some((p) => !p.matched))
+      throw Error("Length tuning separated the shared pair rails")
+    if (
+      options.packageOnlyPairTuning &&
+      exteriorPairSpacingReports(input, this.traces).some(
+        (pair) => !pair.matched,
+      )
+    )
+      throw Error("Length tuning separated the exterior pair rails")
   }
   private validateOutput() {
     if (this.options.smoothTuning && !routeAnglesAreConventional(this.traces))
