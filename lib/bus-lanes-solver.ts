@@ -1,4 +1,3 @@
-import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
 import { highDemandPairedLanes } from "./tuning-bank-demands"
 import { boardOutlineError } from "./board-outline"
 import { routePairedNetwork } from "./route-paired-network"
@@ -124,9 +123,7 @@ export class BusLanesSolver extends BaseSolver {
     private readonly terminalLayers: ReadonlyMap<string, string[]> = new Map(),
   ) {
     super()
-    this.input = alignDifferentialPairTerminals({
-      input: structuredClone(input),
-    })
+    this.input = structuredClone(input)
     this.options = options
     this.MAX_ITERATIONS = options.maxSearchIterations ?? 200000
   }
@@ -981,9 +978,14 @@ export class BusLanesSolver extends BaseSolver {
         )
       )
         throw Error("Final self-clearance violation")
+      // Connections are undirected. Both declared terminals must still be
+      // reached when a pair's private geometry view reverses its negative leg.
+      const first = t.route[0]
+      const last = t.route.at(-1)!
+      const [start, end] = c.pointsToConnect
       if (
-        distance(t.route[0], c.pointsToConnect[0]) > 1e-8 ||
-        distance(t.route.at(-1)!, c.pointsToConnect[1]) > 1e-8
+        (distance(first, start) > 1e-8 || distance(last, end) > 1e-8) &&
+        (distance(first, end) > 1e-8 || distance(last, start) > 1e-8)
       )
         throw Error("Broken lane endpoints")
       for (let i = 1; i < t.route.length; i++) {

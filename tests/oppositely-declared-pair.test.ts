@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { BusLanesSolver } from "../lib/bus-lanes-solver"
 import { BusLanesPipelineSolver } from "../lib/bus-lanes-pipeline-solver"
 import { pairCouplingReports } from "../lib/pair-coupling"
 import type { SimpleRouteJson } from "../lib/types"
@@ -41,5 +42,27 @@ test("undirected pair terminals can be declared in opposite orders", () => {
   expect(solver.error).toBeNull()
   expect(solver.solved).toBe(true)
   expect(pairCouplingReports(input, solver.traces)[0].matched).toBe(true)
+  for (const connection of input.connections) {
+    const trace = solver.traces.find(
+      (trace) => trace.connection_name === connection.name,
+    )!
+    const endpoints = [trace.route[0], trace.route.at(-1)!]
+    for (const terminal of connection.pointsToConnect)
+      expect(
+        endpoints.some(
+          (point) =>
+            Math.hypot(point.x - terminal.x, point.y - terminal.y) < 1e-8,
+        ),
+      ).toBe(true)
+  }
+  const broken = structuredClone(solver.traces)
+  broken[0].route[0].x += 0.5
+  const rejected = BusLanesSolver.forValidation(
+    { ...input, differentialPairs: [] },
+    broken,
+  )
+  rejected.solve()
+  expect(rejected.solved).toBe(false)
+  expect(rejected.error).toContain("Broken lane endpoints")
   expect(JSON.stringify(input)).toBe(original)
 })
