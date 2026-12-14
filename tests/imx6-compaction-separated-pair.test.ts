@@ -35,86 +35,96 @@ const fixture: { input: SimpleRouteJson; acceptedTraces: Trace[] } = JSON.parse(
   ).toString(),
 )
 
-test("i.MX6 compaction keeps a valid tighter route that leaves every pair's coupling unchanged", async () => {
-  const { input, acceptedTraces } = fixture
-  const view = carrierCompactionView(input, acceptedTraces)
-  if (!view) throw Error("The accepted i.MX6 route has no compaction view")
-  const search = compactEnvelopeCandidate(
-    view.input,
-    view.carriers,
-    "conservative",
-  )
-  let step = search.next()
-  while (!step.done) step = search.next()
-  const candidate = step.value
-  const complete = view.join(candidate)
-  const before = signalEnvelope(acceptedTraces)
-  const after = signalEnvelope(complete)
+// Builds one compaction candidate and validates it, about 5 s on CI.
+const compactionTestTimeoutMs = 60_000
 
-  // Every check compaction applies before the pair check passes.
-  expect(after.areaMm2).toBeLessThan(before.areaMm2 - 1)
-  expect(after.minX).toBeGreaterThanOrEqual(before.minX - 1e-8)
-  expect(after.maxX).toBeLessThanOrEqual(before.maxX + 1e-8)
-  expect(after.minY).toBeGreaterThanOrEqual(before.minY - 1e-8)
-  expect(after.maxY).toBeLessThanOrEqual(before.maxY + 1e-8)
-  expect(
-    candidate.every((trace, i) =>
-      createTerminalViaClearanceChecker(
-        view.input,
-        view.carriers[i],
-      )(trace.route),
-    ),
-  ).toBe(true)
-  expect(
-    complete.every((trace) =>
-      joinedSignalGeometryIsValid({ input, trace, smoothTuning: true }),
-    ),
-  ).toBe(true)
-  const validator = BusLanesSolver.forValidation(view.input, candidate, {
-    smoothTuning: true,
-    denseSearch: true,
-  })
-  while (!validator.solved && !validator.failed) validator.step()
-  expect(validator.solved).toBe(true)
+test(
+  "i.MX6 compaction keeps a valid tighter route that leaves every pair's coupling unchanged",
+  async () => {
+    const { input, acceptedTraces } = fixture
+    const view = carrierCompactionView(input, acceptedTraces)
+    if (!view) throw Error("The accepted i.MX6 route has no compaction view")
+    const search = compactEnvelopeCandidate(
+      view.input,
+      view.carriers,
+      "conservative",
+    )
+    let step = search.next()
+    while (!step.done) step = search.next()
+    const candidate = step.value
+    const complete = view.join(candidate)
+    const before = signalEnvelope(acceptedTraces)
+    const after = signalEnvelope(complete)
 
-  // The candidate couples every pair exactly as the accepted route does.
-  const acceptedSpacing = exteriorPairSpacingReports(view.input, view.carriers)
-  expect(exteriorPairSpacingReports(view.input, candidate)).toEqual(
-    acceptedSpacing,
-  )
-  // Two pairs were accepted with a short separated stretch, and the
-  // candidate keeps both exactly as they were.
-  expect(
-    acceptedSpacing
-      .filter((report) => !report.matched)
-      .map((report) => report.connectionNames),
-  ).toEqual([
-    ["source_trace_77", "source_trace_78"],
-    ["source_trace_81", "source_trace_82"],
-  ])
+    // Every check compaction applies before the pair check passes.
+    expect(after.areaMm2).toBeLessThan(before.areaMm2 - 1)
+    expect(after.minX).toBeGreaterThanOrEqual(before.minX - 1e-8)
+    expect(after.maxX).toBeLessThanOrEqual(before.maxX + 1e-8)
+    expect(after.minY).toBeGreaterThanOrEqual(before.minY - 1e-8)
+    expect(after.maxY).toBeLessThanOrEqual(before.maxY + 1e-8)
+    expect(
+      candidate.every((trace, i) =>
+        createTerminalViaClearanceChecker(
+          view.input,
+          view.carriers[i],
+        )(trace.route),
+      ),
+    ).toBe(true)
+    expect(
+      complete.every((trace) =>
+        joinedSignalGeometryIsValid({ input, trace, smoothTuning: true }),
+      ),
+    ).toBe(true)
+    const validator = BusLanesSolver.forValidation(view.input, candidate, {
+      smoothTuning: true,
+      denseSearch: true,
+    })
+    while (!validator.solved && !validator.failed) validator.step()
+    expect(validator.solved).toBe(true)
 
-  // The envelope step keeps a candidate unless some pair separates further
-  // than in the route it would replace (optimizeEnvelope in
-  // lib/bus-lanes-pipeline-solver.ts), so the tighter route is kept.
-  const kept = exteriorPairSpacingRegressed({
-    incumbent: acceptedSpacing,
-    candidate: exteriorPairSpacingReports(view.input, candidate),
-  })
-    ? view.carriers
-    : candidate
-  expect(kept).toBe(candidate)
-  await expect(
-    getSvgFromGraphicsObject(
-      routeGraphics({
-        input,
-        traces: view.join(kept),
-        envelope: before,
-        title: "Compaction keeps the tighter route",
-      }),
-      { backgroundColor: "white" },
-    ),
-  ).toMatchSvgSnapshot(import.meta.path)
-})
+    // The candidate couples every pair exactly as the accepted route does.
+    const acceptedSpacing = exteriorPairSpacingReports(
+      view.input,
+      view.carriers,
+    )
+    expect(exteriorPairSpacingReports(view.input, candidate)).toEqual(
+      acceptedSpacing,
+    )
+    // Two pairs were accepted with a short separated stretch, and the
+    // candidate keeps both exactly as they were.
+    expect(
+      acceptedSpacing
+        .filter((report) => !report.matched)
+        .map((report) => report.connectionNames),
+    ).toEqual([
+      ["source_trace_77", "source_trace_78"],
+      ["source_trace_81", "source_trace_82"],
+    ])
+
+    // The envelope step keeps a candidate unless some pair separates further
+    // than in the route it would replace (optimizeEnvelope in
+    // lib/bus-lanes-pipeline-solver.ts), so the tighter route is kept.
+    const kept = exteriorPairSpacingRegressed({
+      incumbent: acceptedSpacing,
+      candidate: exteriorPairSpacingReports(view.input, candidate),
+    })
+      ? view.carriers
+      : candidate
+    expect(kept).toBe(candidate)
+    await expect(
+      getSvgFromGraphicsObject(
+        routeGraphics({
+          input,
+          traces: view.join(kept),
+          envelope: before,
+          title: "Compaction keeps the tighter route",
+        }),
+        { backgroundColor: "white" },
+      ),
+    ).toMatchSvgSnapshot(import.meta.path)
+  },
+  compactionTestTimeoutMs,
+)
 
 /** The kept route on the copper around it, with the envelope compaction
  * starts from as a dashed box and the kept route's area in the title. */
