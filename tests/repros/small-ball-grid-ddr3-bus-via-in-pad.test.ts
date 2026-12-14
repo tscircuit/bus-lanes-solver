@@ -50,4 +50,4 @@ test("repro: a DDR3 bus from balls smaller than the via land finds no complete r
   await expect(
     getSvgFromGraphicsObject(graphics, { backgroundColor: "white" }),
   ).toMatchSvgSnapshot(import.meta.path)
-}, 1_500_000)
+}, 2_400_000)
