@@ -10,6 +10,12 @@ import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { sharedPairSpacingReports } from "./shared-pair-spacing"
 import { alignCoupledSectionBoundaries } from "./align-coupled-section-boundaries"
 import { backwardFacingPackageTerminals } from "./backward-facing-package-terminals"
+import {
+  findNewlyWalledPads,
+  findWalledPads,
+  getWaitingPads,
+  type WaitingPad,
+} from "./pad-way-out"
 import { refinePairApproaches } from "./refine-pair-approaches"
 import { bevelPairApproaches } from "./bevel-pair-approaches"
 import { routeAnglesAreConventional } from "./route-angle-validation"
@@ -41,6 +47,7 @@ import type {
   Trace,
   Point,
   Wire,
+  Obstacle,
 } from "./types"
 import {
   fixedCopper,
@@ -81,6 +88,10 @@ export function getProvisionalCarrierSearchIterations({
     return Math.min(availableIterations, 12000)
   return availableIterations
 }
+/** How often length matching starts again around the ways out it closed. */
+const WALLED_PAD_MATCH_ROUNDS = 2
+/** Thrown inside length matching to start it again around kept ways out. */
+const MATCH_AGAIN_WITH_WAYS_OUT = Error("Length matching closed a way out")
 /** Routes on an implicit clearance-offset visibility graph in board-world mm.
  * Every step expands a geometric vertex or commits a complete lane. */
 export class BusLanesSolver extends BaseSolver {
@@ -91,6 +102,19 @@ export class BusLanesSolver extends BaseSolver {
   traces: Trace[] = []
   private widths = new Map<string, number>()
   private fixed: Copper[] = []
+  /** Ways out kept open for pads that wait for a later request, as
+   * obstacles of those pads' nets. */
+  readonly keptWayOutKeepouts: Obstacle[] = []
+  private waitingPads?: WaitingPad[]
+  /** The lanes as length matching received them. */
+  private unmatched?: { of: Trace[]; lanes: Trace[] }
+  private walledPadMatchRounds = 0
+  /** The matched layout from before the last ways out were kept. */
+  private matchedBeforeWaysOut?: {
+    input: SimpleRouteJson
+    fixed: Copper[]
+    traces: Trace[]
+  }
   private orders: Connection[][] = []
   private attempt = 0
   private lane = 0
@@ -126,6 +150,23 @@ export class BusLanesSolver extends BaseSolver {
     this.input = structuredClone(input)
     this.options = options
     this.MAX_ITERATIONS = options.maxSearchIterations ?? 200000
+  }
+  /** Ways out the negotiation kept open for pads that wait for a later
+   * request stay obstacles for the rest of this solve, so length tuning
+   * leaves them open too. */
+  private keepWaysOut(keepouts: Obstacle[]): void {
+    if (!keepouts.length) return
+    const kept = structuredClone(keepouts)
+    this.keptWayOutKeepouts.push(...kept)
+    // A new request object: the caches keyed on the old one stay valid.
+    ;(this as { input: SimpleRouteJson }).input = {
+      ...this.input,
+      obstacles: [...this.input.obstacles, ...kept],
+    }
+    this.fixed = [
+      ...this.fixed,
+      ...fixedCopper({ ...this.input, obstacles: kept, traces: [] }),
+    ]
   }
   /** Start an ordinary fresh solve with a different package-entry topology.
    * This does not restart refinement or validation probes. */
@@ -584,6 +625,8 @@ export class BusLanesSolver extends BaseSolver {
         terminalLayers: this.terminalLayers,
         enableTerminalReservations: () => this.reservePackageExits!,
         analyticFallback: this.options.analyticFallback,
+        keepWaitingPadsOpen: this.options.keepWaitingPadsOpen,
+        reportKeptWaysOut: (keepouts) => this.keepWaysOut(keepouts),
       })
       const step = this.negotiated.next()
       if (!step.done) {
@@ -640,6 +683,8 @@ export class BusLanesSolver extends BaseSolver {
   private match() {
     const input = this.input
     const original = this.traces
+    if (this.options.keepWaitingPadsOpen && this.unmatched?.of !== original)
+      this.unmatched = { of: original, lanes: structuredClone(original) }
     const fixed = this.fixed
     // Native pad pairs have no fixed dogbone enclosing their local tuning
     // pocket. Keep residual corrections inside packages during every rematch.
@@ -861,6 +906,7 @@ export class BusLanesSolver extends BaseSolver {
               )
             )
               throw Error("Length tuning separated the exterior pair rails")
+            if (this.keepsNewlyWalledPadsOpen(original)) return
             this.phase = "validate_output"
             return
           } catch (e) {
@@ -874,6 +920,7 @@ export class BusLanesSolver extends BaseSolver {
     if (
       !this.isRefinement &&
       !this.useNegotiation &&
+      !this.matchedBeforeWaysOut &&
       this.attempt + 1 < this.orders.length
     ) {
       this.pairedTraces = structuredClone(
@@ -888,11 +935,60 @@ export class BusLanesSolver extends BaseSolver {
         this.acceptDisplacedLayout(original, { packageOnlyPairTuning })
         return
       } catch (e) {
+        if (e === MATCH_AGAIN_WITH_WAYS_OUT) return
         error = e
       }
     }
+    const matched = this.matchedBeforeWaysOut
+    if (matched) {
+      // No matched layout keeps the ways out: the one from before stands.
+      ;(this as { input: SimpleRouteJson }).input = matched.input
+      this.fixed = matched.fixed
+      this.traces = matched.traces
+      for (const trace of this.traces)
+        for (const point of this.input.connections.find(
+          (connection) => connection.name === trace.connection_name,
+        )!.pointsToConnect)
+          point.layer = (trace.route[0] as Wire).layer
+      this.phase = "validate_output"
+      return
+    }
     this.fail("length_matching_failed", String(error))
     return
+  }
+  /**
+   * True when length matching closed the last way out of pads that wait for
+   * a later request: those ways out are obstacles from here on and the
+   * unmatched lanes are back, to be matched again around them.
+   */
+  private keepsNewlyWalledPadsOpen(original: Trace[]): boolean {
+    if (
+      !this.options.keepWaitingPadsOpen ||
+      this.walledPadMatchRounds >= WALLED_PAD_MATCH_ROUNDS
+    )
+      return false
+    this.waitingPads ??= getWaitingPads(this.input)
+    const copper = (traces: Trace[]) =>
+      fixedCopper({ ...this.input, obstacles: [], traces })
+    const unmatched =
+      this.unmatched?.of === original ? this.unmatched.lanes : original
+    const walled = findNewlyWalledPads({
+      input: this.input,
+      pads: this.waitingPads,
+      fixedCopper: this.fixed,
+      before: copper(unmatched),
+      after: copper(this.traces),
+    })
+    if (!walled.length) return false
+    this.walledPadMatchRounds++
+    this.matchedBeforeWaysOut = {
+      input: this.input,
+      fixed: this.fixed,
+      traces: this.traces,
+    }
+    this.traces = structuredClone(unmatched)
+    this.keepWaysOut(walled.flatMap(({ keepouts }) => keepouts))
+    return true
   }
   /**
    * Last length-matching attempt: lanes take room from unfinished neighbors,
@@ -910,6 +1006,8 @@ export class BusLanesSolver extends BaseSolver {
     )
     try {
       this.matchWithDisplacement(original, options)
+      if (this.keepsNewlyWalledPadsOpen(original))
+        throw MATCH_AGAIN_WITH_WAYS_OUT
       this.validateOutput()
     } catch (error) {
       for (const [

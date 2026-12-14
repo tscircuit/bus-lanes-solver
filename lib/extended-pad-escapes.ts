@@ -1,6 +1,7 @@
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { getComponentPad } from "./get-component-pad"
 import { getPadGridSites } from "./pad-grid-sites"
+import { getWaitingPads } from "./pad-way-out"
 import type {
   Connection,
   ConnectionName,
@@ -29,6 +30,11 @@ export interface ExtendedPadEscapes {
 
 /** Rows of via sites considered beyond a package's outermost pads. */
 const EXTERIOR_SITE_ROWS = 2
+
+/** Extra pad-layer length, in pad pitches, that a signal runs to leave a via
+ * site to a pad that waits for a later request and has no other site. A pad
+ * with several open sites spreads this over them. */
+const WAITING_PAD_SITE_COST_PITCHES = 2
 
 interface Endpoint {
   connection: Connection
@@ -151,6 +157,7 @@ export function getExtendedPadEscapes(
     }
   }
 
+  const waitingPads = byComponent.size ? getWaitingPads(input) : []
   const escapes: { endpoint: Endpoint; path: Point[] }[] = []
   for (const [key, members] of byComponent) {
     const [componentId, layer] = key.split("\n")
@@ -176,6 +183,46 @@ export function getExtendedPadEscapes(
       copper,
     )
 
+    // A site that a waiting pad of this package could take costs the
+    // signal that takes it instead that pad's share of it.
+    const pitch = Math.hypot(
+      site(1, 0).x - site(0, 0).x,
+      site(1, 0).y - site(0, 0).y,
+    )
+    const siteCost = new Map<number, number>()
+    for (const { pad } of waitingPads) {
+      if (pad.componentId !== componentId || !pad.layers.includes(layer))
+        continue
+      const start = { ...pad.center, layer }
+      const padScene = new VectorScene(
+        input,
+        { name: "", pointsToConnect: [start, start] },
+        options.traceWidth,
+        copper.filter(
+          (c) => !c.owners.some((owner) => pad.connectedTo.includes(owner)),
+        ),
+      )
+      const open = grid
+        .sitesAround(pad.center)
+        .filter(
+          ([column, row]) =>
+            column >= 0 &&
+            column < columns &&
+            row >= 0 &&
+            row < rows &&
+            grid.viaFits(column, row) &&
+            padScene.visible(start, site(column, row)),
+        )
+      for (const [column, row] of open) {
+        const id = column * rows + row
+        siteCost.set(
+          id,
+          (siteCost.get(id) ?? 0) +
+            (WAITING_PAD_SITE_COST_PITCHES * pitch) / open.length,
+        )
+      }
+    }
+
     const flow = new EscapeFlow()
     const source = flow.node()
     const sink = flow.node()
@@ -187,7 +234,8 @@ export function getExtendedPadEscapes(
         enter[id] = flow.node()
         leave[id] = flow.node()
         flow.connect(enter[id], leave[id], 0)
-        if (grid.viaFits(column, row)) flow.connect(leave[id], sink, 0)
+        if (grid.viaFits(column, row))
+          flow.connect(leave[id], sink, siteCost.get(id) ?? 0)
       }
     for (let column = 0; column < columns; column++)
       for (let row = 0; row < rows; row++)
