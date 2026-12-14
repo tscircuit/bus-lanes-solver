@@ -1,5 +1,4 @@
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
-import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
 import { getComponentPad } from "./get-component-pad"
 import {
   surfaceBridgeEligible,
@@ -652,9 +651,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       }
     this.suppliedInput = input
     this.input = structuredClone(requestInput)
-    let routingInput = alignDifferentialPairTerminals({
-      input: withInferredSurfaceLayers(this.input),
-    })
+    let routingInput = withInferredSurfaceLayers(this.input)
     // Native grouped/carrier matching uses fixed length windows. The generated
     // fanout path instead compacts paired tuning after matching; keep numerical
     // room for that cleanup without changing the native matching strategies.

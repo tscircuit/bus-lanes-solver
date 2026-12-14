@@ -1,3 +1,4 @@
+import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
 import { highDemandPairedLanes } from "./tuning-bank-demands"
 import { boardOutlineError } from "./board-outline"
 import { routePairedNetwork } from "./route-paired-network"
@@ -123,7 +124,9 @@ export class BusLanesSolver extends BaseSolver {
     private readonly terminalLayers: ReadonlyMap<string, string[]> = new Map(),
   ) {
     super()
-    this.input = structuredClone(input)
+    this.input = alignDifferentialPairTerminals({
+      input: structuredClone(input),
+    })
     this.options = options
     this.MAX_ITERATIONS = options.maxSearchIterations ?? 200000
   }

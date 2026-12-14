@@ -1,3 +1,4 @@
+import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { getCoupledEndpointPads } from "./get-coupled-endpoint-pads"
 import { getPackagePadFrame } from "./package-pad-frame"
@@ -146,6 +147,7 @@ export function* routeCoupledPairTopology({
   negotiation,
   variant = negotiation?.variant ?? 0,
 }: PairTopologyOptions): Generator<void, Trace[] | null> {
+  input = alignDifferentialPairTerminals({ input, pair })
   const members = pair.connectionNames.map(
     (n) => input.connections.find((c) => c.name === n)!,
   )

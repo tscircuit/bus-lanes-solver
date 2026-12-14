@@ -1,46 +1,47 @@
 import { distance } from "./geometry"
-import type { Connection, ConnectionName, SimpleRouteJson } from "./types"
+import type { SimpleRouteJson } from "./types"
 
-/** Pair corresponding ends of undirected signals in board-world mm
- * (+X right, +Y up). Only the private routing view changes; terminal identities,
- * physical positions and supplied copper remain unchanged. */
+/** Pair corresponding ends in the private geometry view. Board-world terminal
+ * positions (mm, +X right, +Y up), identities and supplied copper stay fixed. */
 export function alignDifferentialPairTerminals({
   input,
+  pair,
 }: {
   input: SimpleRouteJson
+  pair?: NonNullable<SimpleRouteJson["differentialPairs"]>[number]
 }): SimpleRouteJson {
-  const connectionsByName = new Map<ConnectionName, Connection>(
-    input.connections.map((connection) => [connection.name, connection]),
-  )
-  let changed = false
-  for (const pair of input.differentialPairs ?? []) {
-    const positiveConnection = connectionsByName.get(pair.connectionNames[0])
-    const negativeConnection = connectionsByName.get(pair.connectionNames[1])
+  let aligned = input
+  for (const selected of pair ? [pair] : (input.differentialPairs ?? [])) {
+    const positive = aligned.connections.find(
+      (connection) => connection.name === selected.connectionNames[0],
+    )
+    const negative = aligned.connections.find(
+      (connection) => connection.name === selected.connectionNames[1],
+    )
     if (
-      positiveConnection?.pointsToConnect.length !== 2 ||
-      negativeConnection?.pointsToConnect.length !== 2
+      positive?.pointsToConnect.length !== 2 ||
+      negative?.pointsToConnect.length !== 2
     )
       continue
-    const [positiveStart, positiveEnd] = positiveConnection.pointsToConnect
-    const [negativeStart, negativeEnd] = negativeConnection.pointsToConnect
-    const correspondingDistance =
+    const [positiveStart, positiveEnd] = positive.pointsToConnect
+    const [negativeStart, negativeEnd] = negative.pointsToConnect
+    const direct =
       distance(positiveStart, negativeStart) +
       distance(positiveEnd, negativeEnd)
-    const reversedDistance =
+    const reversed =
       distance(positiveStart, negativeEnd) +
       distance(positiveEnd, negativeStart)
-    if (reversedDistance >= correspondingDistance) continue
-    connectionsByName.set(negativeConnection.name, {
-      ...negativeConnection,
-      pointsToConnect: negativeConnection.pointsToConnect.toReversed(),
-    })
-    changed = true
+    if (reversed >= direct) continue
+    aligned = {
+      ...aligned,
+      connections: aligned.connections.map((connection) => {
+        if (connection !== negative) return connection
+        return {
+          ...connection,
+          pointsToConnect: connection.pointsToConnect.toReversed(),
+        }
+      }),
+    }
   }
-  if (!changed) return input
-  return {
-    ...input,
-    connections: input.connections.map(
-      (connection) => connectionsByName.get(connection.name)!,
-    ),
-  }
+  return aligned
 }
