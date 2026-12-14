@@ -9,7 +9,10 @@ import {
 const { input, options } = JSON.parse(
   gunzipSync(
     readFileSync(
-      new URL("../repros/butterstick-coupled-buses/input.json.gz", import.meta.url),
+      new URL(
+        "../repros/butterstick-coupled-buses/input.json.gz",
+        import.meta.url,
+      ),
     ),
   ).toString(),
 ) as { input: SimpleRouteJson; options: BusLanesPipelineOptions }
