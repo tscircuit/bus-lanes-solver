@@ -1,3 +1,4 @@
+import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { getCoupledEndpointPads } from "./get-coupled-endpoint-pads"
@@ -308,7 +309,11 @@ export function* routeCoupledPairTopology({
       minY: bottom + margin,
       maxY: top - margin,
     })
-    if (frame.ccwRotationRadians) {
+    if (
+      boundedPackageHandoffs &&
+      !hasSharedPairNets(input) &&
+      frame.ccwRotationRadians
+    ) {
       const center = applyToPoint(frame.boardToPackage, p)
       approaches.push(
         ...[

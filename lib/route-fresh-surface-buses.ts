@@ -112,8 +112,17 @@ export function* routeFreshSurfaceBuses(
             escapes: finished.escapes,
           }
       }
-      // Retry the full scene only after controls have supplied reusable routes.
-      if (candidate && candidate.controlOrdersComplete) {
+      // Keep joint site negotiation first when the native bridge cannot
+      // seed control routes. Other controls can supply a useful warm start.
+      const needsJointSites =
+        candidate?.phase === "timing" &&
+        native.connections.every(
+          (connection) =>
+            candidate.state.native.connections.some(
+              (timed) => timed.name === connection.name,
+            ) || !surfaceBridgeEligible(native, connection),
+        )
+      if (candidate && (candidate.controlOrdersComplete || needsJointSites)) {
         if (matchedTiming && candidate.controlOrdersComplete) {
           const timing = yield* prepareSurfaceTimingBanks(
             native,

@@ -45,6 +45,9 @@ export function* planSharedPairCorridors(options: {
 }): Generator<PairCorridorPlan | undefined> {
   const { input, terminalLayers, freshDogbones = false } = options
   const pairs = input.differentialPairs ?? []
+  // Shared electrical branches must keep their joint Fanout handoffs. A
+  // per-pair rematch owns only its two independent pad-to-pad connections.
+  const nativeInput = hasSharedPairNets(input) ? undefined : options.nativeInput
   const bounded = input.buses?.some((bus) => bus.maxLength !== undefined)
   const domains: Choice[][] = pairs.map(() => [])
   const geometry = pairs.map(() => new Set<string>())
@@ -149,38 +152,40 @@ export function* planSharedPairCorridors(options: {
     const pair = pairs[index]
     const reserved = typeof variant === "number" && variant >= 100
     const sceneKey = JSON.stringify([index, layer, reserved])
-    const nativeInput = options.nativeInput
+    const needsNativeAccess = pair.maxUncoupledLength !== undefined
     const nativeMembers = nativeInput?.connections.filter((connection) =>
       pair.connectionNames.includes(connection.name),
     )
     const useNative =
+      needsNativeAccess &&
       nativeInput &&
       pairHasUnroutedNativePads(nativeInput, pair) &&
       nativeMembers?.every((connection) =>
         connection.pointsToConnect.every((point) => point.layer === layer),
       )
+    const sceneConnections = needsNativeAccess
+      ? (nativeInput?.connections ?? input.connections)
+      : input.connections
     let local = scenes.get(sceneKey) ?? {
       ...input,
-      connections: (nativeInput?.connections ?? input.connections).map((c) =>
-        pair.connectionNames.includes(c.name)
-          ? useNative
-            ? nativeMembers!.find((connection) => connection.name === c.name)!
-            : {
-                ...(input.connections.find(
-                  (connection) => connection.name === c.name,
-                ) ?? c),
-                pointsToConnect: (
-                  input.connections.find(
-                    (connection) => connection.name === c.name,
-                  ) ?? c
-                ).pointsToConnect.map((p) => ({
-                  ...p,
-                  layer,
-                })),
-              }
-          : c,
-      ),
-      traces: options.nativeInput
+      connections: sceneConnections.map((connection) => {
+        if (!pair.connectionNames.includes(connection.name)) return connection
+        if (useNative)
+          return nativeMembers!.find(
+            (member) => member.name === connection.name,
+          )!
+        const allocated =
+          input.connections.find((member) => member.name === connection.name) ??
+          connection
+        return {
+          ...allocated,
+          pointsToConnect: allocated.pointsToConnect.map((point) => ({
+            ...point,
+            layer,
+          })),
+        }
+      }),
+      traces: nativeInput
         ? input.traces?.filter(
             (trace) =>
               !generatedEscapes.has(trace) ||
@@ -348,10 +353,10 @@ export function* planSharedPairCorridors(options: {
       options.preferPackageOnlyTuning &&
       !plans.length &&
       domains.every((choices) => choices.length) &&
-      (!options.nativeInput || !allowProvisionalPairTuning)
+      (!nativeInput || !allowProvisionalPairTuning)
     ) {
       let repairs = 0
-      const pairRepairLimit = options.nativeInput ? 4 : 2
+      const pairRepairLimit = nativeInput ? 4 : 2
       const repairLimit = pairs.length * pairRepairLimit
       for (
         let index = pairs.length - 1;
@@ -385,12 +390,11 @@ export function* planSharedPairCorridors(options: {
             )
           )
             continue
-          const nativeLayer = options.nativeInput?.connections.find(
-            (connection) =>
-              pairs[index].connectionNames.includes(connection.name),
+          const nativeLayer = nativeInput?.connections.find((connection) =>
+            pairs[index].connectionNames.includes(connection.name),
           )?.pointsToConnect[0].layer
           const repairLayers = pairLayers(index).flatMap((layer) => {
-            if (!options.nativeInput || layer === nativeLayer) return [layer]
+            if (!nativeInput || layer === nativeLayer) return [layer]
             // The existing Fanout matcher offers four routing-frame quadrants.
             return [layer, layer, layer, layer]
           })
