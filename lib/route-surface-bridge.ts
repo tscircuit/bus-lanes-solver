@@ -1,5 +1,5 @@
 import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
-import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
+import { getSurfaceTerminalAttachments } from "./get-surface-terminal-attachments"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { CopperIndex } from "./copper-index"
 import { CopperConflictIndex } from "./copper-conflict-index"
@@ -25,7 +25,6 @@ import type {
   Wire,
 } from "./types"
 import { copperTooClose, fixedCopper, VectorScene } from "./vector-scene"
-import { connectors } from "./vector-visibility"
 
 export interface SurfaceBridgeOptions {
   /** Accumulated congestion cost on the native pad and carrier planes. */
@@ -492,41 +491,19 @@ export function* routeSurfaceBridge(
   const anchors = pads.map((terminal) =>
     getConnectedCopperTerminals({ input, connection, terminal }),
   )
-  const attachments = pads.map((pad, end) =>
-    layers.map((layer, plane) => {
-      const result = new Map<number, Point[]>()
-      for (const anchor of anchors[end]) {
-        if (
-          !(
-            getSuppliedTerminalLayers({
-              input,
-              connection,
-              terminal: anchor,
-            }) ?? [anchor.layer]
-          ).includes(layer)
-        )
-          continue
-        const cx = Math.round((anchor.x - minX) / step),
-          cy = Math.round((anchor.y - minY) / step)
-        for (let dx = -4; dx <= 4; dx++)
-          for (let dy = -4; dy <= 4; dy++) {
-            const x = cx + dx,
-              y = cy + dy
-            if (x < 0 || x >= columns || y < 0 || y >= rows) continue
-            const cell = x + y * columns,
-              at = point(cell),
-              path = connectors(end ? at : anchor, end ? anchor : at)
-                .sort((a, b) => length(a) - length(b))
-                .find((candidate) => scenes[plane].pathVisible(candidate))
-            if (
-              path &&
-              (!result.has(cell) || length(path) < length(result.get(cell)!))
-            )
-              result.set(cell, path)
-          }
-      }
-      return result
-    }),
+  const grid = { minX, minY, columns, rows, step }
+  const attachments = anchors.map((terminalAnchors, end) =>
+    layers.map((layer, plane) =>
+      getSurfaceTerminalAttachments({
+        input,
+        connection,
+        anchors: terminalAnchors,
+        layer,
+        scene: scenes[plane],
+        grid,
+        reverse: end === 1,
+      }),
+    ),
   )
   if (
     !attachments[0].some((a) => a.size) ||

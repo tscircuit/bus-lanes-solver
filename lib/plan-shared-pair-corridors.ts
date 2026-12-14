@@ -17,6 +17,8 @@ interface Choice {
   provisional: boolean
 }
 
+type PairSceneKey = string
+
 const provisionalPlans = new WeakSet<Trace[]>()
 
 /** Search policy is transient and is never written into routed copper. */
@@ -28,7 +30,7 @@ export function isProvisionalPairPlan(traces: Trace[]): boolean {
  * commit to a corridor that cuts through another pair's package approach. */
 export function* planSharedPairCorridors(
   input: SimpleRouteJson,
-  terminalLayers: ReadonlyMap<string, string[]>,
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   freshDogbones = false,
   options: { preferPackageOnlyTuning?: boolean } = {},
 ): Generator<Trace[] | undefined> {
@@ -42,7 +44,7 @@ export function* planSharedPairCorridors(
   const conflicts = new RouteConflictIndex()
   const clearance =
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
-  const scenes = new Map<string, SimpleRouteJson>()
+  const scenes = new Map<PairSceneKey, SimpleRouteJson>()
   let serial = 0
   const ownersByConnectionName = new Map<
     ConnectionName,
