@@ -163,6 +163,45 @@ export function* negotiateLanes({
     closureAttempts = 0,
     refinementAttempts = 0,
     lastClosureRepair = -Infinity
+  /**
+   * True when fixed copper on `layer` lies between the two rails of a coupled
+   * pair at one of its ends, so the rails cannot leave that end side by side.
+   * Board-world mm.
+   */
+  const pairEndsAreSeparatedOnLayer = (
+    rails: Connection[],
+    layer: CopperLayer,
+  ): boolean => {
+    const width = traceWidths.get(rails[0].name)!
+    const scene = new VectorScene(
+      input,
+      {
+        ...rails[0],
+        pointsToConnect: rails[0].pointsToConnect.map((point) => ({
+          ...point,
+          layer,
+        })),
+      },
+      width,
+      fixedCopper,
+    )
+    // Each rail's own via land surrounds its terminal; look between them.
+    const terminalReach =
+      (input.minViaPadDiameter ?? 0) / 2 + clearance + width / 2
+    return rails[0].pointsToConnect.some((terminal, end) => {
+      const other = rails[1].pointsToConnect[end]
+      const span = Math.hypot(other.x - terminal.x, other.y - terminal.y)
+      if (span <= 2 * terminalReach) return false
+      const pointAt = (offset: number) => ({
+        x: terminal.x + ((other.x - terminal.x) * offset) / span,
+        y: terminal.y + ((other.y - terminal.y) * offset) / span,
+      })
+      return !scene.visible(
+        pointAt(terminalReach),
+        pointAt(span - terminalReach),
+      )
+    })
+  }
   routing: for (
     let iteration = 0;
     iteration < 12000 && queue.length;
@@ -256,7 +295,20 @@ export function* negotiateLanes({
         const layerCosts = new Map(
           available.map((layer) => [layer, layerCost(layer)]),
         )
-        available.sort((a, b) => layerCosts.get(a)! - layerCosts.get(b)!)
+        // A layer on which fixed copper splits a coupled pair's terminals
+        // comes after every layer on which the rails can leave side by side.
+        const separatedLayers = new Set(
+          unit.pair
+            ? available.filter((layer) =>
+                pairEndsAreSeparatedOnLayer(unit.connections, layer),
+              )
+            : [],
+        )
+        available.sort(
+          (a, b) =>
+            Number(separatedLayers.has(a)) - Number(separatedLayers.has(b)) ||
+            layerCosts.get(a)! - layerCosts.get(b)!,
+        )
       }
       const chosenLayer = available[0]
       for (const c of unit.connections)
