@@ -18,8 +18,10 @@ export function getSurfaceGoalDistances({
     if (x > 0) value = Math.min(value, distances[cell - 1] + step)
     if (cell >= columns) {
       value = Math.min(value, distances[cell - columns] + step)
-      if (x > 0) value = Math.min(value, distances[cell - columns - 1] + diagonal)
-      if (x + 1 < columns) value = Math.min(value, distances[cell - columns + 1] + diagonal)
+      if (x > 0)
+        value = Math.min(value, distances[cell - columns - 1] + diagonal)
+      if (x + 1 < columns)
+        value = Math.min(value, distances[cell - columns + 1] + diagonal)
     }
     distances[cell] = value
   }
@@ -29,8 +31,10 @@ export function getSurfaceGoalDistances({
     if (x + 1 < columns) value = Math.min(value, distances[cell + 1] + step)
     if (cell + columns < distances.length) {
       value = Math.min(value, distances[cell + columns] + step)
-      if (x > 0) value = Math.min(value, distances[cell + columns - 1] + diagonal)
-      if (x + 1 < columns) value = Math.min(value, distances[cell + columns + 1] + diagonal)
+      if (x > 0)
+        value = Math.min(value, distances[cell + columns - 1] + diagonal)
+      if (x + 1 < columns)
+        value = Math.min(value, distances[cell + columns + 1] + diagonal)
     }
     distances[cell] = value
   }
