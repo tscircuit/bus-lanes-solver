@@ -401,13 +401,14 @@ export class VectorScene {
     const m = this.width / 2 + (this.input.minBoardEdgeClearance ?? 0),
       r = this.input.bounds
     if (
-      [a, b].some(
-        (p) =>
-          p.x < r.minX + m - 1e-9 ||
-          p.x > r.maxX - m + 1e-9 ||
-          p.y < r.minY + m - 1e-9 ||
-          p.y > r.maxY - m + 1e-9,
-      )
+      a.x < r.minX + m - 1e-9 ||
+      a.x > r.maxX - m + 1e-9 ||
+      a.y < r.minY + m - 1e-9 ||
+      a.y > r.maxY - m + 1e-9 ||
+      b.x < r.minX + m - 1e-9 ||
+      b.x > r.maxX - m + 1e-9 ||
+      b.y < r.minY + m - 1e-9 ||
+      b.y > r.maxY - m + 1e-9
     )
       return false
     if (this.input.outline?.length && !this.boardEdgeIsClear(a, b)) return false

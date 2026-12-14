@@ -432,36 +432,33 @@ export function* routeSurfaceBridge(
       ? [new Uint8Array(size * 8), new Uint8Array(size * 8)]
       : [],
     softLands = hasSoft ? new Uint8Array(size) : undefined
+  const history = options.history
+  const historyColumns = history
+    ? Math.ceil((history.bounds.maxX - history.bounds.minX) / history.step) + 1
+    : 0
+  const historyRows = history
+    ? Math.ceil((history.bounds.maxY - history.bounds.minY) / history.step) + 1
+    : 0
+  const historyCosts = history ? layers.map(() => new Float32Array(size).fill(NaN)) : []
   const edgeCostFactor = (
     layer: number,
     cell: number,
     direction: number,
     next: number,
   ) => {
-    const history = options.history
-    const at = point(next)
-    const historyX = history
-      ? Math.round((at.x - history.bounds.minX) / history.step)
-      : -1
-    const historyY = history
-      ? Math.round((at.y - history.bounds.minY) / history.step)
-      : -1
-    const historyColumns = history
-      ? Math.ceil((history.bounds.maxX - history.bounds.minX) / history.step) +
-        1
-      : 0
-    const historyRows = history
-      ? Math.ceil((history.bounds.maxY - history.bounds.minY) / history.step) +
-        1
-      : 0
-    const historic =
-      history &&
-      historyX >= 0 &&
-      historyX < historyColumns &&
-      historyY >= 0 &&
-      historyY < historyRows
-        ? (history.values[layer]?.[historyX + historyY * historyColumns] ?? 0)
-        : 0
+    let historic = 0
+    if (history) {
+      historic = historyCosts[layer][next]
+      if (Number.isNaN(historic)) {
+        const at = point(next)
+        const x = Math.round((at.x - history.bounds.minX) / history.step)
+        const y = Math.round((at.y - history.bounds.minY) / history.step)
+        historic = x >= 0 && x < historyColumns && y >= 0 && y < historyRows
+          ? (history.values[layer]?.[x + y * historyColumns] ?? 0)
+          : 0
+        historyCosts[layer][next] = historic
+      }
+    }
     if (!hasSoft || !softPenalty) return 1 + historic
     const index = cell * 8 + direction,
       cache = softEdges[layer]
