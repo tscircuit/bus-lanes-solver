@@ -7,7 +7,10 @@ import {
   signalEnvelope,
 } from "../lib/carrier-compaction-view"
 import { compactEnvelopeCandidate } from "../lib/compact-envelope"
-import { exteriorPairSpacingReports } from "../lib/exterior-pair-spacing"
+import {
+  exteriorPairSpacingRegressed,
+  exteriorPairSpacingReports,
+} from "../lib/exterior-pair-spacing"
 import { joinedSignalGeometryIsValid } from "../lib/joined-signal-geometry"
 import { createTerminalViaClearanceChecker } from "../lib/terminal-via-clearance"
 import type { SimpleRouteJson, Trace } from "../lib/types"
@@ -23,7 +26,7 @@ const fixture: { input: SimpleRouteJson; acceptedTraces: Trace[] } = JSON.parse(
   ).toString(),
 )
 
-test("i.MX6 compaction proposes a valid tighter route that leaves every pair's coupling unchanged", () => {
+test("i.MX6 compaction keeps a valid tighter route that leaves every pair's coupling unchanged", () => {
   const { input, acceptedTraces } = fixture
   const view = carrierCompactionView(input, acceptedTraces)
   if (!view) throw Error("The accepted i.MX6 route has no compaction view")
@@ -70,9 +73,8 @@ test("i.MX6 compaction proposes a valid tighter route that leaves every pair's c
   expect(exteriorPairSpacingReports(view.input, candidate)).toEqual(
     acceptedSpacing,
   )
-  // Two pairs were accepted with a short separated stretch. Compaction
-  // requires every pair to be fully coupled, so it rejects this candidate
-  // and every other one, and the i.MX6 route keeps its accepted envelope.
+  // Two pairs were accepted with a short separated stretch. Compaction judges
+  // a candidate against the route it would replace, so it keeps this one.
   expect(
     acceptedSpacing
       .filter((report) => !report.matched)
@@ -81,4 +83,10 @@ test("i.MX6 compaction proposes a valid tighter route that leaves every pair's c
     ["source_trace_77", "source_trace_78"],
     ["source_trace_81", "source_trace_82"],
   ])
+  expect(
+    exteriorPairSpacingRegressed({
+      incumbent: acceptedSpacing,
+      candidate: exteriorPairSpacingReports(view.input, candidate),
+    }),
+  ).toBe(false)
 })
