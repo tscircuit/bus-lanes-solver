@@ -146,6 +146,14 @@ export function initialSignalDogbones(
   options: Options,
   attempt: number,
 ): ReturnType<typeof routeAlternateSignalDogbones> {
+  options = {
+    ...options,
+    allowNonAdjacentBoundarySites:
+      options.allowNonAdjacentBoundarySites ??
+      input.differentialPairs?.some(
+        (pair) => pair.maxUncoupledLength !== undefined,
+      ),
+  }
   try {
     return routeAlternateSignalDogbones(input, options, attempt)
   } catch (error) {

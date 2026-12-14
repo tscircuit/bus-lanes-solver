@@ -20,7 +20,7 @@ import { negotiateSurfaceRoutes } from "./negotiate-surface-routes"
 import { pairCouplingReports } from "./pair-coupling"
 import { prepareSurfaceTimingBanks } from "./prepare-surface-timing-banks"
 import {
-  isProvisionalPairPlan,
+  type PairCorridorPlan,
   planSharedPairCorridors,
 } from "./plan-shared-pair-corridors"
 import { retargetGeneratedEscape } from "./retarget-generated-escape"
@@ -31,7 +31,13 @@ import {
 } from "./repair-bus-dogbones"
 import { runBoundedRouting } from "./run-bounded-routing"
 import { fixedCopper } from "./vector-scene"
-import type { SimpleRouteJson, SolverOptions, Trace, Wire } from "./types"
+import type {
+  ConnectionName,
+  SimpleRouteJson,
+  SolverOptions,
+  Trace,
+  Wire,
+} from "./types"
 
 export interface SurfaceRoutingSeed {
   phase: "timing" | "controls"
@@ -50,15 +56,12 @@ export function* routeFreshSurfaceBuses(
   native: SimpleRouteJson,
   allocation: SimpleRouteJson,
   originalEscapes: Trace[],
-  terminalLayers: ReadonlyMap<string, string[]>,
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   options: SolverOptions,
 ): Generator<void, RepairedBusDogbones | null> {
   const needsCoupledRouting = native.differentialPairs?.some(
     (pair) =>
       pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
-  )
-  const hasUncoupledLengthLimit = native.differentialPairs?.some(
-    (pair) => pair.maxUncoupledLength !== undefined,
   )
   const needsBusMatching = native.buses?.some(
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
@@ -109,12 +112,8 @@ export function* routeFreshSurfaceBuses(
             escapes: finished.escapes,
           }
       }
-      // Coordinate bounded coupling before controls consume the pair approaches.
-      if (
-        candidate &&
-        (candidate.controlOrdersComplete ||
-          (candidate.phase === "timing" && hasUncoupledLengthLimit))
-      ) {
+      // Retry the full scene only after controls have supplied reusable routes.
+      if (candidate && candidate.controlOrdersComplete) {
         if (matchedTiming && candidate.controlOrdersComplete) {
           const timing = yield* prepareSurfaceTimingBanks(
             native,
@@ -128,7 +127,7 @@ export function* routeFreshSurfaceBuses(
               mergeTimingCheckpoint(native, candidate.state, timing),
               {
                 frozenConnectionNames: new Set(
-                  matchedTiming.native.connections.map(
+                  timing.native.connections.map(
                     (connection) => connection.name,
                   ),
                 ),
@@ -206,7 +205,7 @@ export function* routeFreshSurfaceSeeds(
   native: SimpleRouteJson,
   allocation: SimpleRouteJson,
   originalEscapes: Trace[],
-  terminalLayers: ReadonlyMap<string, string[]>,
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   options: SolverOptions,
   seedOptions: SurfaceSeedOptions = {},
 ): Generator<void | SurfaceRoutingSeed, FlexibleSignalState | null> {
@@ -232,6 +231,11 @@ export function* routeFreshSurfaceSeeds(
     (connection) =>
       !timingNames.has(connection.name) && !pairNames.has(connection.name),
   )
+  controls.sort(
+    (first, second) =>
+      (terminalLayers.get(first.name)?.length ?? 1) -
+      (terminalLayers.get(second.name)?.length ?? 1),
+  )
   const firstNativeControl = controls.find((connection) =>
     surfaceBridgeEligible(native, connection),
   )
@@ -248,12 +252,12 @@ export function* routeFreshSurfaceSeeds(
   let pairAllocation = timingAllocation
   if (hasSharedPairNets(native))
     pairAllocation = { ...allocation, traces: timingAllocation.traces }
-  const plans = freshPairPlans(
-    timing,
-    pairAllocation,
-    pairEscapes,
+  const plans = freshPairPlans({
+    native,
+    allocation: pairAllocation,
+    escapes: pairEscapes,
     terminalLayers,
-  )
+  })
   let plan = plans.next()
   let greatest: FlexibleSignalState | null = null
   try {
@@ -292,7 +296,7 @@ export function* routeFreshSurfaceSeeds(
         state = yield* routeSurfaceOrdinarySignals(state, ordinaryNames, {
           maxSteps: plan.value.nativeSeed
             ? 2000000
-            : paired.length && !isProvisionalPairPlan(paired)
+            : paired.length && !plan.value.provisional
               ? 250000
               : 1500000,
         })
@@ -361,7 +365,11 @@ export function* routeFreshSurfaceSeeds(
                 control.value.completedOrder ||
                 carrierCount(candidate) === native.connections.length
               )
-                yield { phase: "controls", state: candidate }
+                yield {
+                  phase: "controls",
+                  state: candidate,
+                  controlOrdersComplete: control.value.completedOrder,
+                }
             } else yield
             control = controlWork.next()
           }
@@ -402,25 +410,55 @@ interface SurfacePairPlan {
   traces: Trace[]
   escapes: Trace[]
   nativeSeed: boolean
+  provisional: boolean
 }
 
 /** Native endpoints are an additional plan; retain all existing handoff/layer
  * alternatives if ordinary routing cannot complete around this pair. */
-function* freshPairPlans(
-  native: SimpleRouteJson,
-  allocation: SimpleRouteJson,
-  escapes: Trace[],
-  terminalLayers: ReadonlyMap<string, string[]>,
-): Generator<SurfacePairPlan | void> {
+function* freshPairPlans({
+  native,
+  allocation,
+  escapes,
+  terminalLayers,
+}: {
+  native: SimpleRouteJson
+  allocation: SimpleRouteJson
+  escapes: Trace[]
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>
+}): Generator<SurfacePairPlan | void> {
   const paired = yield* planNativePairSeed(native)
-  if (paired) yield { traces: paired, escapes: [], nativeSeed: true }
-  const original = priorityPairPlans(allocation, terminalLayers)
+  if (paired)
+    yield { traces: paired, escapes: [], nativeSeed: true, provisional: false }
+  const original = priorityPairPlans({
+    allocation,
+    terminalLayers,
+    nativeInput: native,
+    generatedEscapes: escapes,
+  })
   let next = original.next()
   try {
     while (!next.done) {
-      yield next.value
-        ? { traces: next.value, escapes, nativeSeed: false }
-        : undefined
+      const plan = next.value
+      if (plan) {
+        yield {
+          ...plan,
+          escapes: plan.escapes.filter((escape) => {
+            const trace = plan.traces.find(
+              (trace) => trace.connection_name === escape.connection_name,
+            )
+            const handoff = escape.route.at(-1)
+            return (
+              trace &&
+              handoff &&
+              [trace.route[0], trace.route.at(-1)!].some(
+                (point) =>
+                  Math.hypot(point.x - handoff.x, point.y - handoff.y) < 1e-8,
+              )
+            )
+          }),
+          nativeSeed: false,
+        }
+      } else yield undefined
       next = original.next()
     }
   } finally {
@@ -428,10 +466,17 @@ function* freshPairPlans(
   }
 }
 
-function* priorityPairPlans(
-  allocation: SimpleRouteJson,
-  terminalLayers: ReadonlyMap<string, string[]>,
-): Generator<Trace[] | undefined> {
+function* priorityPairPlans({
+  allocation,
+  terminalLayers,
+  nativeInput,
+  generatedEscapes,
+}: {
+  allocation: SimpleRouteJson
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>
+  nativeInput: SimpleRouteJson
+  generatedEscapes: readonly Trace[]
+}): Generator<PairCorridorPlan | undefined> {
   // Keep preferences first, but expose allowed alternatives to the same joint
   // search so incompatible preferred corridors cannot starve other layers.
   const preferredFirst = new Map(
@@ -445,8 +490,13 @@ function* priorityPairPlans(
       ],
     ]),
   )
-  yield* planSharedPairCorridors(allocation, preferredFirst, true, {
+  yield* planSharedPairCorridors({
+    input: allocation,
+    terminalLayers: preferredFirst,
+    freshDogbones: true,
     preferPackageOnlyTuning: true,
+    nativeInput,
+    generatedEscapes,
   })
 }
 
@@ -620,6 +670,7 @@ function* surfaceControlCandidates(
         yield
       }
       if (!pending.size) return state
+      if (!allowPocketRepair) break
       if (progress) continue
       if (attempt + 1 < maxAttempts || !allowPocketRepair) break
       for (const name of pending) {
@@ -689,6 +740,7 @@ function* insertOrdinarySignal(
   }
   const direct = yield* negotiateSignalSites(state, new Set([name]))
   if (direct) return direct
+  if (!allowPocketRepair) return null
   const bridge = yield* insertSurfaceSignal(state, name)
   if (bridge) return bridge
   return allowPocketRepair
@@ -889,25 +941,27 @@ function* insertFreshPair(
           continue
         }
       }
-      const plans = planSharedPairCorridors(
-        local,
-        new Map(members.map((member) => [member.name, [layer]])),
-        true,
-        { preferPackageOnlyTuning: true },
-      )
+      const plans = planSharedPairCorridors({
+        input: local,
+        terminalLayers: new Map(
+          members.map((member) => [member.name, [layer]]),
+        ),
+        freshDogbones: true,
+        preferPackageOnlyTuning: true,
+      })
       let planned = plans.next()
       try {
         while (!planned.done) {
           if (
             planned.value &&
-            !isProvisionalPairPlan(planned.value) &&
-            pairCouplingReports(local, planned.value).every(
+            !planned.value.provisional &&
+            pairCouplingReports(local, planned.value.traces).every(
               (report) => report.matched,
             )
           ) {
             const key = JSON.stringify([
               escapes.map((escape) => escape.route),
-              planned.value.map((trace) => trace.route),
+              planned.value.traces.map((trace) => trace.route),
             ])
             if (releaseOrdinary && triedSoft.has(key)) {
               yield
@@ -915,7 +969,7 @@ function* insertFreshPair(
               continue
             }
             if (releaseOrdinary) triedSoft.add(key)
-            const joined = [...carriers, ...planned.value]
+            const joined = [...carriers, ...planned.value.traces]
             const native = scopeInput(
               full,
               new Set(joined.map((trace) => trace.connection_name!)),
@@ -939,7 +993,7 @@ function* insertFreshPair(
             const pairCopper = fixedCopper({
               ...full,
               obstacles: [],
-              traces: [...escapes, ...planned.value],
+              traces: [...escapes, ...planned.value.traces],
             })
             const blockers = new Set(
               carriers

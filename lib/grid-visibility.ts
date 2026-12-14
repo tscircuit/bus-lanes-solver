@@ -17,7 +17,7 @@ import {
   fixedCopper,
   type Copper,
 } from "./vector-scene"
-import { connectors } from "./vector-visibility"
+import { connectors, getShortestVisibleConnector } from "./vector-visibility"
 
 class CopperBuckets {
   private dense?: Array<CopperEntry[] | undefined>
@@ -899,6 +899,18 @@ export class GridVisibilitySearch extends GridHistoryProjector {
           ),
         )
       : attach(end)
+    if (!this.hasSoftCopper && !history && !grid?.starts && !grid?.ends) {
+      const exact = getShortestVisibleConnector({
+        scene,
+        start,
+        end,
+        maxLength: this.maxLength,
+      })
+      if (exact) {
+        this.finish(simplify(exact))
+        return
+      }
+    }
     const a = this.startAttachments[0],
       z = this.endAttachments[0]
     if (!a || !z) {

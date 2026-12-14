@@ -1,12 +1,18 @@
 import { hasSharedPairNets } from "./has-shared-pair-nets"
+import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
+import { signalDogboneOptions, ownedSignalEscapes } from "./repair-bus-dogbones"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { maximumCarrierLength } from "./route-lengths"
 import { reserveBusPackageExits } from "./reserve-bus-package-exits"
-import { routeCoupledPair } from "./coupled-pair-routing"
+import {
+  pairHasUnroutedNativePads,
+  routeCoupledPair,
+} from "./coupled-pair-routing"
 import { length } from "./geometry"
 import { RouteConflictIndex } from "./route-conflict-index"
+import { CopperConflictIndex } from "./copper-conflict-index"
 import { runBoundedRouting } from "./run-bounded-routing"
-import { fixedCopper, routeCopper } from "./vector-scene"
+import { fixedCopper, type Copper } from "./vector-scene"
 import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 
 interface Choice {
@@ -15,25 +21,29 @@ interface Choice {
   traces: Trace[]
   length: number
   provisional: boolean
+  copper: Array<{ name: ConnectionName; copper: Copper[] }>
+  escapes: Trace[]
 }
 
 type PairSceneKey = string
 
-const provisionalPlans = new WeakSet<Trace[]>()
-
-/** Search policy is transient and is never written into routed copper. */
-export function isProvisionalPairPlan(traces: Trace[]): boolean {
-  return provisionalPlans.has(traces)
+export interface PairCorridorPlan {
+  traces: Trace[]
+  escapes: Trace[]
+  provisional: boolean
 }
 
 /** Grow compatible pair domains together, so a shared-layer pair does not
  * commit to a corridor that cuts through another pair's package approach. */
-export function* planSharedPairCorridors(
-  input: SimpleRouteJson,
-  terminalLayers: ReadonlyMap<ConnectionName, string[]>,
-  freshDogbones = false,
-  options: { preferPackageOnlyTuning?: boolean } = {},
-): Generator<Trace[] | undefined> {
+export function* planSharedPairCorridors(options: {
+  input: SimpleRouteJson
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>
+  freshDogbones?: boolean
+  preferPackageOnlyTuning?: boolean
+  nativeInput?: SimpleRouteJson
+  generatedEscapes?: readonly Trace[]
+}): Generator<PairCorridorPlan | undefined> {
+  const { input, terminalLayers, freshDogbones = false } = options
   const pairs = input.differentialPairs ?? []
   const bounded = input.buses?.some((bus) => bus.maxLength !== undefined)
   const domains: Choice[][] = pairs.map(() => [])
@@ -42,9 +52,12 @@ export function* planSharedPairCorridors(
   const offeredShapes = new Set<string>()
   const fixed = fixedCopper(input)
   const conflicts = new RouteConflictIndex()
+  const copperConflicts = new CopperConflictIndex()
+  const generatedEscapes = new Set(options.generatedEscapes ?? [])
   const clearance =
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
   const scenes = new Map<PairSceneKey, SimpleRouteJson>()
+  const searched = new Set<string>()
   let serial = 0
   const ownersByConnectionName = new Map<
     ConnectionName,
@@ -56,20 +69,11 @@ export function* planSharedPairCorridors(
     ]),
   )
   const collides = (a: Choice, b: Choice) =>
-    a.layer === b.layer &&
-    a.traces.some((t) =>
-      b.traces.some(
+    a.copper.some((t) =>
+      b.copper.some(
         (r) =>
-          !ownersByConnectionName
-            .get(t.connection_name!)
-            ?.has(r.connection_name!) &&
-          conflicts.firstConflict(
-            t.route,
-            r.route,
-            ((t.route[0] as Wire).width + (r.route[0] as Wire).width) / 2 +
-              clearance -
-              1e-8,
-          ),
+          !ownersByConnectionName.get(t.name)?.has(r.name) &&
+          copperConflicts.firstConflict(t.copper, r.copper, clearance - 1e-8),
       ),
     )
   // The native surface planner benefits from a direct corridor first. Retain
@@ -119,33 +123,98 @@ export function* planSharedPairCorridors(
       (layer) => !input.allowedLayers || input.allowedLayers.includes(layer),
     )
   }
-  function* searchChoice(
-    index: number,
-    layer: string,
-    variant: number | readonly [number, number],
-    allowProvisionalPairTuning: boolean,
-    neighbors: Choice[] = [],
-  ): Generator<undefined, void> {
+  function* searchChoice({
+    index,
+    layer,
+    variant,
+    allowProvisionalPairTuning,
+    neighbors = [],
+    siteAttempt = 0,
+  }: {
+    index: number
+    layer: string
+    variant: number | readonly [number, number]
+    allowProvisionalPairTuning: boolean
+    neighbors?: Choice[]
+    siteAttempt?: number
+  }): Generator<undefined, void> {
+    const searchKey = JSON.stringify([
+      index,
+      layer,
+      variant,
+      allowProvisionalPairTuning,
+    ])
+    if (!neighbors.length && searched.has(searchKey)) return
+    if (!neighbors.length) searched.add(searchKey)
     const pair = pairs[index]
     const reserved = typeof variant === "number" && variant >= 100
     const sceneKey = JSON.stringify([index, layer, reserved])
-    const local = scenes.get(sceneKey) ?? {
+    const nativeInput = options.nativeInput
+    const nativeMembers = nativeInput?.connections.filter((connection) =>
+      pair.connectionNames.includes(connection.name),
+    )
+    const useNative =
+      nativeInput &&
+      pairHasUnroutedNativePads(nativeInput, pair) &&
+      nativeMembers?.every((connection) =>
+        connection.pointsToConnect.every((point) => point.layer === layer),
+      )
+    let local = scenes.get(sceneKey) ?? {
       ...input,
-      connections: input.connections.map((c) =>
+      connections: (nativeInput?.connections ?? input.connections).map((c) =>
         pair.connectionNames.includes(c.name)
-          ? {
-              ...c,
-              pointsToConnect: c.pointsToConnect.map((p) => ({
-                ...p,
-                layer,
-              })),
-            }
+          ? useNative
+            ? nativeMembers!.find((connection) => connection.name === c.name)!
+            : {
+                ...(input.connections.find(
+                  (connection) => connection.name === c.name,
+                ) ?? c),
+                pointsToConnect: (
+                  input.connections.find(
+                    (connection) => connection.name === c.name,
+                  ) ?? c
+                ).pointsToConnect.map((p) => ({
+                  ...p,
+                  layer,
+                })),
+              }
           : c,
       ),
+      traces: options.nativeInput
+        ? input.traces?.filter(
+            (trace) =>
+              !generatedEscapes.has(trace) ||
+              (!useNative &&
+                pair.connectionNames.includes(trace.connection_name!)),
+          )
+        : input.traces,
     }
     scenes.set(sceneKey, local)
+    let ownEscapes = (local.traces ?? []).filter(
+      (escape) =>
+        generatedEscapes.has(escape) &&
+        pair.connectionNames.includes(escape.connection_name!),
+    )
+    if (neighbors.length && nativeInput && !useNative) {
+      const rematched = rematchPairEscapes({
+        nativeInput,
+        local,
+        connectionNames: pair.connectionNames,
+        neighbors,
+        layer,
+        siteAttempt,
+      })
+      if (!rematched) {
+        yield
+        return
+      }
+      local = rematched.input
+      ownEscapes = rematched.escapes
+    }
+    const localFixed =
+      local.traces === input.traces ? fixed : fixedCopper(local)
     const neighborCopper = neighbors.flatMap((choice) =>
-      choice.traces.flatMap(routeCopper),
+      choice.copper.flatMap((record) => record.copper),
     )
     const search = runBoundedRouting(
       routeCoupledPair(
@@ -153,11 +222,11 @@ export function* planSharedPairCorridors(
         pair,
         reserved
           ? [
-              ...fixed,
+              ...localFixed,
               ...neighborCopper,
               ...reserveBusPackageExits(local, pair),
             ]
-          : [...fixed, ...neighborCopper],
+          : [...localFixed, ...neighborCopper],
         {
           copper: [],
           penalty: 0,
@@ -201,7 +270,21 @@ export function* planSharedPairCorridors(
       layer,
       provisional: allowProvisionalPairTuning,
       traces: state.value,
+      escapes: ownEscapes,
       length: state.value.reduce((sum, t) => sum + length(t.route), 0),
+      copper: state.value.map((trace) => ({
+        name: trace.connection_name!,
+        copper: fixedCopper({
+          ...local,
+          obstacles: [],
+          traces: [
+            trace,
+            ...ownEscapes.filter(
+              (escape) => escape.connection_name === trace.connection_name,
+            ),
+          ],
+        }),
+      })),
     })
   }
   const preferredSearches = []
@@ -224,11 +307,18 @@ export function* planSharedPairCorridors(
     allowProvisionalPairTuning,
     firstLayerOnly,
   } of orderedSearches) {
+    const hasUnplannedPairs = domains.some((choices) => choices.length === 0)
     for (const index of pairs.keys()) {
+      if (hasUnplannedPairs && domains[index].length > 0) continue
       let layers = pairLayers(index)
       if (firstLayerOnly) layers = layers.slice(0, 1)
       for (const layer of layers)
-        yield* searchChoice(index, layer, variant, allowProvisionalPairTuning)
+        yield* searchChoice({
+          index,
+          layer,
+          variant,
+          allowProvisionalPairTuning,
+        })
     }
     if (bounded)
       for (const choices of domains) choices.sort((a, b) => a.length - b.length)
@@ -257,15 +347,18 @@ export function* planSharedPairCorridors(
       freshDogbones &&
       options.preferPackageOnlyTuning &&
       !plans.length &&
-      domains.every((choices) => choices.length)
+      domains.every((choices) => choices.length) &&
+      (!options.nativeInput || !allowProvisionalPairTuning)
     ) {
       let repairs = 0
-      const repairLimit = pairs.length * 2
+      const pairRepairLimit = options.nativeInput ? 4 : 2
+      const repairLimit = pairs.length * pairRepairLimit
       for (
         let index = pairs.length - 1;
         index >= 0 && !plans.length && repairs < repairLimit;
         index--
       ) {
+        let pairRepairs = 0
         const neighborChoices: Choice[][] = []
         const selectNeighbors = (selected: Choice[], other: number) => {
           if (neighborChoices.length >= pairs.length) return
@@ -274,26 +367,49 @@ export function* planSharedPairCorridors(
             return
           }
           if (other === index) return selectNeighbors(selected, other + 1)
-          for (const choice of domains[other])
-            if (!selected.some((neighbor) => collides(choice, neighbor)))
+          let extended = false
+          for (const choice of domains[other].toReversed())
+            if (!selected.some((neighbor) => collides(choice, neighbor))) {
+              extended = true
               selectNeighbors([...selected, choice], other + 1)
+            }
+          if (!extended) selectNeighbors(selected, other + 1)
         }
         selectNeighbors([], 0)
+        neighborChoices.sort((first, second) => second.length - first.length)
         for (const neighbors of neighborChoices) {
-          for (const layer of pairLayers(index)) {
-            if (repairs >= repairLimit) break
+          if (
+            domains[index].some(
+              (choice) =>
+                !neighbors.some((neighbor) => collides(choice, neighbor)),
+            )
+          )
+            continue
+          const nativeLayer = options.nativeInput?.connections.find(
+            (connection) =>
+              pairs[index].connectionNames.includes(connection.name),
+          )?.pointsToConnect[0].layer
+          const repairLayers = pairLayers(index).flatMap((layer) => {
+            if (!options.nativeInput || layer === nativeLayer) return [layer]
+            // The existing Fanout matcher offers four routing-frame quadrants.
+            return [layer, layer, layer, layer]
+          })
+          for (const layer of repairLayers) {
+            if (repairs >= repairLimit || pairRepairs >= pairRepairLimit) break
             repairs++
-            yield* searchChoice(
+            pairRepairs++
+            yield* searchChoice({
               index,
               layer,
               variant,
               allowProvisionalPairTuning,
               neighbors,
-            )
+              siteAttempt: pairRepairs - 1,
+            })
             visit([], 0)
             if (plans.length) break
           }
-          if (plans.length) break
+          if (plans.length || pairRepairs >= pairRepairLimit) break
         }
       }
     }
@@ -350,8 +466,84 @@ export function* planSharedPairCorridors(
       if (tried.has(key)) continue
       tried.add(key)
       offeredShapes.add(shapeKey(plan))
-      if (provisional) provisionalPlans.add(traces)
-      yield traces
+      yield {
+        traces,
+        escapes: plan.flatMap((choice) => choice.escapes),
+        provisional,
+      }
     }
+  }
+}
+
+/** A corridor and its solver-owned pad approaches are one candidate. Reuse
+ * Fanout's assignment search around the already compatible neighboring pairs. */
+function rematchPairEscapes({
+  nativeInput,
+  local,
+  connectionNames,
+  neighbors,
+  layer,
+  siteAttempt,
+}: {
+  nativeInput: SimpleRouteJson
+  local: SimpleRouteJson
+  connectionNames: readonly ConnectionName[]
+  neighbors: Choice[]
+  layer: string
+  siteAttempt: number
+}): { input: SimpleRouteJson; escapes: Trace[] } | null {
+  const members = nativeInput.connections.filter((connection) =>
+    connectionNames.includes(connection.name),
+  )
+  const request = {
+    ...nativeInput,
+    connections: members,
+    traces: [
+      ...(nativeInput.traces ?? []),
+      ...neighbors.flatMap((choice) => [...choice.traces, ...choice.escapes]),
+    ],
+  }
+  let generated: ReturnType<typeof routeAlternateSignalDogbones>
+  try {
+    generated = routeAlternateSignalDogbones(
+      request,
+      signalDogboneOptions(
+        request,
+        new Map<ConnectionName, string>(
+          members.map((connection) => [connection.name, layer]),
+        ),
+      ),
+      siteAttempt,
+    )
+  } catch (error) {
+    if (
+      !(error instanceof Error) ||
+      (error.message !== "No collision-free local dogbone assignment" &&
+        error.message !== "Local dogbones collide between components" &&
+        !error.message.endsWith(": dogbone outside board bounds"))
+    )
+      throw error
+    return null
+  }
+  const escapes = ownedSignalEscapes(nativeInput, generated.traces)
+  return {
+    escapes,
+    input: {
+      ...local,
+      connections: local.connections.map((connection) => {
+        const generatedConnection = generated.connections.find(
+          (member) => member.name === connection.name,
+        )
+        if (!generatedConnection) return connection
+        return {
+          ...connection,
+          pointsToConnect: generatedConnection.pointsToConnect.map((point) => ({
+            ...point,
+            layer,
+          })),
+        }
+      }),
+      traces: [...(nativeInput.traces ?? []), ...escapes],
+    },
   }
 }
