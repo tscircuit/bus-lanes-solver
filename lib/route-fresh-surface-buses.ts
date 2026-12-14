@@ -246,7 +246,7 @@ export function* routeFreshSurfaceSeeds(
   }
   const plans = freshPairPlans(
     timing,
-    timingAllocation,
+    { ...allocation, traces: timingAllocation.traces },
     pairEscapes,
     terminalLayers,
   )

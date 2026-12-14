@@ -1,3 +1,5 @@
+import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
+import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { CopperIndex } from "./copper-index"
 import { CopperConflictIndex } from "./copper-conflict-index"
@@ -125,7 +127,7 @@ export function* routeSurfaceBridge(
   input: SimpleRouteJson,
   connection: Connection,
   options: SurfaceBridgeOptions = {},
-): Generator<void, SurfaceBridgeRoute | null> {
+): Generator<void, (SurfaceBridgeRoute & { searchCost: number }) | null> {
   const physical = getCopperLayerNames(input.layerCount)
   if (physical.length < 2 || connection.pointsToConnect.length !== 2)
     return null
@@ -487,25 +489,50 @@ export function* routeSurfaceBridge(
     }
     return softLands[cell] === 1 ? 0 : softPenalty
   }
-  const attachments = pads.map((pad, end) => {
-    const result = new Map<number, Point[]>(),
-      cx = Math.round((pad.x - minX) / step),
-      cy = Math.round((pad.y - minY) / step)
-    for (let dx = -4; dx <= 4; dx++)
-      for (let dy = -4; dy <= 4; dy++) {
-        const x = cx + dx,
-          y = cy + dy
-        if (x < 0 || x >= columns || y < 0 || y >= rows) continue
-        const cell = x + y * columns,
-          at = point(cell),
-          path = connectors(end ? at : pad, end ? pad : at)
-            .sort((a, b) => length(a) - length(b))
-            .find((candidate) => scenes[0].pathVisible(candidate))
-        if (path) result.set(cell, path)
+  const anchors = pads.map((terminal) =>
+    getConnectedCopperTerminals({ input, connection, terminal }),
+  )
+  const attachments = pads.map((pad, end) =>
+    layers.map((layer, plane) => {
+      const result = new Map<number, Point[]>()
+      for (const anchor of anchors[end]) {
+        if (
+          !(
+            getSuppliedTerminalLayers({
+              input,
+              connection,
+              terminal: anchor,
+            }) ?? [anchor.layer]
+          ).includes(layer)
+        )
+          continue
+        const cx = Math.round((anchor.x - minX) / step),
+          cy = Math.round((anchor.y - minY) / step)
+        for (let dx = -4; dx <= 4; dx++)
+          for (let dy = -4; dy <= 4; dy++) {
+            const x = cx + dx,
+              y = cy + dy
+            if (x < 0 || x >= columns || y < 0 || y >= rows) continue
+            const cell = x + y * columns,
+              at = point(cell),
+              path = connectors(end ? at : anchor, end ? anchor : at)
+                .sort((a, b) => length(a) - length(b))
+                .find((candidate) => scenes[plane].pathVisible(candidate))
+            if (
+              path &&
+              (!result.has(cell) || length(path) < length(result.get(cell)!))
+            )
+              result.set(cell, path)
+          }
       }
-    return result
-  })
-  if (!attachments[0].size || !attachments[1].size) return null
+      return result
+    }),
+  )
+  if (
+    !attachments[0].some((a) => a.size) ||
+    !attachments[1].some((a) => a.size)
+  )
+    return null
   // A freshly placed first barrel must not suppress a longer middle-plane
   // path that has travelled far enough to place a second barrel. Keep those
   // drill-clear states separate while retaining a bounded raster state count.
@@ -522,33 +549,35 @@ export function* routeSurfaceBridge(
   const queue = new MinHeap<Label>(),
     costs = new Float64Array(size * maxVias * 2)
   costs.fill(Infinity)
-  for (const [cell, attachment] of attachments[0]) {
-    const g = length(attachment)
-    if (g > maxLength + 1e-8) continue
-    costs[cell] = g
-    queue.push({
-      id: cell,
-      cell,
-      count: 0,
-      g,
-      routeLength: g,
-      f: g + distance(point(cell), pads[1]),
-      attachment,
-    })
-  }
+  // An owned barrel can enter the carrier without manufacturing a new via.
+  for (const plane of [0, 1])
+    for (const [cell, attachment] of attachments[0][plane]) {
+      const g = length(attachment)
+      if (g > maxLength + 1e-8) continue
+      const id = labelId(plane, cell)
+      costs[id] = g
+      queue.push({
+        id,
+        cell,
+        count: plane,
+        g,
+        routeLength: g,
+        f: g + distance(point(cell), pads[1]),
+        attachment,
+      })
+    }
   let expanded = 0
   while (queue.length && expanded < (options.maxExpansions ?? 1_500_000)) {
     const current = queue.pop()
     if (current.g > costs[current.id] + 1e-9) continue
     if (++expanded % 64 === 0) yield
     if (
-      current.count % 2 === 0 &&
       carrierLayers.includes(current.count === 0 ? surface : bridge) &&
-      attachments[1].has(current.cell)
+      attachments[1][current.count % 2].has(current.cell)
     ) {
       const result = materialize(
         current,
-        attachments[1].get(current.cell)!,
+        attachments[1][current.count % 2].get(current.cell)!,
         point,
         input,
         connection,
@@ -565,7 +594,12 @@ export function* routeSurfaceBridge(
         length(joinSignalEscapes(result.carrier, result.escapes).route) <=
           maxLength + 1e-8
       )
-        return result
+        return {
+          ...result,
+          searchCost:
+            current.g +
+            length(attachments[1][current.count % 2].get(current.cell)!),
+        }
     }
     const x = current.cell % columns,
       y = Math.floor(current.cell / columns),
@@ -732,8 +766,9 @@ function materialize(
   chain.reverse()
   let route: Trace["route"] = chain[0].attachment!.map((at) => ({
     ...at,
+    layers: undefined,
     route_type: "wire",
-    layer: layers[0],
+    layer: layers[chain[0].count % 2],
     width,
   }))
   for (const label of chain.slice(1)) {
@@ -754,8 +789,9 @@ function materialize(
   route.push(
     ...goal.slice(1).map((at) => ({
       ...at,
+      layers: undefined,
       route_type: "wire" as const,
-      layer: layers[0],
+      layer: layers[found.count % 2],
       width,
     })),
   )
@@ -872,7 +908,7 @@ function materialize(
   if (!vias.length)
     return {
       carrier: joined,
-      escapes: connection.pointsToConnect.map((pad, end) => ({
+      escapes: [route[0] as Wire, route.at(-1)! as Wire].map((pad, end) => ({
         ...joined,
         pcb_trace_id: uniqueId(
           `surface_bridge_escape_${connection.name}_${end}`,
@@ -880,7 +916,9 @@ function materialize(
         route: [{ ...pad, route_type: "wire", width }],
       })),
     }
-  if (vias.length !== 2 && vias.length !== 4) return null
+  const startsOnBridge = (route[0] as Wire).layer === layers[1]
+  const endsOnBridge = (route.at(-1)! as Wire).layer === layers[1]
+  if (vias.length % 2 !== Number(startsOnBridge !== endsOnBridge)) return null
   // Check every manufactured barrel, including later transitions within the
   // target-owned approach, rather than only the two carrier handoffs.
   if (
@@ -897,8 +935,10 @@ function materialize(
     )
   )
     return null
-  const first = route.indexOf(vias[0]),
-    last = route.indexOf(vias[1]),
+  const first = startsOnBridge ? -1 : route.indexOf(vias[0]),
+    last = vias[startsOnBridge ? 0 : 1]
+      ? route.indexOf(vias[startsOnBridge ? 0 : 1])
+      : route.length,
     reverse = (points: Trace["route"]) =>
       [...points]
         .reverse()
@@ -916,12 +956,15 @@ function materialize(
       {
         ...joined,
         pcb_trace_id: uniqueId(`surface_bridge_escape_${connection.name}_0`),
-        route: route.slice(0, first + 2),
+        route: startsOnBridge ? [route[0]] : route.slice(0, first + 2),
       },
       {
         ...joined,
         pcb_trace_id: uniqueId(`surface_bridge_escape_${connection.name}_1`),
-        route: reverse(route.slice(last - 1)),
+        route:
+          last === route.length
+            ? [route.at(-1)!]
+            : reverse(route.slice(last - 1)),
       },
     ]
   if (generatedEscapeHolesConflict(input, [escapes[0]], [escapes[1]]))
