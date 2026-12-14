@@ -11,7 +11,7 @@ import { signalLayers } from "./flexible-signal-state"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { routedPathIsSelfClear } from "./length-tuning"
-import { MinHeap } from "./min-heap"
+import { GridHeap } from "./grid-heap"
 import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { signalWidth } from "./repair-bus-dogbones"
 import { routeAnglesAreConventional } from "./route-angle-validation"
@@ -52,8 +52,9 @@ export interface SurfaceBridgeRoute {
   carrier: Trace
   escapes: Trace[]
 }
+type SurfaceBridgeStateId = number
 interface Label {
-  id: number
+  id: SurfaceBridgeStateId
   cell: number
   count: number
   g: number
@@ -546,7 +547,8 @@ export function* routeSurfaceBridge(
       phase++
     return phase * size + cell
   }
-  const queue = new MinHeap<Label>(),
+  const queue = new GridHeap(size * maxVias * 2),
+    labels = new Map<SurfaceBridgeStateId, Label>(),
     costs = new Float64Array(size * maxVias * 2)
   costs.fill(Infinity)
   // An owned barrel can enter the carrier without manufacturing a new via.
@@ -556,7 +558,7 @@ export function* routeSurfaceBridge(
       if (g > maxLength + 1e-8) continue
       const id = labelId(plane, cell)
       costs[id] = g
-      queue.push({
+      const label: Label = {
         id,
         cell,
         count: plane,
@@ -564,11 +566,15 @@ export function* routeSurfaceBridge(
         routeLength: g,
         f: g + distance(point(cell), pads[1]),
         attachment,
-      })
+      }
+      labels.set(id, label)
+      queue.push(id, g, label.f)
     }
   let expanded = 0
   while (queue.length && expanded < (options.maxExpansions ?? 1_500_000)) {
-    const current = queue.pop()
+    queue.pop()
+    const current = labels.get(queue.id)!
+    labels.delete(queue.id)
     if (current.g > costs[current.id] + 1e-9) continue
     if (++expanded % 64 === 0) yield
     if (
@@ -619,7 +625,7 @@ export function* routeSurfaceBridge(
       )
         continue
       costs[id] = g
-      queue.push({
+      const label: Label = {
         id,
         cell,
         count: current.count,
@@ -629,7 +635,9 @@ export function* routeSurfaceBridge(
         firstVia: current.firstVia,
         viaCells: current.viaCells,
         parent: current,
-      })
+      }
+      labels.set(id, label)
+      queue.push(id, g, label.f)
     }
     if (
       carrierLayers.includes(bridge) &&
@@ -654,7 +662,7 @@ export function* routeSurfaceBridge(
         g = current.g + viaPenalty + landingPenalty(current.cell)
       if (g < costs[id] - 1e-9) {
         costs[id] = g
-        queue.push({
+        const label: Label = {
           id,
           cell: current.cell,
           count,
@@ -665,7 +673,9 @@ export function* routeSurfaceBridge(
           viaCells: [...(current.viaCells ?? []), current.cell],
           parent: current,
           via: true,
-        })
+        }
+        labels.set(id, label)
+        queue.push(id, g, label.f)
       }
     }
   }
