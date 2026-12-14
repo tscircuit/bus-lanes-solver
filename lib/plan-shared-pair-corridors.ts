@@ -1,3 +1,4 @@
+import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { maximumCarrierLength } from "./route-lengths"
 import { reserveBusPackageExits } from "./reserve-bus-package-exits"
@@ -6,7 +7,7 @@ import { length } from "./geometry"
 import { RouteConflictIndex } from "./route-conflict-index"
 import { runBoundedRouting } from "./run-bounded-routing"
 import { fixedCopper, routeCopper } from "./vector-scene"
-import type { ConnectionName, PcbPortId, SimpleRouteJson, Trace, Wire } from "./types"
+import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 
 interface Choice {
   id: number
@@ -201,20 +202,11 @@ export function* planSharedPairCorridors(
       length: state.value.reduce((sum, t) => sum + length(t.route), 0),
     })
   }
-  const pairedConnectionNames = new Set(
-    pairs.flatMap((pair) => pair.connectionNames),
-  )
-  const pairedPortIds = input.connections
-    .filter((connection) => pairedConnectionNames.has(connection.name))
-    .flatMap((connection) => connection.pointsToConnect)
-    .map((terminal) => terminal.pcb_port_id)
-    .filter((portId): portId is PcbPortId => portId !== undefined)
-  const hasSharedTerminals = new Set(pairedPortIds).size < pairedPortIds.length
   const preferredSearches = []
   if (
     freshDogbones &&
     options.preferPackageOnlyTuning &&
-    hasSharedTerminals
+    hasSharedPairNets(input)
   )
     preferredSearches.push(
       ...searches

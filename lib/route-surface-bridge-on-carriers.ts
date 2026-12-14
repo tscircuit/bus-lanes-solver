@@ -1,3 +1,4 @@
+import { length } from "./geometry"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
 import { joinSignalEscapes } from "./join-signal-escapes"
@@ -67,7 +68,7 @@ export function* routeSurfaceBridgeOnCarriers({
       )
         count++
     }
-    const routeCost = candidate.searchCost
+    const routeCost = length(joined.route) + candidate.historyCost
     if (
       count < bestConflicts ||
       (count === bestConflicts && routeCost < bestCost)
