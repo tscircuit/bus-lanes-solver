@@ -39,6 +39,7 @@ type TerminationPad = { pad: Obstacle; pcb_port_id: PcbPortId }
  * lane that the later request routes to. */
 export type SealedTerminationPad = {
   pcb_port_id: PcbPortId
+  /** Empty when the pad has no lane via or no path to it on its layer. */
   laneViaPathKeepouts: Obstacle[]
 }
 
@@ -334,10 +335,11 @@ function getPathKeepouts(
 }
 
 /**
- * Termination pads that `traces` seal. With `traces` a pad reaches neither a
+ * Termination pads that `traces` seal: with `traces` a pad reaches neither a
  * route of its own net on its layer nor a via site within the reach of the
- * solver's own via sites, while the request's own copper left it a path on
- * its layer to the via of its lane that a later request routes it to. Board
+ * solver's own via sites, while without them it reaches one. Each pad that
+ * the request's own copper leaves a path on its layer to the via of its lane,
+ * where a later request routes it, gets keepouts along that path. Board
  * coordinates in mm, +X right, +Y up.
  */
 export function getSealedTerminationPads(params: {
@@ -372,22 +374,25 @@ export function getSealedTerminationPads(params: {
       continue
     if (hasLocalEscape({ pad, copper: [...supplied, ...routed] }, rules))
       continue
+    // Without these routes the pad has no escape either: they did not seal it.
+    if (!hasLocalEscape({ pad, copper: supplied }, rules)) continue
     const laneVia = getLaneVia({ pad, traces }, rules)
-    if (!laneVia) continue
     const scene = getEscapeScene({ pad, copper: supplied }, rules)
-    const path = searchPadLayer(
-      {
-        scene,
-        isGoal: (point) =>
-          Math.hypot(point.x - laneVia.x, point.y - laneVia.y) <=
-          rules.viaRadiusMm,
-      },
-      rules,
-    )
-    if (!path) continue
+    const path =
+      laneVia &&
+      searchPadLayer(
+        {
+          scene,
+          isGoal: (point) =>
+            Math.hypot(point.x - laneVia.x, point.y - laneVia.y) <=
+            rules.viaRadiusMm,
+        },
+        rules,
+      )
     sealed.push({
       pcb_port_id,
-      laneViaPathKeepouts: getPathKeepouts({ scene, path, laneVia }, rules),
+      laneViaPathKeepouts:
+        laneVia && path ? getPathKeepouts({ scene, path, laneVia }, rules) : [],
     })
   }
   return sealed

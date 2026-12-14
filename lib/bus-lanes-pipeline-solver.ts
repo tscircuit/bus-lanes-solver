@@ -497,7 +497,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       early || this.options.protectTerminationPads === false
         ? []
         : getSealedTerminationPads({ input: this.input, traces: this.traces })
-    if (sealed.length) {
+    if (sealed.some((pad) => pad.laneViaPathKeepouts.length)) {
       this.terminationPadProtection = this.protectTerminationPads(sealed)
       this.phase = "protect_termination_pads"
       return
