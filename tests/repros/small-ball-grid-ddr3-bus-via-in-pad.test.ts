@@ -55,4 +55,4 @@ test("a DDR3 bus from balls smaller than the via land routes when the board allo
   await expect(
     getSvgFromGraphicsObject(graphics, { backgroundColor: "white" }),
   ).toMatchSvgSnapshot(import.meta.path)
-}, 2_400_000)
+}, 1_500_000)
