@@ -80,7 +80,10 @@ import { getNextRoutingRequest } from "./get-next-routing-request"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
 import { getSealedPendingPads } from "./pending-via-sites"
-import { getSealedTerminationPads } from "./termination-pads"
+import {
+  getSealedTerminationPads,
+  type SealedTerminationPad,
+} from "./termination-pads"
 import { BaseSolver } from "@tscircuit/solver-utils"
 import {
   getCopperLayerNames,
@@ -486,8 +489,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.phase = "plan_next_request"
       return
     }
-    if (!early) {
-      this.terminationPadProtection = this.protectTerminationPads()
+    const sealed = early
+      ? []
+      : getSealedTerminationPads({ input: this.input, traces: this.traces })
+    if (sealed.length) {
+      this.terminationPadProtection = this.protectTerminationPads(sealed)
       this.phase = "protect_termination_pads"
       return
     }
@@ -535,12 +541,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
    * package: a later request routes to that pad. The reroute keeps the path
    * on each sealed pad's layer to its lane's via out of the lanes, and stands
    * only if it routes and seals fewer of these pads. */
-  private *protectTerminationPads(): Generator<void, void> {
-    const sealed = getSealedTerminationPads({
-      input: this.input,
-      traces: this.traces,
-    })
-    if (!sealed.length) return
+  private *protectTerminationPads(
+    sealed: SealedTerminationPad[],
+  ): Generator<void, void> {
     const reroute = yield* this.routeChild(
       {
         ...this.input,
