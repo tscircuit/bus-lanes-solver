@@ -1,3 +1,4 @@
+import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
 import { planNativePairSeed } from "./plan-native-pair-seed"
 import { routeSurfaceOrdinarySignals } from "./route-surface-ordinary-signals"
@@ -244,9 +245,12 @@ export function* routeFreshSurfaceSeeds(
     ),
     traces: [...(native.traces ?? []), ...pairEscapes],
   }
+  let pairAllocation = timingAllocation
+  if (hasSharedPairNets(native))
+    pairAllocation = { ...allocation, traces: timingAllocation.traces }
   const plans = freshPairPlans(
     timing,
-    timingAllocation,
+    pairAllocation,
     pairEscapes,
     terminalLayers,
   )

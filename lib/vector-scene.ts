@@ -1,3 +1,4 @@
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import {
   applyToPoint,
   compose,
@@ -386,16 +387,7 @@ export class VectorScene {
     readonly width: number,
     all: Copper[],
   ) {
-    this.owners = new Set(
-      [
-        connection.name,
-        connection.source_trace_id,
-        ...connection.pointsToConnect.flatMap((p) => [
-          p.pointId,
-          p.pcb_port_id,
-        ]),
-      ].filter((s): s is string => !!s),
-    )
+    this.owners = getConnectionCopperOwners({ input, connection })
     this.copper = all.filter(
       (c) =>
         c.layer === connection.pointsToConnect[0].layer &&

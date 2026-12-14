@@ -240,7 +240,10 @@ export function normalizeSurfaceCarriers(
       input,
       {
         ...connection,
-        pointsToConnect: [trace.route[0], trace.route.at(-1)!] as Wire[],
+        pointsToConnect: [trace.route[0], trace.route.at(-1)!].map((point) => ({
+          ...point,
+          layers: undefined,
+        })) as Wire[],
       },
       (trace.route[0] as Wire).width,
       hard,
@@ -316,7 +319,9 @@ export function normalizeSurfaceCarriers(
         return trace
           ? {
               ...connection,
-              pointsToConnect: [trace.route[0], trace.route.at(-1)!] as Wire[],
+              pointsToConnect: [trace.route[0], trace.route.at(-1)!].map(
+                (point) => ({ ...point, layers: undefined }),
+              ) as Wire[],
             }
           : connection
       }),

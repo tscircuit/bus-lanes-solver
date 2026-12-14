@@ -1,3 +1,4 @@
+import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
   surfaceBridgeEligible,
@@ -175,8 +176,14 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
         (surfaceBridgeEligible(input, connection) ||
           (!needsGroupedRouting &&
             surfaceCarrierLayers({ input, connection }).length > 0)) &&
-        connection.pointsToConnect.every((point) =>
-          isUnroutedComponentPad(input, connection, point),
+        connection.pointsToConnect.every(
+          (point) =>
+            isUnroutedComponentPad(input, connection, point) ||
+            getSuppliedTerminalLayers({
+              input,
+              connection,
+              terminal: point,
+            }) !== undefined,
         ),
     )
   )
@@ -771,32 +778,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
   ): boolean {
     if (getComponentPad({ input: this.routingInput, connection, point }))
       return true
-    if (!point.layers?.length || !point.layers.includes(point.layer))
-      return false
-    const physical = getCopperLayerNames(this.routingInput.layerCount)
-    return !!this.routingInput.traces?.some(
-      (trace) =>
-        (trace.connection_name === connection.name ||
-          (connection.source_trace_id !== undefined &&
-            trace.source_trace_id === connection.source_trace_id)) &&
-        trace.route.some((via) => {
-          if (
-            via.route_type !== "via" ||
-            Math.hypot(via.x - point.x, via.y - point.y) > 1e-8
-          )
-            return false
-          const span = getRouteViaSpanLayers({
-            fromLayer: via.from_layer,
-            toLayer: via.to_layer,
-            layers: via.layers,
-            layerNames: physical,
-            allowBlindAndBuriedVias:
-              this.routingInput.allowBlindAndBuriedVias ?? false,
-          })
-          return point.layers!.every(
-            (layer) => physical.includes(layer) && span.includes(layer),
-          )
-        }),
+    return (
+      getSuppliedTerminalLayers({
+        input: this.routingInput,
+        connection,
+        terminal: point,
+      }) !== undefined
     )
   }
   getConstructorParams() {
@@ -1376,10 +1363,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
       hasMinBusLength ||
       hasBusLengthSkew ||
       hasDifferentialPairs
-    // Untimed buses try ordinary lane routing first; retain surface-site search
-    // on the first retry when that simpler allocation cannot complete.
+    // Fresh untimed buses use ordinary lanes first. Supplied copper already
+    // defines physical junctions, so negotiate those sites on the first pass.
     let surfaceRoutingAttempt = 0
-    if (!hasTimingConstraints) surfaceRoutingAttempt = 1
+    if (!hasTimingConstraints && !this.canNegotiateGeneratedSites)
+      surfaceRoutingAttempt = 1
     const needsSharedSurfaceRouting = buses.length > 1 || hasMaxBusLength
     if (
       this.attempt === surfaceRoutingAttempt &&
@@ -1387,7 +1375,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.options.denseSearch &&
       needsSharedSurfaceRouting &&
       canRouteOnPadLayers(this.routingInput) &&
-      !independentGroups
+      (!independentGroups || this.canNegotiateGeneratedSites)
     ) {
       this.sharedPackages = routeFreshSurfaceBuses(
         this.routingInput,

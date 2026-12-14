@@ -10,6 +10,8 @@ export interface Terminal extends Point {
   layers?: string[]
 }
 export interface Connection {
+  /** Electrical net shared by independently named terminal paths. */
+  netConnectionName?: ConnectionName
   /** Internal carrier branch of this original multi-terminal connection. */
   parentConnectionName?: ConnectionName
   name: string

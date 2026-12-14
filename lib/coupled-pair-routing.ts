@@ -1,3 +1,4 @@
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { getCoupledEndpointPads } from "./get-coupled-endpoint-pads"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
@@ -417,7 +418,9 @@ export function* routeCoupledPairTopology({
     ]
   }
   const names = new Set(
-    members.flatMap((c) => [c.name, c.source_trace_id ?? c.name]),
+    members.flatMap((connection) => [
+      ...getConnectionCopperOwners({ input, connection }),
+    ]),
   )
   const corridorCopper = fixed.filter(
     (c) => !c.owners.some((n) => names.has(n)),
@@ -855,7 +858,9 @@ export function* routeCoupledPairTopology({
                 // inside their packages. A zero-via surface pair is still fresh;
                 // retain established pre-fanouted choices on supplied copper.
                 const memberNames = new Set(
-                  members.flatMap((c) => [c.name, c.source_trace_id ?? c.name]),
+                  members.flatMap((connection) => [
+                    ...getConnectionCopperOwners({ input, connection }),
+                  ]),
                 )
                 const memberEscapes = (pairInput.traces ?? []).filter(
                   (t) =>

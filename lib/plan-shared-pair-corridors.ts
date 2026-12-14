@@ -1,3 +1,5 @@
+import { hasSharedPairNets } from "./has-shared-pair-nets"
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { maximumCarrierLength } from "./route-lengths"
 import { reserveBusPackageExits } from "./reserve-bus-package-exits"
 import { routeCoupledPair } from "./coupled-pair-routing"
@@ -5,7 +7,7 @@ import { length } from "./geometry"
 import { RouteConflictIndex } from "./route-conflict-index"
 import { runBoundedRouting } from "./run-bounded-routing"
 import { fixedCopper, routeCopper } from "./vector-scene"
-import type { SimpleRouteJson, Trace, Wire } from "./types"
+import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 
 interface Choice {
   id: number
@@ -14,6 +16,8 @@ interface Choice {
   length: number
   provisional: boolean
 }
+
+type PairSceneKey = string
 
 const provisionalPlans = new WeakSet<Trace[]>()
 
@@ -26,7 +30,7 @@ export function isProvisionalPairPlan(traces: Trace[]): boolean {
  * commit to a corridor that cuts through another pair's package approach. */
 export function* planSharedPairCorridors(
   input: SimpleRouteJson,
-  terminalLayers: ReadonlyMap<string, string[]>,
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   freshDogbones = false,
   options: { preferPackageOnlyTuning?: boolean } = {},
 ): Generator<Trace[] | undefined> {
@@ -40,19 +44,32 @@ export function* planSharedPairCorridors(
   const conflicts = new RouteConflictIndex()
   const clearance =
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
-  const scenes = new Map<string, SimpleRouteJson>()
+  const scenes = new Map<PairSceneKey, SimpleRouteJson>()
   let serial = 0
+  const ownersByConnectionName = new Map<
+    ConnectionName,
+    ReturnType<typeof getConnectionCopperOwners>
+  >(
+    input.connections.map((connection) => [
+      connection.name,
+      getConnectionCopperOwners({ input, connection }),
+    ]),
+  )
   const collides = (a: Choice, b: Choice) =>
     a.layer === b.layer &&
     a.traces.some((t) =>
-      b.traces.some((r) =>
-        conflicts.firstConflict(
-          t.route,
-          r.route,
-          ((t.route[0] as Wire).width + (r.route[0] as Wire).width) / 2 +
-            clearance -
-            1e-8,
-        ),
+      b.traces.some(
+        (r) =>
+          !ownersByConnectionName
+            .get(t.connection_name!)
+            ?.has(r.connection_name!) &&
+          conflicts.firstConflict(
+            t.route,
+            r.route,
+            ((t.route[0] as Wire).width + (r.route[0] as Wire).width) / 2 +
+              clearance -
+              1e-8,
+          ),
       ),
     )
   // The native surface planner benefits from a direct corridor first. Retain
@@ -187,10 +204,32 @@ export function* planSharedPairCorridors(
       length: state.value.reduce((sum, t) => sum + length(t.route), 0),
     })
   }
-  for (const { variant, allowProvisionalPairTuning } of searches) {
-    for (const index of pairs.keys())
-      for (const layer of pairLayers(index))
+  const preferredSearches = []
+  if (
+    freshDogbones &&
+    options.preferPackageOnlyTuning &&
+    hasSharedPairNets(input)
+  )
+    preferredSearches.push(
+      ...searches
+        .slice(0, 2)
+        .map((search) => ({ ...search, firstLayerOnly: true })),
+    )
+  const orderedSearches = [
+    ...preferredSearches,
+    ...searches.map((search) => ({ ...search, firstLayerOnly: false })),
+  ]
+  for (const {
+    variant,
+    allowProvisionalPairTuning,
+    firstLayerOnly,
+  } of orderedSearches) {
+    for (const index of pairs.keys()) {
+      let layers = pairLayers(index)
+      if (firstLayerOnly) layers = layers.slice(0, 1)
+      for (const layer of layers)
         yield* searchChoice(index, layer, variant, allowProvisionalPairTuning)
+    }
     if (bounded)
       for (const choices of domains) choices.sort((a, b) => a.length - b.length)
     const plans: Choice[][] = []
