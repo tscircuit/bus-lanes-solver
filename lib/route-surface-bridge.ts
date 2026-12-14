@@ -1,4 +1,3 @@
-import { getSurfaceHistoryPenalty } from "./get-surface-history-penalty"
 import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
@@ -128,7 +127,7 @@ export function* routeSurfaceBridge(
   input: SimpleRouteJson,
   connection: Connection,
   options: SurfaceBridgeOptions = {},
-): Generator<void, (SurfaceBridgeRoute & { historyCost: number }) | null> {
+): Generator<void, SurfaceBridgeRoute | null> {
   const physical = getCopperLayerNames(input.layerCount)
   if (physical.length < 2 || connection.pointsToConnect.length !== 2)
     return null
@@ -439,11 +438,30 @@ export function* routeSurfaceBridge(
     direction: number,
     next: number,
   ) => {
-    const historic = getSurfaceHistoryPenalty({
-      history: options.history,
-      layer,
-      point: point(next),
-    })
+    const history = options.history
+    const at = point(next)
+    const historyX = history
+      ? Math.round((at.x - history.bounds.minX) / history.step)
+      : -1
+    const historyY = history
+      ? Math.round((at.y - history.bounds.minY) / history.step)
+      : -1
+    const historyColumns = history
+      ? Math.ceil((history.bounds.maxX - history.bounds.minX) / history.step) +
+        1
+      : 0
+    const historyRows = history
+      ? Math.ceil((history.bounds.maxY - history.bounds.minY) / history.step) +
+        1
+      : 0
+    const historic =
+      history &&
+      historyX >= 0 &&
+      historyX < historyColumns &&
+      historyY >= 0 &&
+      historyY < historyRows
+        ? (history.values[layer]?.[historyX + historyY * historyColumns] ?? 0)
+        : 0
     if (!hasSoft || !softPenalty) return 1 + historic
     const index = cell * 8 + direction,
       cache = softEdges[layer]
@@ -575,20 +593,8 @@ export function* routeSurfaceBridge(
         result &&
         length(joinSignalEscapes(result.carrier, result.escapes).route) <=
           maxLength + 1e-8
-      ) {
-        let historyCost = 0
-        for (let label = current; label.parent; label = label.parent) {
-          if (label.via) continue
-          historyCost +=
-            distance(point(label.cell), point(label.parent.cell)) *
-            getSurfaceHistoryPenalty({
-              history: options.history,
-              layer: label.count % 2,
-              point: point(label.cell),
-            })
-        }
-        return { ...result, historyCost }
-      }
+      )
+        return result
     }
     const x = current.cell % columns,
       y = Math.floor(current.cell / columns),

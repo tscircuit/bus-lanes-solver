@@ -1,6 +1,6 @@
-import { length } from "./geometry"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
+import { length } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import {
   routeSurfaceBridge,
@@ -36,7 +36,7 @@ export function* routeSurfaceBridgeOnCarriers({
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
   let best: SurfaceBridgeRoute | null = null
   let bestConflicts = Infinity
-  let bestCost = Infinity
+  let bestLength = Infinity
   for (const carrier of carriers) {
     let allowedLayers = [native, carrier]
     if (/^inner\d+$/.test(carrier)) allowedLayers = [carrier]
@@ -68,14 +68,14 @@ export function* routeSurfaceBridgeOnCarriers({
       )
         count++
     }
-    const routeCost = length(joined.route) + candidate.historyCost
+    const routeLength = length(joined.route)
     if (
       count < bestConflicts ||
-      (count === bestConflicts && routeCost < bestCost)
+      (count === bestConflicts && routeLength < bestLength)
     ) {
       best = candidate
       bestConflicts = count
-      bestCost = routeCost
+      bestLength = routeLength
     }
     if (!count) return candidate
   }
