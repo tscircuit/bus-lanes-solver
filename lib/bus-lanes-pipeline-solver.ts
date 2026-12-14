@@ -80,6 +80,10 @@ import { getNextRoutingRequest } from "./get-next-routing-request"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
 import { getSealedPendingPads } from "./pending-via-sites"
+import {
+  getSealedTerminationPads,
+  type SealedTerminationPad,
+} from "./termination-pads"
 import { BaseSolver } from "@tscircuit/solver-utils"
 import {
   getCopperLayerNames,
@@ -127,6 +131,10 @@ export interface BusLanesPipelineOptions extends SolverOptions {
    * every request of a via-in-pad board; other staged requests need an
    * explicit decision. Child requests never reserve again. */
   reserveEscapeSites?: boolean | "auto"
+  /** Reroute once when the accepted lanes seal a termination pad (see
+   * `getSealedTerminationPads`). On unless false. Child requests never
+   * protect again, so the reroute happens at most once per request. */
+  protectTerminationPads?: boolean
   /** A later stage routes more buses. Automatic reservations require all bus
    * terminals together, before any bus copper has been committed. */
   hasLaterBusRequest?: boolean
@@ -209,6 +217,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   /** `input.plannedRoute`, when it was planned for exactly this request. */
   private plannedTraces?: Trace[]
   private nextRequestPlanning?: Generator<void, void>
+  private terminationPadProtection?: Generator<void, void>
   private envelopeOptimization?: Generator<void, void>
   /** Runs only after a complete accepted route exists. A budget interrupt or
    * exception restores that private snapshot, never mutable work-in-progress. */
@@ -484,11 +493,21 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.phase = "plan_next_request"
       return
     }
+    const sealed =
+      early || this.options.protectTerminationPads === false
+        ? []
+        : getSealedTerminationPads({ input: this.input, traces: this.traces })
+    if (sealed.some((pad) => pad.laneViaPathKeepouts.length)) {
+      this.terminationPadProtection = this.protectTerminationPads(sealed)
+      this.phase = "protect_termination_pads"
+      return
+    }
     this.finishSolved()
   }
 
   private finishSolved(): void {
     this.nextRequestPlanning = undefined
+    this.terminationPadProtection = undefined
     this.solved = true
     this.failed = false
     this.error = null
@@ -508,6 +527,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       {
         ...this.options,
         reserveEscapeSites: false,
+        protectTerminationPads: false,
         maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
           ? Math.max(1, this.routingDeadline - performance.now())
           : undefined,
@@ -520,6 +540,38 @@ export class BusLanesPipelineSolver extends BaseSolver {
       yield
     }
     return solver.solved ? solver : null
+  }
+
+  /** Reroutes this request once when its lanes seal a pad of their own nets
+   * that no connection ends at, such as a termination resistor under the
+   * package: a later request routes to that pad. The reroute keeps the path
+   * on each sealed pad's layer to its lane's via out of the lanes, and stands
+   * only if it routes and seals fewer of these pads. */
+  private *protectTerminationPads(
+    sealed: SealedTerminationPad[],
+  ): Generator<void, void> {
+    const reroute = yield* this.routeChild(
+      {
+        ...this.input,
+        obstacles: [
+          ...this.input.obstacles,
+          ...sealed.flatMap((pad) => pad.laneViaPathKeepouts),
+        ],
+      },
+      PROTECTED_ROUTE_SEARCH_FACTOR * this.iterations,
+    )
+    const rerouted =
+      reroute !== null &&
+      getSealedTerminationPads({ input: this.input, traces: reroute.traces })
+        .length < sealed.length
+    if (reroute && rerouted) this.traces = reroute.traces
+    this.stats = {
+      ...this.stats,
+      terminationPadProtection: {
+        sealedPcbPortIds: sealed.map((pad) => pad.pcb_port_id),
+        rerouted,
+      },
+    }
   }
 
   /** Routes the next bus on the board this request leaves and keeps that
@@ -1602,6 +1654,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
     if (this.nextRequestPlanning) {
       // The accepted route stands whatever planning finds, deadline included.
       if (this.nextRequestPlanning.next().done) this.finishSolved()
+      return
+    }
+    if (this.terminationPadProtection) {
+      // The accepted route stands unless the reroute does better.
+      if (this.terminationPadProtection.next().done) this.finishSolved()
       return
     }
     if (performance.now() >= this.routingDeadline) {
