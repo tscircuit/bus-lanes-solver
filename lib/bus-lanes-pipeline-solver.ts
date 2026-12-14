@@ -131,6 +131,10 @@ export interface BusLanesPipelineOptions extends SolverOptions {
    * every request of a via-in-pad board; other staged requests need an
    * explicit decision. Child requests never reserve again. */
   reserveEscapeSites?: boolean | "auto"
+  /** Reroute once when the accepted lanes seal a termination pad (see
+   * `getSealedTerminationPads`). On unless false. Child requests never
+   * protect again, so the reroute happens at most once per request. */
+  protectTerminationPads?: boolean
   /** A later stage routes more buses. Automatic reservations require all bus
    * terminals together, before any bus copper has been committed. */
   hasLaterBusRequest?: boolean
@@ -489,9 +493,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.phase = "plan_next_request"
       return
     }
-    const sealed = early
-      ? []
-      : getSealedTerminationPads({ input: this.input, traces: this.traces })
+    const sealed =
+      early || this.options.protectTerminationPads === false
+        ? []
+        : getSealedTerminationPads({ input: this.input, traces: this.traces })
     if (sealed.length) {
       this.terminationPadProtection = this.protectTerminationPads(sealed)
       this.phase = "protect_termination_pads"
@@ -522,6 +527,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       {
         ...this.options,
         reserveEscapeSites: false,
+        protectTerminationPads: false,
         maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
           ? Math.max(1, this.routingDeadline - performance.now())
           : undefined,
