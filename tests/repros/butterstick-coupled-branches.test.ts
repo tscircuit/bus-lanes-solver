@@ -12,6 +12,7 @@ import {
   BusLanesSolver,
   type BusLanesPipelineOptions,
   type SimpleRouteJson,
+  type Trace,
 } from "../../lib"
 import { pairCouplingReports } from "../../lib/pair-coupling"
 import { busLengthReports, pairLengthReports } from "../../lib/route-lengths"
@@ -28,7 +29,7 @@ test("ButterStick branches reuse connected bus copper", async (): Promise<void> 
       ),
     ).toString(),
   ) as {
-    input: SimpleRouteJson
+    input: SimpleRouteJson & { traces: Trace[] }
     options: BusLanesPipelineOptions
     originalInput: SimpleRouteJson
   }
@@ -52,7 +53,7 @@ test("ButterStick branches reuse connected bus copper", async (): Promise<void> 
       allowBlindAndBuriedVias: false,
     }).issues,
   ).toEqual([])
-  expect(traces.slice(0, input.traces!.length)).toEqual(input.traces)
+  expect(traces.slice(0, input.traces.length)).toEqual(input.traces)
   const lengths = [
     ...busLengthReports(originalInput, traces),
     ...pairLengthReports(originalInput, traces),
