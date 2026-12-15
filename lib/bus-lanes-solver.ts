@@ -91,7 +91,12 @@ export function getProvisionalCarrierSearchIterations({
 /** Routes on an implicit clearance-offset visibility graph in board-world mm.
  * Every step expands a geometric vertex or commits a complete lane. */
 export class BusLanesSolver extends BaseSolver {
-  readonly input: SimpleRouteJson
+  /** The request being solved. Ways out kept open for waiting pads join it
+   * as obstacles, as a new request object. */
+  private currentInput: SimpleRouteJson
+  get input(): SimpleRouteJson {
+    return this.currentInput
+  }
   readonly options: SolverOptions
   phase = "validate"
   failureCode: string | null = null
@@ -142,7 +147,7 @@ export class BusLanesSolver extends BaseSolver {
     private readonly terminalLayers: ReadonlyMap<string, string[]> = new Map(),
   ) {
     super()
-    this.input = structuredClone(input)
+    this.currentInput = structuredClone(input)
     this.options = options
     this.MAX_ITERATIONS = options.maxSearchIterations ?? 200000
   }
@@ -154,7 +159,7 @@ export class BusLanesSolver extends BaseSolver {
     const kept = structuredClone(keepouts)
     this.keptWayOutKeepouts.push(...kept)
     // A new request object: the caches keyed on the old one stay valid.
-    ;(this as { input: SimpleRouteJson }).input = {
+    this.currentInput = {
       ...this.input,
       obstacles: [...this.input.obstacles, ...kept],
     }
@@ -936,7 +941,7 @@ export class BusLanesSolver extends BaseSolver {
     const matched = this.matchedBeforeWaysOut
     if (matched) {
       // No matched layout keeps the ways out: the one from before stands.
-      ;(this as { input: SimpleRouteJson }).input = matched.input
+      this.currentInput = matched.input
       this.fixed = matched.fixed
       this.traces = matched.traces
       for (const trace of this.traces)

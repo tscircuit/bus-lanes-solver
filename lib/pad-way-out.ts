@@ -1,3 +1,4 @@
+import { DEFAULT_VIA_PAD_DIAMETER_MM } from "./default-via-pad-diameter-mm"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { getPendingPads } from "./pending-via-sites"
 import type {
@@ -108,7 +109,7 @@ export function createPadWayOutFinder(params: {
   const clearance =
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
   const halfWidth = input.minTraceWidth / 2
-  const viaRadius = (input.minViaPadDiameter ?? 0.3) / 2
+  const viaRadius = (input.minViaPadDiameter ?? DEFAULT_VIA_PAD_DIAMETER_MM) / 2
   const margin = viaRadius + clearance
   const fixed = new CopperIndex(params.fixedCopper, margin)
   const movable = new CopperIndex(movableCopper, margin)
@@ -130,7 +131,7 @@ export function createPadWayOutFinder(params: {
     const padMaxX = pad.center.x + pad.width / 2
     const padMinY = pad.center.y - pad.height / 2
     const padMaxY = pad.center.y + pad.height / 2
-    const round = (pad as { shape?: string }).shape === "circle"
+    const round = pad.shape === "circle"
     /** Distance from a point to the pad's edge; negative inside. */
     const padDistance = (x: number, y: number) => {
       if (round)
@@ -344,7 +345,7 @@ export function wayOutCopper(
       copper.push({
         a: wayOut.via,
         b: wayOut.via,
-        radius: (input.minViaPadDiameter ?? 0.3) / 2,
+        radius: (input.minViaPadDiameter ?? DEFAULT_VIA_PAD_DIAMETER_MM) / 2,
         layer: viaLayer,
         owners: pad.connectedTo,
         isThroughHole: true,

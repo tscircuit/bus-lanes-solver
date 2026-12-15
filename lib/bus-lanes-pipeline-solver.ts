@@ -87,7 +87,7 @@ import {
 import { getNextRoutingRequest } from "./get-next-routing-request"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
-import { getPendingPads, getSealedPendingPads } from "./pending-via-sites"
+import { getSealedPendingPads } from "./pending-via-sites"
 import { type Copper, fixedCopper } from "./vector-scene"
 import {
   findNewlyWalledPads,
@@ -566,8 +566,32 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.finishSolved()
   }
 
+  /** Waiting pads that have a way out beside the request's fixed copper but
+   * none beside the finished route: the ones this route walled in. */
+  private findWalledWaitingPads(): PcbPortId[] {
+    this.waitingPads ??= getWaitingPads(this.routingInput)
+    this.routingFixedCopper ??= fixedCopper(this.routingInput)
+    return findWalledPads({
+      input: this.routingInput,
+      pads: this.waitingPads,
+      fixedCopper: this.routingFixedCopper,
+      movableCopper: fixedCopper({
+        ...this.routingInput,
+        obstacles: [],
+        traces: this.traces,
+      }),
+    }).map((walled) => walled.pcb_port_id)
+  }
+
   private finishSolved(): void {
     this.nextRequestPlanning = undefined
+    // Keeping ways out open can fail for a pad; the finished route says
+    // which pads it walled in.
+    if (this.options.keepWaitingPadsOpen)
+      this.stats = {
+        ...this.stats,
+        walledWaitingPcbPortIds: this.findWalledWaitingPads(),
+      }
     this.solved = true
     this.failed = false
     this.error = null
