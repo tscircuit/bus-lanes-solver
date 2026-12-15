@@ -73,6 +73,8 @@ export function tuneSmoothLengths(
   options: {
     priorityConnectionNames?: string[]
     maxCandidates?: number
+    /** Valid banks ranked against soft copper; distinct from generation attempts. */
+    maxScoredCandidates?: number
     packMeanders?: boolean
     packageOnlyPairTuning?: boolean
     protectPairedTerminalVias?: boolean
@@ -407,7 +409,8 @@ export function tuneSmoothLengths(
             best = score
             next = candidate
           }
-          if (!score || ++evaluated >= 128) break
+          if (!score || ++evaluated >= (options.maxScoredCandidates ?? 128))
+            break
         }
       }
       // A narrow approach may have enough aggregate space in several runs,

@@ -40,6 +40,8 @@ export interface NativeCarrierMatchingOptions {
   maxLocalPasses?: number
   maxExpansionsPerRoute?: number
   maxTuningCandidates?: number
+  /** Number of hard-clear timing banks ranked against movable neighboring copper. */
+  maxScoredTuningCandidates?: number
   /** Bound speculative hard-only repairs; soft negotiation retains its full budget. */
   maxStrictExpansionsPerRoute?: number
 }
@@ -360,6 +362,8 @@ export function* matchNativeCarrierSignals(
                   others,
                   raw.bankCost,
                   options.maxTuningCandidates,
+                  false,
+                  options.maxScoredTuningCandidates,
                 )
               : cleanNativeCarrierSignal(local, c, raw.trace, others, true)
             if (
@@ -380,6 +384,7 @@ export function* matchNativeCarrierSignals(
                 raw.bankCost,
                 options.maxTuningCandidates,
                 true,
+                options.maxScoredTuningCandidates,
               )
             // A hard-clear shortest path can have no room for its timing bank.
             // Retrying it unchanged cannot improve the state: charge its carrier

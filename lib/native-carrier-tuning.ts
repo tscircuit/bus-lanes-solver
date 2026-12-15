@@ -91,6 +91,7 @@ export function tuneNativeCarrierSignal(
   bankCost?: (trace: Trace) => number,
   maxCandidates = 65536,
   preserveExistingBanks = false,
+  maxScoredCandidates = 128,
 ): Trace | null {
   const trace = preserveExistingBanks
     ? raw
@@ -186,6 +187,7 @@ export function tuneNativeCarrierSignal(
       new Map([[c.name, minimum]]),
       {
         candidateScore: bankCost,
+        maxScoredCandidates,
         alignPeriods: true,
         packMeanders: true,
         maxCandidates,
