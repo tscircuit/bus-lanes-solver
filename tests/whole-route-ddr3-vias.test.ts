@@ -10,6 +10,7 @@ import { getSvgFromGraphicsObject } from "graphics-debug"
 import { optimize } from "svgo"
 import {
   BusLanesSolver,
+  optimizeRouteVias,
   pairLengthReports,
   type SimpleRouteJson,
   type Trace,
@@ -45,18 +46,21 @@ const examples = [
     fixture: "allwinner-h3-k51",
     connections: 51,
     inputVias: 258,
+    maxVias: 210,
   },
   {
     name: "Zynq 7020 Full",
     fixture: "zynq-7020-full",
     connections: 45,
     inputVias: 212,
+    maxVias: 178,
   },
 ]
 
-for (const { name, fixture, connections, inputVias } of examples) {
-  test(`snapshots the complete ${name} DDR3 route`, async (): Promise<void> => {
+for (const { name, fixture, connections, inputVias, maxVias } of examples) {
+  test(`reduces vias on the complete ${name} DDR3 route`, async (): Promise<void> => {
     const board = boards[fixture]
+    const original = structuredClone(board)
     expect(board.layerCount).toBe(2)
     expect(board.connections).toHaveLength(connections)
     expect(board.differentialPairs).toHaveLength(2)
@@ -78,10 +82,37 @@ for (const { name, fixture, connections, inputVias } of examples) {
       )
     }
     expect(validate(board.traces)).toBe(true)
+    const optimized = optimizeRouteVias(board, {
+      maxCandidates: 512,
+      searchPadding: 2.5,
+      validate,
+    })
+    expect(board).toEqual(original)
+    expect(validate(optimized)).toBe(true)
+    expect(optimized).toHaveLength(board.traces.length)
+
+    // These inputs already exceed the pair length limits. The via pass
+    // must preserve each pair exactly, including its original skew.
+    const pairs = new Set(
+      board.differentialPairs?.flatMap((pair) => pair.connectionNames),
+    )
+    for (const [index, trace] of board.traces.entries()) {
+      const next = optimized[index]
+      expect(next.connection_name).toBe(trace.connection_name)
+      expect(next.route[0]).toEqual(trace.route[0])
+      expect(next.route.at(-1)).toEqual(trace.route.at(-1))
+      if (trace.isFixed || pairs.has(trace.connection_name ?? "")) {
+        expect(next).toEqual(trace)
+      }
+    }
+    const after = viaSites(optimized)
+    expect([...after].every((site) => before.has(site))).toBe(true)
+    expect(after.size).toBeLessThan(before.size)
+    expect(after.size).toBeLessThanOrEqual(maxVias)
     await expect(
-      routeSnapshotSvg(name, board, board.traces, before.size),
+      routeSnapshotSvg(name, board, optimized, after.size),
     ).toMatchSvgSnapshot(import.meta.path, fixture)
-  })
+  }, 240_000)
 }
 
 function routeSnapshotSvg(
