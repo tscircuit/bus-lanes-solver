@@ -1,3 +1,4 @@
+import { DEFAULT_VIA_PAD_DIAMETER_MM } from "./default-via-pad-diameter-mm"
 import { repairGridJogs } from "./repair-grid-jogs"
 import { maximumCarrierLength, hasLengthConstraints } from "./route-lengths"
 import { routeAnalyticLane } from "./route-analytic-lane"
@@ -187,7 +188,9 @@ export function* negotiateLanes({
     )
     // Each rail's own via land surrounds its terminal; look between them.
     const terminalReach =
-      (input.minViaPadDiameter ?? 0) / 2 + clearance + width / 2
+      (input.minViaPadDiameter ?? DEFAULT_VIA_PAD_DIAMETER_MM) / 2 +
+      clearance +
+      width / 2
     return rails[0].pointsToConnect.some((terminal, end) => {
       const other = rails[1].pointsToConnect[end]
       const span = Math.hypot(other.x - terminal.x, other.y - terminal.y)
