@@ -41,6 +41,9 @@ test("a DDR3 bus from balls smaller than the via land routes when the board allo
   expect(
     pairCouplingReports(input, solver.traces).every((report) => report.matched),
   ).toBe(true)
+  // As without via in pad, one bottom-side pad under the controller loses
+  // its way out, and the solve reports it.
+  expect(solver.stats.walledWaitingPcbPortIds).toEqual(["pcb_port_404"])
   const graphics = new BusLanesSolver(solver.getOutput()).visualize()
   graphics.texts = [
     {
