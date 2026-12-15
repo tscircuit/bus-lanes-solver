@@ -68,6 +68,9 @@ test("STM32MP157 VTT termination tap attaches to the fly-by trunk", async (): Pr
   while (!step.done) step = selection.next()
   const attachment = step.value
   const stubMm = distance(attachment, terminal)
+  // The inner-layer path to the nearest via, even with the trunk run to the
+  // surface-reachable via added, is shorter than the surface detour.
+  expect(attachment).toEqual(nearest)
 
   const window = {
     minX: Math.min(terminal.x, ...trunkVias.map((via) => via.x)) - 3,

@@ -1,10 +1,13 @@
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
-import { distance } from "./geometry"
+import { distance, length } from "./geometry"
 import { GridVisibilitySearch } from "./grid-visibility"
 import type { Connection, SimpleRouteJson, Terminal } from "./types"
-import { fixedCopper, VectorScene } from "./vector-scene"
+import { type Copper, fixedCopper, VectorScene } from "./vector-scene"
 
-/** Compare reachable surface paths before committing a branch to a trunk via. */
+/** Compare reachable branch paths before committing a branch to a trunk via.
+ * The surface-reachable via is kept unless the nearest trunk via is reachable
+ * on another carrier layer by a path that, plus the trunk run between the two
+ * vias, is still shorter than the surface path. Lengths are board-world mm. */
 export function* selectBranchAttachment({
   input,
   connection,
@@ -32,23 +35,82 @@ export function* selectBranchAttachment({
     connection.nominalTraceWidth ??
     connection.width ??
     input.minTraceWidth
+  const copper = fixedCopper(input)
+  const surface = yield* searchBranchPath({
+    input,
+    connection,
+    width,
+    copper,
+    start: terminal,
+    ends: candidates,
+  })
+  // A surface search only ranks anchors; the full router can use other layers.
+  if (!surface) return preferred
+  const surfaceAttachment = candidates.find(
+    (point) => distance(point, surface.end) < 1e-8,
+  )
+  if (!surfaceAttachment)
+    throw Error("Completed branch search lost its attachment")
+  if (surfaceAttachment === preferred) return preferred
+
+  // Reaching the nearest via elsewhere must beat the surface detour even when
+  // charged for the trunk copper between the two vias.
+  const trunkRunMm = distance(preferred, surfaceAttachment)
+  const maxLengthMm = surface.pathLengthMm - trunkRunMm
+  if (maxLengthMm <= 0) return surfaceAttachment
+  for (const layer of carrierLayers) {
+    if (layer === terminal.layer || !preferred.layers?.includes(layer)) continue
+    const inner = yield* searchBranchPath({
+      input,
+      connection,
+      width,
+      copper,
+      start: { ...terminal, layer },
+      ends: [{ ...preferred, layer }],
+      maxLengthMm,
+    })
+    if (inner && inner.pathLengthMm < maxLengthMm) return preferred
+  }
+  return surfaceAttachment
+}
+
+function* searchBranchPath({
+  input,
+  connection,
+  width,
+  copper,
+  start,
+  ends,
+  maxLengthMm,
+}: {
+  input: SimpleRouteJson
+  connection: Connection
+  width: number
+  copper: Copper[]
+  start: Terminal
+  ends: Terminal[]
+  maxLengthMm?: number
+}): Generator<void, { end: Terminal; pathLengthMm: number } | undefined> {
+  const target = ends[0]
+  if (!target) return undefined
   const scene = new VectorScene(
     input,
-    { ...connection, pointsToConnect: [terminal, preferred] },
+    { ...connection, pointsToConnect: [start, target] },
     width,
-    fixedCopper(input),
+    copper,
   )
   const search = new GridVisibilitySearch(
     scene,
-    terminal,
-    preferred,
+    start,
+    target,
     [],
     0,
     undefined,
     {
-      ends: candidates,
+      ends,
       allTerminalAttachments: true,
       checkReachability: true,
+      maxLength: maxLengthMm,
     },
   )
   try {
@@ -56,13 +118,13 @@ export function* selectBranchAttachment({
       search.step()
       yield
     }
-    // A surface search only ranks anchors; the full router can use other layers.
-    if (!search.solved) return preferred
+    if (!search.solved) return undefined
     const end = search.result.at(-1)
     if (!end) throw Error("Completed branch search has no endpoint")
-    const attachment = candidates.find((point) => distance(point, end) < 1e-8)
-    if (!attachment) throw Error("Completed branch search lost its attachment")
-    return attachment
+    return {
+      end: { ...start, x: end.x, y: end.y },
+      pathLengthMm: length(search.result),
+    }
   } finally {
     search.cancel()
   }
