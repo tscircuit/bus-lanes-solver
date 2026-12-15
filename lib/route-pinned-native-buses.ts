@@ -3,6 +3,7 @@ import {
   validateOriginalEndpointConnectivity,
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { NativeCarrierRouter } from "./native-carrier-router"
 import { cleanNativeCarrierSignal } from "./native-carrier-tuning"
 import { length } from "./geometry"
@@ -29,8 +30,20 @@ import type { SimpleRouteJson, Trace } from "./types"
 export function pinnedNativeBusesEligible(input: SimpleRouteJson) {
   // Anchored native windows currently model range skew only.
   if (input.buses?.some((bus) => bus.skewReference !== undefined)) return false
+  const owners = new Set(
+    input.connections.flatMap((connection) => [
+      ...getConnectionCopperOwners({ input, connection }),
+    ]),
+  )
   if (
-    input.traces?.length ||
+    input.traces?.some(
+      (trace) =>
+        !trace.route.length ||
+        (!trace.connection_name && !trace.source_trace_id) ||
+        [trace.connection_name, trace.source_trace_id].some(
+          (owner) => owner !== undefined && owners.has(owner),
+        ),
+    ) ||
     !input.connections.length ||
     !input.buses?.length ||
     input.allowedLayers?.some(
@@ -186,7 +199,10 @@ export function* routePinnedNativeBuses(
       ...options,
       routingBounds: options.routingBounds ?? routingBounds,
       gridStep: options.gridStep ?? input.minTraceWidth / 2,
-      fixedConnections: input.connections,
+      fixedConnections: [
+        ...input.connections,
+        ...(options.fixedConnections ?? []),
+      ],
       balanceApproaches: options.balanceApproaches ?? false,
       busTargetLength:
         options.busTargetLengths?.[bus.busId] ??
@@ -212,6 +228,7 @@ export function* routePinnedNativeBuses(
   const fixedExcept = (excluded: Set<string>) => {
     const done = new Set(completed.map((t) => t.connection_name))
     return [
+      ...(input.traces ?? []),
       ...completed.filter((t) => !excluded.has(t.connection_name!)),
       ...reservations.filter(
         (t) =>
@@ -525,9 +542,16 @@ export function* routePinnedNativeBuses(
     } as never).valid
   )
     return null
+  const physicalInput = {
+    ...input,
+    connections: [...input.connections, ...(options.fixedConnections ?? [])],
+  }
   const drc = validateRoutedCopperDrc({
-    inputSrj: input,
-    routedSrj: { ...input, traces: completed },
+    inputSrj: physicalInput,
+    routedSrj: {
+      ...physicalInput,
+      traces: [...(input.traces ?? []), ...completed],
+    },
     clearance:
       input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075,
     allowBlindAndBuriedVias: false,
