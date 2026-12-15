@@ -1,6 +1,7 @@
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
 import { getExtendedPadEscapes } from "./extended-pad-escapes"
+import { isNoLocalDogboneAssignment } from "./is-no-local-dogbone-assignment"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
 import type {
   Connection,
@@ -361,11 +362,7 @@ export function farEscapeSignalDogbones(
     routeAlternateSignalDogbones(input, options, attempt)
     return null
   } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      error.message !== "No collision-free local dogbone assignment"
-    )
-      throw error
+    if (!isNoLocalDogboneAssignment(error)) throw error
   }
   const extended = getExtendedPadEscapes(input, options)
   if (!extended) return null
@@ -376,11 +373,7 @@ export function farEscapeSignalDogbones(
       traces: [...rest.traces, ...(extended.traces as Dogbones["traces"])],
     }
   } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !error.message.startsWith("No collision-free local dogbone assignment")
-    )
-      throw error
+    if (!isNoLocalDogboneAssignment(error)) throw error
     return null
   }
 }
