@@ -67,6 +67,32 @@ function getPairSiteKey(params: {
   )
 }
 
+/** One dogbone site for a pair and its coupled-pair search. */
+interface SiteProbe {
+  dogbones: RematchedSignalDogbones
+  search: Generator<void, boolean>
+  searchSteps: number
+  /** Set once the search finishes. */
+  canCouple?: boolean
+}
+
+/** Advance a site's search until it finishes or has used the step budget. */
+function* advanceSiteProbe(params: {
+  probe: SiteProbe
+  maxSearchSteps: number
+}): Generator<void, void> {
+  const { probe, maxSearchSteps } = params
+  while (probe.canCouple === undefined && probe.searchSteps < maxSearchSteps) {
+    const step = probe.search.next()
+    if (step.done) {
+      probe.canCouple = step.value
+      return
+    }
+    probe.searchSteps++
+    yield
+  }
+}
+
 /** A site assignment that is good for every other signal can still place one
  * differential pair's dogbones where no coupled corridor leaves the package.
  * Reconsider only that pair: every other dogbone stays fixed, and each other
@@ -113,6 +139,7 @@ export function* resiteUncoupledPairDogbones(params: {
           connection.pointsToConnect[0].layer,
         ]),
     )
+    const probes: SiteProbe[] = []
     for (let turn = 0; turn < 4; turn++) {
       let candidate: ReturnType<typeof routeAlternateSignalDogbones>
       try {
@@ -166,15 +193,42 @@ export function* resiteUncoupledPairDogbones(params: {
           })),
         ] as Trace[],
       }
-      const resitedInput = getPairProbeInput({
-        input: laneInput,
-        nativeTraces,
+      probes.push({
         dogbones: resited,
+        search: canRouteCoupled({
+          input: getPairProbeInput({
+            input: laneInput,
+            nativeTraces,
+            dogbones: resited,
+          }),
+          pair,
+        }),
+        searchSteps: 0,
       })
-      if (!(yield* canRouteCoupled({ input: resitedInput, pair }))) continue
-      dogbones = resited
-      break
     }
+    // A site that cannot couple only gives up after its full step limit. Search
+    // the other sites in turn with a doubling step budget, so one that couples
+    // quickly is not kept waiting behind one that never couples. Ties keep the
+    // site-matcher quadrant order.
+    let coupled: SiteProbe | undefined
+    try {
+      for (
+        let maxSearchSteps = 1;
+        !coupled && probes.some((probe) => probe.canCouple === undefined);
+        maxSearchSteps *= 2
+      )
+        for (const probe of probes) {
+          yield* advanceSiteProbe({ probe, maxSearchSteps })
+          if (probe.canCouple) {
+            coupled = probe
+            break
+          }
+        }
+    } finally {
+      for (const probe of probes)
+        if (probe.canCouple === undefined) probe.search.return(false)
+    }
+    if (coupled) dogbones = coupled.dogbones
   }
   return dogbones
 }
