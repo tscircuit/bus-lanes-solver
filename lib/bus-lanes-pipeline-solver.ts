@@ -1,3 +1,4 @@
+import { farEscapeSignalDogbones } from "./far-escape-signal-dogbones"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -25,10 +26,7 @@ import {
 } from "./route-matched-native-single-carrier"
 import { withInferredSurfaceLayers } from "./effective-carrier-layers"
 import { withSkewRoundoffReserve } from "./skew-roundoff-reserve"
-import {
-  farEscapeSignalDogbones,
-  initialSignalDogbones,
-} from "./initial-signal-dogbones"
+import { initialSignalDogbones } from "./initial-signal-dogbones"
 import { resiteUncoupledPairDogbones } from "./resite-uncoupled-pair-dogbones"
 import { routeMultiTerminalBuses } from "./route-multi-terminal-buses"
 import { routeGeneratedSignalSites } from "./route-generated-signal-sites"
