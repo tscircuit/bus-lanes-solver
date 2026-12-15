@@ -650,6 +650,10 @@ export function* routeCoupledPairTopology({
         for (const flip of flips) {
           const ordered = flip ? rails.toReversed() : rails
           const main = members.map((c, i) => makeTrace(c, ordered[i]))
+          // The first end's escapes depend only on which rail escapes first
+          // there, so escape orders that share it reuse those escapes. null
+          // records a first end that could not escape.
+          const firstEndEscapes: (Trace[] | null)[] = []
           for (const escapeOrders of [
             [
               [0, 1],
@@ -669,8 +673,13 @@ export function* routeCoupledPairTopology({
             ],
           ]) {
             const escapes: Trace[][] = [[], []]
+            const firstRail = escapeOrders[0][0]
+            const knownFirstEnd = firstEndEscapes[firstRail]
+            if (knownFirstEnd === null) continue
+            for (const [i, escape] of (knownFirstEnd ?? []).entries())
+              escapes[i][0] = structuredClone(escape)
             let failed = false
-            for (let end = 0; end < 2 && !failed; end++)
+            for (let end = knownFirstEnd ? 1 : 0; end < 2 && !failed; end++) {
               for (const i of escapeOrders[end]) {
                 const c = members[i],
                   target = ordered[i][end === 0 ? 0 : ordered[i].length - 1],
@@ -781,6 +790,11 @@ export function* routeCoupledPairTopology({
                   ),
                 )
               }
+              if (end === 0)
+                firstEndEscapes[firstRail] = failed
+                  ? null
+                  : escapes.map((escape) => structuredClone(escape[0]))
+            }
             if (failed) continue
             let traces = extendCoupledSectionEnds(
               members.map((c, i) => ({
