@@ -1,3 +1,4 @@
+import { isDrillablePad } from "./is-drillable-pad"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
@@ -16,22 +17,6 @@ type Dogbones = ReturnType<typeof routeAlternateSignalDogbones>
 interface ViaInPadEscape {
   connection: Connection
   traces: Trace[]
-}
-
-/** A pad big enough to hold the via land without growing. */
-function isDrillablePad(params: {
-  input: SimpleRouteJson
-  point: Terminal
-  viaDiameter: number
-}): boolean {
-  const { input, point, viaDiameter } = params
-  return input.obstacles.some(
-    (o) =>
-      o.componentId &&
-      o.layers.includes(point.layer) &&
-      Math.hypot(o.center.x - point.x, o.center.y - point.y) < 1e-6 &&
-      Math.min(o.width, o.height) >= viaDiameter - 1e-6,
-  )
 }
 
 /** The pad centre is clear of other nets' copper on every layer a through

@@ -1,3 +1,4 @@
+import { isDrillablePad } from "./is-drillable-pad"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { length, simplify } from "./geometry"
@@ -306,7 +307,10 @@ export class NativeCarrierRouter {
             Math.hypot(a.x - options.forcedVia.x, a.y - options.forcedVia.y) <
               1e-8) &&
           c.pointsToConnect.every(
-            (p) => Math.hypot(a.x - p.x, a.y - p.y) >= 1e-5,
+            (point) =>
+              Math.hypot(a.x - point.x, a.y - point.y) >= 1e-5 ||
+              (input.allowViaInPad === true &&
+                isDrillablePad({ input, point, viaDiameter: diameter })),
           ) &&
           a.x >= bounds.minX + viaMargin &&
           a.x <= bounds.maxX - viaMargin &&
