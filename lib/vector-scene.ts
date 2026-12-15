@@ -22,6 +22,9 @@ export interface Copper {
   radius: number
   layer: string
   owners: string[]
+  /** One layer of a drilled hole that reaches every layer of the board: a
+   * through via or a round through-hole pad. */
+  isThroughHole?: boolean
   rect?: { minX: number; maxX: number; minY: number; maxY: number }
   orientedRect?: {
     boardToPad: Matrix
@@ -94,6 +97,8 @@ export function fixedCopper(input: SimpleRouteJson): Copper[] {
         radius: o.shape === "circle" ? o.width / 2 : 0,
         layer,
         owners: o.connectedTo,
+        isThroughHole:
+          o.shape === "circle" && o.layers.length === input.layerCount,
         rect:
           o.shape === "circle"
             ? undefined
@@ -116,14 +121,16 @@ export function fixedCopper(input: SimpleRouteJson): Copper[] {
       if (p.route_type === "via") {
         const a = layers.indexOf(p.from_layer),
           b = layers.indexOf(p.to_layer)
-        for (const layer of p.layers ??
-          layers.slice(Math.min(a, b), Math.max(a, b) + 1))
+        const viaLayers =
+          p.layers ?? layers.slice(Math.min(a, b), Math.max(a, b) + 1)
+        for (const layer of viaLayers)
           result.push({
             a: p,
             b: p,
             radius: (p.via_diameter ?? 0.3) / 2,
             layer,
             owners,
+            isThroughHole: viaLayers.length === input.layerCount,
           })
       } else if (q?.route_type === "wire") {
         if (p.layer !== q.layer)
