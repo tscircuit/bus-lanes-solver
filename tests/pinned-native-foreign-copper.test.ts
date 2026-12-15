@@ -97,11 +97,12 @@ test("pinned native buses retain and avoid prior foreign plane escapes", async (
     }),
   ).toBe(false)
   expect(input).toEqual(before)
+  const routed = solver.getOutput()
   await expect(
     getSvgFromGraphicsObject({
       title:
         "2/2 native pinned routes; prior ground escape preserved; connectivity and DRC passed",
-      lines: solver.getOutput().traces!.flatMap((trace) =>
+      lines: routed.traces!.flatMap((trace) =>
         trace.route.flatMap((point, i) => {
           const previous = trace.route[i - 1]
           return point.route_type === "wire" &&
@@ -122,17 +123,15 @@ test("pinned native buses retain and avoid prior foreign plane escapes", async (
             : []
         }),
       ),
-      circles: solver
-        .getOutput()
-        .traces!.flatMap((trace) =>
-          trace.route
-            .filter((point) => point.route_type === "via")
-            .map((point) => ({
-              center: point,
-              radius: 0.15,
-              fill: trace.connection_name === "GND_DROP" ? "#222" : "#45d",
-            })),
-        ),
+      circles: routed.traces!.flatMap((trace) =>
+        trace.route
+          .filter((point) => point.route_type === "via")
+          .map((point) => ({
+            center: point,
+            radius: 0.15,
+            fill: trace.connection_name === "GND_DROP" ? "#222" : "#45d",
+          })),
+      ),
     }),
   ).toMatchSvgSnapshot(import.meta.path)
 }, 30000)
