@@ -11,7 +11,8 @@ import {
 import {
   tunePairInSharedCorridor,
   type PairedTuningBudget,
-} from "./tune-coupled-lengths"
+} from "./tune-pair-in-shared-corridor"
+import { totalTraceLength } from "./total-trace-length"
 import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 import { getLengthOnlyPairsOfMatchedBuses } from "./length-only-pairs-of-matched-buses"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
@@ -325,8 +326,14 @@ function tuneLanesInOrder(
   return pass
 }
 
-function getTotalLength(input: SimpleRouteJson, lane: Trace): number {
-  return length(lane.route) + fixedRouteLength(input, lane.connection_name!)
+/** Length a lane still lacks to reach its target, in board mm. */
+function missingLength(params: {
+  input: SimpleRouteJson
+  targets: Map<ConnectionName, number>
+  trace: Trace
+}): number {
+  const { input, targets, trace } = params
+  return targets.get(trace.connection_name!)! - totalTraceLength(input, trace)
 }
 
 /**
@@ -378,10 +385,13 @@ function tuneCoupledPairsBeforeNeighbors(params: {
     let anyPairTuned = false
     for (const { pair, railIndices } of coupledPairs) {
       const targets = minimumLengthTargets(input, routes)
-      const getMissingLength = (laneIndex: LaneIndex) =>
-        targets.get(routes[laneIndex].connection_name!)! -
-        getTotalLength(input, routes[laneIndex])
-      if (Math.max(...railIndices.map(getMissingLength)) < LENGTH_TOLERANCE_MM)
+      if (
+        Math.max(
+          ...railIndices.map((laneIndex) =>
+            missingLength({ input, targets, trace: routes[laneIndex] }),
+          ),
+        ) < LENGTH_TOLERANCE_MM
+      )
         continue
       const otherLanes = routes
         .map((_, laneIndex) => laneIndex)
@@ -389,7 +399,8 @@ function tuneCoupledPairsBeforeNeighbors(params: {
       const unfinishedLanes = otherLanes.filter(
         (laneIndex) =>
           !allPairRails.has(laneIndex) &&
-          getMissingLength(laneIndex) >= LENGTH_TOLERANCE_MM,
+          missingLength({ input, targets, trace: routes[laneIndex] }) >=
+            LENGTH_TOLERANCE_MM,
       )
       const tunedRails = tunePairInSharedCorridor({
         input,
