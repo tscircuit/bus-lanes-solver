@@ -279,6 +279,45 @@ export class NativeCarrierRouter {
         undefined,
         a.path,
       )
+    // Expanded package fields can overlap. Without retaining the first via,
+    // the cheapest staged path can enter and leave its carrier at one point.
+    // Such a zero-length carrier is not a manufactured two-via topology and
+    // gives the length tuner no segment on which to place a timing bank.
+    const firstViaCells = new WeakMap<LengthSearchLabel, number>()
+    const minimumViaSpacing = Math.max(
+      diameter,
+      (input.minViaHoleDiameter ?? 0.15) +
+        (input.minViaHoleEdgeToViaHoleEdgeClearance ?? 0.1),
+    )
+    const terminalViasAreSeparated = (
+      label: LengthSearchLabel,
+      point: Point,
+    ) => {
+      if (
+        startStage !== 0 ||
+        goalStage !== 2 ||
+        Math.floor(label.node / N) !== 1
+      )
+        return true
+      let ancestor = label
+      const uncached: LengthSearchLabel[] = []
+      while (
+        !firstViaCells.has(ancestor) &&
+        ancestor.parent &&
+        Math.floor(ancestor.parent.node / N) === 1
+      ) {
+        uncached.push(ancestor)
+        ancestor = ancestor.parent
+      }
+      const firstCell = firstViaCells.get(ancestor) ?? ancestor.node % N
+      firstViaCells.set(ancestor, firstCell)
+      for (const visited of uncached) firstViaCells.set(visited, firstCell)
+      const first = g.point(firstCell)
+      return (
+        Math.hypot(point.x - first.x, point.y - first.y) >=
+        minimumViaSpacing - 1e-8
+      )
+    }
     let goal: LengthSearchLabel | undefined,
       expanded = 0
     try {
@@ -366,6 +405,7 @@ export class NativeCarrierRouter {
           a.x <= bounds.maxX - viaMargin &&
           a.y >= bounds.minY + viaMargin &&
           a.y <= bounds.maxY - viaMargin &&
+          terminalViasAreSeparated(label, a) &&
           vias.every((v) => !v.isBlocked(cell)) &&
           holeClearsOwnPads(a)
         ) {
