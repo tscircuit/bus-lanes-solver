@@ -85,18 +85,18 @@ export function loadAm3352CollectiveEscapes(): FlexibleSignalState {
       ],
     ]),
   )
-  const plans = planSharedPairCorridors(
-    { ...native, connections, traces: pairEscapes },
-    preferredFirst,
-    true,
-    { preferPackageOnlyTuning: true },
-  )
+  const plans = planSharedPairCorridors({
+    input: { ...native, connections, traces: pairEscapes },
+    terminalLayers: preferredFirst,
+    freshDogbones: true,
+    preferPackageOnlyTuning: true,
+  })
   let next = plans.next(),
     steps = 0
   try {
     while (!next.done && !next.value && steps++ < 50000) next = plans.next()
     if (!next.value) throw Error("Public native fixture produced no pair seed")
-    const retained: Trace[] = next.value
+    const retained: Trace[] = next.value.traces
     const escapes = pairEscapes.map((escape) =>
       retargetGeneratedEscape(
         escape,

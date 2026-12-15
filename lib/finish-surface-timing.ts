@@ -2,6 +2,7 @@ import { BusLanesSolver } from "./bus-lanes-solver"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { extendPackageCoupling } from "./extend-package-coupling"
 import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
+import { pairCouplingReports } from "./pair-coupling"
 import type { FlexibleSignalState } from "./flexible-signal-state"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -162,7 +163,10 @@ export function* finishSurfaceTiming(
       exteriorPairSpacingReports(
         { ...prepared.input, differentialPairs: coupledPairs },
         prepared.traces,
-      ).every((report) => report.applicable && report.matched)
+      ).every((report) => report.matched) &&
+      pairCouplingReports(prepared.input, prepared.traces).every(
+        (report) => report.matched,
+      )
     if (policy.preserveTiming && !accepted()) {
       const tuned = yield* runBoundedRouting(
         tuneGeneratedOrdinaryEscapes(

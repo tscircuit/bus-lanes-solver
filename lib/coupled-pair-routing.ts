@@ -1,5 +1,9 @@
+import { hasSharedPairNets } from "./has-shared-pair-nets"
+import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { getCoupledEndpointPads } from "./get-coupled-endpoint-pads"
+import { getPackagePadFrame } from "./package-pad-frame"
+import { applyToPoint } from "transformation-matrix"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { routeAnglesAreConventional } from "./route-angle-validation"
@@ -144,6 +148,7 @@ export function* routeCoupledPairTopology({
   negotiation,
   variant = negotiation?.variant ?? 0,
 }: PairTopologyOptions): Generator<void, Trace[] | null> {
+  input = alignDifferentialPairTerminals({ input, pair })
   const members = pair.connectionNames.map(
     (n) => input.connections.find((c) => c.name === n)!,
   )
@@ -298,9 +303,31 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
+    const frame = getPackagePadFrame(field, {
+      minX: left + margin,
+      maxX: right - margin,
+      minY: bottom + margin,
+      maxY: top - margin,
+    })
     if (
       boundedPackageHandoffs &&
-      !field.some((obstacle) => obstacle.layers.includes(layer))
+      !hasSharedPairNets(input) &&
+      frame.ccwRotationRadians
+    ) {
+      const center = applyToPoint(frame.boardToPackage, p)
+      approaches.push(
+        ...[
+          { x: frame.field.minX - margin, y: center.y },
+          { x: frame.field.maxX + margin, y: center.y },
+          { x: center.x, y: frame.field.minY - margin },
+          { x: center.x, y: frame.field.maxY + margin },
+        ].map((point) => applyToPoint(frame.packageToBoard, point)),
+      )
+    }
+    if (
+      boundedPackageHandoffs &&
+      (ids.size !== 1 ||
+        !field.some((obstacle) => obstacle.layers.includes(layer)))
     )
       approaches.unshift(p)
     return approaches
