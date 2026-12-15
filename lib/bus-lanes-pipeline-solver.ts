@@ -64,7 +64,10 @@ import { routeSharedLayerBuses } from "./route-shared-layer-buses"
 import { simplifyMatchedTraces } from "./simplify-matched-traces"
 import { routeBackwardPackageBuses } from "./route-backward-package-buses"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
-import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
+import {
+  exteriorPairSpacingRegressed,
+  exteriorPairSpacingReports,
+} from "./exterior-pair-spacing"
 import { shortenPairApproaches } from "./shorten-pair-approaches"
 import {
   busLengthReports,
@@ -259,6 +262,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
           const previousBounds = signalEnvelope(original)
           const view = carrierCompactionView(this.routingInput, original)
           if (!view) return
+          const incumbentSpacing = exteriorPairSpacingReports(
+            view.input,
+            view.carriers,
+          )
           const viaClearance = view.carriers.map((trace) =>
             createTerminalViaClearanceChecker(view.input, trace),
           )
@@ -313,6 +320,15 @@ export class BusLanesPipelineSolver extends BaseSolver {
               )
             )
               continue
+            // Compare coupling with the route this candidate would replace;
+            // it is cheap, so it runs before the complete validation.
+            if (
+              exteriorPairSpacingRegressed({
+                incumbent: incumbentSpacing,
+                candidate: exteriorPairSpacingReports(view.input, carriers),
+              })
+            )
+              continue
             const validator = BusLanesSolver.forValidation(
               view.input,
               carriers,
@@ -323,13 +339,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
                 validator.step()
                 yield
               }
-              if (
-                !validator.solved ||
-                exteriorPairSpacingReports(view.input, carriers).some(
-                  (r) => !r.matched,
-                )
-              )
-                continue
+              if (!validator.solved) continue
               branch = complete
               if (
                 after.areaMm2 <
