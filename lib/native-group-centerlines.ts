@@ -10,6 +10,10 @@ import type { Point, SimpleRouteJson } from "./types"
 export function nativeGroupCenterlines(
   input: SimpleRouteJson,
   packageRegions?: ReturnType<typeof packageApproachRegions>,
+  options: {
+    preferLateralDoglegs?: boolean
+    allowReversedRails?: boolean
+  } = {},
 ) {
   const pair = input.differentialPairs![0]
   const connections = pair.connectionNames.map(
@@ -96,7 +100,7 @@ export function nativeGroupCenterlines(
   for (let u = Math.ceil(lower / step) * step; u < upper; u += step) {
     u = Number(u.toFixed(6))
     if (
-      [1, -1].some((order) =>
+      (options.allowReversedRails ? [1, -1] : [1]).some((order) =>
         scenes.every((scene, rail) =>
           scene.visible(
             point(u + order * (rail ? halfPitch : -halfPitch), out),
@@ -121,12 +125,13 @@ export function nativeGroupCenterlines(
   const selected: Point[][][] = []
   const add = (path: Point[]) => {
     if (
-      [1, -1].some((order) =>
+      (options.allowReversedRails ? [1, -1] : [1]).some((order) =>
         scenes.every((scene, rail) => {
           const route = offsetPath(path, order * (rail ? 1 : -1) * halfPitch)
           return (
-            pointInBox(route[0], source.copper) &&
-            pointInBox(route.at(-1)!, target.copper) &&
+            (pair.maxUncoupledLength === undefined ||
+              (pointInBox(route[0], source.copper) &&
+                pointInBox(route.at(-1)!, target.copper))) &&
             scene.pathVisible(route)
           )
         }),
@@ -157,6 +162,7 @@ export function nativeGroupCenterlines(
       point(targetU, incoming),
     ])
   }
+  const lateralDoglegs = selected.splice(0)
   for (const u of candidates.filter((_, i) => i % 4 === 0).slice(0, 12)) {
     add([point(u, out), point(u, incoming)])
     // Keep a paired handoff near its native pin column when earlier groups
@@ -180,5 +186,10 @@ export function nativeGroupCenterlines(
         point(targetU, incoming),
       ])
   }
-  return [undefined, ...selected]
+  return [
+    undefined,
+    ...(options.preferLateralDoglegs
+      ? [...lateralDoglegs, ...selected]
+      : [...selected, ...lateralDoglegs]),
+  ]
 }

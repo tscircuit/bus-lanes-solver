@@ -238,7 +238,10 @@ export function* routePinnedNativeBuses(
     const group = coupledGroups[index]
     const pairNames = new Set(group.pairs.flatMap((p) => p.connectionNames))
     const local = localFor(group, fixedExcept(pairNames))
-    const centers = nativeGroupCenterlines(local, packageRegions)
+    const centers = nativeGroupCenterlines(local, packageRegions, {
+      preferLateralDoglegs: true,
+      allowReversedRails: true,
+    })
     let paired: Trace[] | null = null
     for (const [attempt, centerlines] of centers.entries()) {
       progress?.({

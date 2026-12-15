@@ -16,7 +16,7 @@ export interface NativePairedCarrierOptions {
   centerlines?: Point[][]
   /** Original package fields; temporary reservation vias must not enlarge uncoupled regions. */
   packageRegions?: ReturnType<typeof packageApproachRegions>
-  /** Retry original approaches when moving a via closes a tuning pocket. */
+  /** Omission retains CPU-side search; true explores both package fields. */
   balanceApproaches?: boolean
   /** Explore the opposite geometric rail order without swapping net owners. */
   reversePairRails?: boolean
@@ -335,7 +335,7 @@ export function* planNativePairedCarriers(
   // pair before residual package-only tuning. It never edits fixed power.
   for (const pair of pairs) {
     if (options.balanceApproaches === false) continue
-    for (const side of [0, 1]) {
+    for (const side of options.balanceApproaches === true ? [0, 1] : [0]) {
       const totals = pair.connectionNames.map(
         (name) =>
           length(routed.get(`${name}_${side}`)!.route) +
@@ -354,21 +354,41 @@ export function* planNativePairedCarriers(
       const estimate = (p: Point) =>
         Math.hypot(p.x - point.x, p.y - point.y) +
         Math.hypot(p.x - c.pointsToConnect[1].x, p.y - c.pointsToConnect[1].y)
+      const candidateOrigin = {
+        x:
+          options.routingBounds?.minX ??
+          (Math.abs(
+            router.routingBounds.minX / step -
+              Math.round(router.routingBounds.minX / step),
+          ) < 1e-8
+            ? 0
+            : router.routingBounds.minX),
+        y:
+          options.routingBounds?.minY ??
+          (Math.abs(
+            router.routingBounds.minY / step -
+              Math.round(router.routingBounds.minY / step),
+          ) < 1e-8
+            ? 0
+            : router.routingBounds.minY),
+      }
+      const maximumY =
+        options.balanceApproaches === undefined
+          ? Math.min(box.maxY, point.y + 0.2)
+          : box.maxY
       for (
-        let x = Math.ceil((box.minX - router.routingBounds.minX) / step);
-        x <= Math.floor((box.maxX - router.routingBounds.minX) / step);
+        let x = Math.ceil((box.minX - candidateOrigin.x) / step);
+        x <= Math.floor((box.maxX - candidateOrigin.x) / step);
         x++
       )
         for (
-          let y = Math.ceil(
-            (box.minY + 0.01 - router.routingBounds.minY) / step,
-          );
-          y <= Math.floor((box.maxY - router.routingBounds.minY) / step);
+          let y = Math.ceil((box.minY + 0.01 - candidateOrigin.y) / step);
+          y <= Math.floor((maximumY - candidateOrigin.y) / step);
           y++
         ) {
           const p = {
-              x: router.routingBounds.minX + x * step,
-              y: router.routingBounds.minY + y * step,
+              x: candidateOrigin.x + x * step,
+              y: candidateOrigin.y + y * step,
             },
             lower = estimate(p)
           if (lower <= desired + 0.3 && lower >= desired - 0.7)
@@ -379,7 +399,10 @@ export function* planNativePairedCarriers(
           Math.abs(estimate(a) - desired) - Math.abs(estimate(b) - desired),
       )
       let best = old,
-        error = Math.abs(length(old.route) - desired)
+        error =
+          options.balanceApproaches === undefined
+            ? Infinity
+            : Math.abs(length(old.route) - desired)
       routed.delete(c.name)
       for (const p of candidates.slice(0, 200)) {
         const candidate = yield* router.route(c, {
@@ -396,7 +419,13 @@ export function* planNativePairedCarriers(
           best = candidate.trace
           error = delta
         }
-        if (delta < Math.min(0.09, pair.lengthTolerance / 2)) break
+        if (
+          delta <
+          (options.balanceApproaches === undefined
+            ? 0.09
+            : Math.min(0.09, pair.lengthTolerance / 2))
+        )
+          break
       }
       routed.set(c.name, best)
     }
