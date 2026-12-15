@@ -277,8 +277,6 @@ export function initialSignalDogbones(
       error.message !== "No collision-free local dogbone assignment"
     )
       throw error
-    const mixed = routePadCenterAndDogboneEscapes(input, options, attempt)
-    if (mixed) return mixed
     const targets = new Map(options.targetLayers)
     const available = (c: Connection, layer: string) =>
       (!input.allowedLayers || input.allowedLayers.includes(layer)) &&
@@ -466,6 +464,10 @@ export function initialSignalDogbones(
         if (result) return result
       }
     }
+    // Preserve usable normal fanouts before trying the broad all-pad fallback.
+    // Moving every legal endpoint via can consume a later pair's only approach.
+    const mixed = routePadCenterAndDogboneEscapes(input, options, attempt)
+    if (mixed) return mixed
     throw contextualError(
       error,
       changed ? "native_fallback_assignment" : "preferred_assignment",
