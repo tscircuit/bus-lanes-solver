@@ -374,11 +374,7 @@ export function* routeFreshSurfaceSeeds(
                 control.value.completedOrder ||
                 carrierCount(candidate) === native.connections.length
               )
-                yield {
-                  phase: "controls",
-                  state: candidate,
-                  controlOrdersComplete: control.value.completedOrder,
-                }
+                yield { phase: "controls", state: candidate }
             } else yield
             control = controlWork.next()
           }
