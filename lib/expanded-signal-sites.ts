@@ -7,7 +7,7 @@ import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { signalWidth } from "./repair-bus-dogbones"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import type { Connection, SimpleRouteJson, Terminal, Trace, Via } from "./types"
-import { fixedCopper, VectorScene } from "./vector-scene"
+import { clearanceToCopper, fixedCopper, VectorScene } from "./vector-scene"
 
 /** Longest surface escape to an expanded site, in mm. Every site via and
  * escape point therefore lies within this distance of its pad. */
@@ -317,6 +317,11 @@ export function* expandedSignalSites({
           layer: targetLayer,
         })
     }
+    const sourcePadCopper = fixedCopper({
+      ...input,
+      obstacles: [owner],
+      traces: [],
+    })
     const viaScenes = physical.map(
       (layer) =>
         new VectorScene(
@@ -348,6 +353,14 @@ export function* expandedSignalSites({
         : {}
       for (const [index, point] of candidates.entries()) {
         if (index === gridCandidateCount && ends[end].length) break
+        if (
+          input.allowViaInPad !== true &&
+          sourcePadCopper.some(
+            (padCopper) =>
+              clearanceToCopper(point, point, padCopper) < hole / 2 - 1e-8,
+          )
+        )
+          continue
         if (viaScenes.some((scene) => !scene.visible(point, point))) continue
         if (
           existingVias.some(

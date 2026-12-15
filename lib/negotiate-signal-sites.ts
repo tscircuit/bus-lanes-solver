@@ -1,3 +1,4 @@
+import { getShortestVisibleConnector } from "./vector-visibility"
 import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
 import { pruneCandidateDomains } from "./prune-candidate-domains"
 import { explicitlyAllowsCarrierLayer } from "./effective-carrier-layers"
@@ -303,6 +304,19 @@ export function* negotiateSignalSites(
     traces: [...(native.traces ?? []), ...fixedEscapes, ...stable],
   }
   if (!base.connections.length) return null
+  const directNative = getDirectNativeSignal({
+    native,
+    input: base,
+    carriers: all,
+  })
+  if (directNative)
+    return {
+      native,
+      pending: base,
+      escapes: fixedEscapes,
+      retained: stable,
+      traces: [directNative],
+    }
   const hard = fixedCopper(base),
     variants = new Map<string, SiteOption[]>()
   const existing = new Map<string, { option: SiteOption; trace?: Trace }>()
@@ -787,4 +801,40 @@ export function* negotiateSignalSites(
     yield
   }
   return routed.size === base.connections.length ? finish() : null
+}
+
+/** A collision-free shortest native route needs neither vias nor a site search. */
+function getDirectNativeSignal({
+  native,
+  input,
+  carriers,
+}: {
+  native: FlexibleSignalState["native"]
+  input: FlexibleSignalState["pending"]
+  carriers: Trace[]
+}): Trace | undefined {
+  if (input.connections.length !== 1) return undefined
+  const connection = input.connections[0]
+  const [start, end] = connection.pointsToConnect
+  if (
+    start.layer !== end.layer ||
+    !signalLayers(native, connection).includes(start.layer)
+  )
+    return undefined
+  if (carriers.some((trace) => trace.connection_name === connection.name))
+    return undefined
+  const scene = new VectorScene(
+    input,
+    connection,
+    signalWidth(native, connection),
+    fixedCopper(input),
+  )
+  const path = getShortestVisibleConnector({
+    scene,
+    start,
+    end,
+    maxLength: maximumCarrierLength(native, connection.name),
+  })
+  if (!path) return undefined
+  return signalTrace(native, connection, path, start.layer)
 }
