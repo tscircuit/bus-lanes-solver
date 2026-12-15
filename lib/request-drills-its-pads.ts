@@ -1,8 +1,6 @@
+import { DEFAULT_VIA_PAD_DIAMETER_MM } from "./default-via-pad-diameter-mm"
 import { getComponentPad } from "./get-component-pad"
 import type { SimpleRouteJson } from "./types"
-
-/** Via land diameter, in mm, for a board that sets no via size. */
-const DEFAULT_VIA_DIAMETER_MM = 0.6
 
 /** Sizes closer than this, in mm, are the same. */
 const PAD_SIZE_TOLERANCE_MM = 1e-6
@@ -15,7 +13,7 @@ const PAD_SIZE_TOLERANCE_MM = 1e-6
  */
 export function requestDrillsItsPads(input: SimpleRouteJson): boolean {
   if (input.allowViaInPad !== true) return false
-  const viaDiameter = input.minViaPadDiameter ?? DEFAULT_VIA_DIAMETER_MM
+  const viaDiameter = input.minViaPadDiameter ?? DEFAULT_VIA_PAD_DIAMETER_MM
   return input.connections.every((connection) =>
     connection.pointsToConnect.every((point) => {
       const pad = getComponentPad({ input, connection, point })
