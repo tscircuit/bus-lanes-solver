@@ -12,7 +12,7 @@ import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
 import { generatedTraceTerminalViasAreClear } from "./terminal-via-clearance"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
-import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
+import { initialSignalDogbones } from "./initial-signal-dogbones"
 import { planNativePairedCarriers } from "./plan-native-paired-carriers"
 import {
   matchNativeCarrierSignals,
@@ -123,7 +123,7 @@ export function* routePinnedNativeBuses(
   const targets = new Map(
     input.connections.map((c) => [c.name, effectiveCarrierLayers(input, c)[0]]),
   )
-  const fanout = routeAlternateSignalDogbones(
+  const fanout = initialSignalDogbones(
     input,
     {
       targetLayers: targets,
@@ -188,6 +188,15 @@ export function* routePinnedNativeBuses(
       gridStep: options.gridStep ?? input.minTraceWidth / 2,
       fixedConnections: input.connections,
       balanceApproaches: options.balanceApproaches ?? false,
+      busTargetLength:
+        options.busTargetLengths?.[bus.busId] ??
+        options.busTargetLength ??
+        (pairs.length && Number.isFinite(bus.maxLength)
+          ? ((bus.minLength ?? 0) > 0
+              ? ((bus.minLength ?? 0) + bus.maxLength!) / 2
+              : bus.maxLength! - input.minTraceWidth / 2) -
+            Math.max(...pairs.map((pair) => pair.lengthTolerance))
+          : undefined),
       insetHandoffs: true,
       protectPairedTerminalVias: true,
       packageRegions,
@@ -223,7 +232,10 @@ export function* routePinnedNativeBuses(
   })
   // Every coupled backbone is reserved before ordinary lanes can close a later
   // package exit. A per-bus timing bank must not strand another bus's strobe.
-  for (const group of groups.filter((g) => g.pairs.length)) {
+  const coupledGroups = groups.filter((group) => group.pairs.length)
+  function* planCoupledGroups(index: number): Generator<void, boolean> {
+    if (index === coupledGroups.length) return true
+    const group = coupledGroups[index]
     const pairNames = new Set(group.pairs.flatMap((p) => p.connectionNames))
     const local = localFor(group, fixedExcept(pairNames))
     const centers = nativeGroupCenterlines(local, packageRegions)
@@ -238,20 +250,39 @@ export function* routePinnedNativeBuses(
         groupName: group.bus.name ?? group.bus.busId,
         completedConnections: completed.length,
       })
-      paired = yield* planNativePairedCarriers(local, {
-        ...group.config,
-        centerlines,
-      })
-      if (
-        paired?.some((trace) => !joinedSignalGeometryIsValid({ input, trace }))
-      )
-        paired = null
-      if (paired) break
+      // A denser grid can choose a different via approach, not merely refine
+      // the previous one. Try the native trace-width grid before abandoning a
+      // corridor, while leaving ordinary carrier matching on its finer grid.
+      const gridSteps =
+        options.gridStep === undefined
+          ? [...new Set([group.config.gridStep, input.minTraceWidth])]
+          : [group.config.gridStep]
+      for (const gridStep of gridSteps) {
+        paired = yield* planNativePairedCarriers(local, {
+          ...group.config,
+          centerlines,
+          gridStep,
+        })
+        if (
+          paired?.some(
+            (trace) => !joinedSignalGeometryIsValid({ input, trace }),
+          )
+        )
+          paired = null
+        if (!paired) continue
+        pairedByBus.set(group.bus.busId, paired)
+        const start = completed.length
+        completed.push(...paired)
+        if (yield* planCoupledGroups(index + 1)) return true
+        // Only generated candidates are released. Supplied copper and every
+        // later package's reserved escape remain immutable during backtracking.
+        completed.splice(start)
+        pairedByBus.delete(group.bus.busId)
+      }
     }
-    if (!paired) return null
-    pairedByBus.set(group.bus.busId, paired)
-    completed.push(...paired)
+    return false
   }
+  if (!(yield* planCoupledGroups(0))) return null
   // Negotiate every ordinary lane sharing a carrier together. Freezing one
   // byte's timing bank before its neighbors can trap a later data/command bus.
   // Negotiate unanchored command cohorts before data escapes become fixed.

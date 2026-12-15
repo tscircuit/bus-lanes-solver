@@ -208,6 +208,7 @@ export function* routeNativeGroups(
     ...options,
     packageRegions: packageRegionsFor(group),
     busTargetLength:
+      options.busTargetLengths?.[group.bus.busId] ??
       options.busTargetLength ??
       ((group.bus.minLength ?? 0) > 0
         ? ((group.bus.minLength ?? 0) + group.bus.maxLength!) / 2
