@@ -1,3 +1,4 @@
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { isDrillablePad } from "./is-drillable-pad"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
@@ -22,22 +23,21 @@ interface ViaInPadEscape {
 /** The pad centre is clear of other nets' copper on every layer a through
  * via would cross. */
 function isPadCenterClear(params: {
+  input: SimpleRouteJson
+  targetLayer: string
   connection: Connection
   point: Terminal
   copper: Copper[]
   options: Options
 }): boolean {
-  const { connection, point, copper, options } = params
-  const own = new Set(
-    [
-      connection.name,
-      connection.source_trace_id,
-      ...connection.pointsToConnect.map((p) => p.pcb_port_id),
-    ].filter((id): id is string => !!id),
-  )
+  const { input, targetLayer, connection, point, copper, options } = params
+  const own = getConnectionCopperOwners({ input, connection })
   const reach = options.viaDiameter / 2 + options.clearance - 1e-9
   return copper.every(
     (c) =>
+      (c.pourLayers !== undefined &&
+        !c.pourLayers.includes(point.layer) &&
+        !c.pourLayers.includes(targetLayer)) ||
       c.owners.some((owner) => own.has(owner)) ||
       clearanceToCopper(point, point, c) >= reach,
   )
@@ -179,7 +179,7 @@ export function initialSignalDogbones(
     for (const c of input.connections) {
       const layer = c.pointsToConnect[0].layer
       if (viaInPadEscapes.has(c.name)) continue
-      if (targets.get(c.name) === layer || !available(c, layer)) continue
+      if (targets.get(c.name) === layer) continue
       const local = {
         ...input,
         connections: [c],
@@ -220,6 +220,8 @@ export function initialSignalDogbones(
                   viaDiameter: options.viaDiameter,
                 }) &&
                 isPadCenterClear({
+                  input,
+                  targetLayer: target,
                   connection: p,
                   point,
                   copper: (copper ??= fixedCopper(input)),
