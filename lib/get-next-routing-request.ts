@@ -14,7 +14,7 @@ export function getNextRoutingRequest(
     ...applyDrcTolerances(input, next.drcTolerances),
     connections: next.connections,
     buses: next.buses,
-    differentialPairs: undefined,
+    differentialPairs: next.differentialPairs,
     obstacles: [...input.obstacles, ...params.keepouts],
     traces: [...(input.traces ?? []), ...params.ownTraces],
     pendingRoutingAccess: later,
