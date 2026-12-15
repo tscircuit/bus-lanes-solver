@@ -1,5 +1,6 @@
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { isDrillablePad } from "./is-drillable-pad"
+import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
@@ -122,6 +123,136 @@ function withViaInPadEscapes(params: {
   }
 }
 
+/** On a failed local assignment, use every permitted, contained pad via and
+ * jointly match the remaining pad escapes with those new barrels fixed.
+ * A connection may need a pad via at one package and a dogbone at the other.
+ */
+function routePadCenterAndDogboneEscapes(
+  input: SimpleRouteJson,
+  options: Options,
+  attempt: number,
+): Dogbones | null {
+  if (
+    input.allowViaInPad !== true ||
+    input.connections.some((connection) =>
+      connection.pointsToConnect.some(
+        (point) => !isUnroutedComponentPad(input, connection, point),
+      ),
+    )
+  )
+    return null
+  const connections = structuredClone(input.connections)
+  const escapes: Trace[][] = input.connections.map(() => [])
+  const padVias: Trace[] = []
+  const normalRequests: {
+    connection: Connection
+    connectionIndex: number
+    pointIndex: number
+  }[] = []
+  for (const [connectionIndex, connection] of input.connections.entries()) {
+    const target = options.targetLayers.get(connection.name)
+    if (!target) return null
+    for (const [pointIndex, point] of connection.pointsToConnect.entries()) {
+      if (point.layer === target) continue
+      if (
+        isDrillablePad({ input, point, viaDiameter: options.viaDiameter }) &&
+        isPadCenterClear({
+          input,
+          targetLayer: target,
+          connection,
+          point,
+          options,
+          copper: fixedCopper({
+            ...input,
+            traces: [...(input.traces ?? []), ...padVias],
+          }),
+        })
+      ) {
+        const escape = getViaInPadEscape({
+          input,
+          connection: { ...connection, pointsToConnect: [point] },
+          layer: target,
+          options,
+        })
+        const trace = {
+          ...escape.traces[0],
+          pcb_trace_id: `via_in_pad_${connection.name}_${pointIndex}`,
+          source_trace_id: connection.source_trace_id,
+        }
+        padVias.push(trace)
+        escapes[connectionIndex][pointIndex] = trace
+        connections[connectionIndex].pointsToConnect[pointIndex] =
+          escape.connection.pointsToConnect[0]
+      } else {
+        const remote = connection.pointsToConnect.find(
+          (other) => Math.hypot(other.x - point.x, other.y - point.y) > 1e-8,
+        )
+        if (!remote) return null
+        normalRequests.push({
+          connection: {
+            ...connection,
+            pointsToConnect: [
+              point,
+              { x: remote.x, y: remote.y, layer: target },
+            ],
+          },
+          connectionIndex,
+          pointIndex,
+        })
+      }
+    }
+  }
+  if (!padVias.length) return null
+  if (normalRequests.length) {
+    let normal: Dogbones
+    try {
+      normal = routeAlternateSignalDogbones(
+        {
+          ...input,
+          connections: normalRequests.map((request) => request.connection),
+          buses: [],
+          differentialPairs: [],
+          traces: [...(input.traces ?? []), ...padVias],
+        },
+        options,
+        attempt,
+      )
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === "No collision-free local dogbone assignment"
+      )
+        return null
+      throw error
+    }
+    if (normal.traces.length !== normalRequests.length)
+      throw Error("Native local escapes did not cover their pad requests")
+    for (const [normalIndex, request] of normalRequests.entries()) {
+      const point = normal.connections[normalIndex].pointsToConnect[0]
+      connections[request.connectionIndex].pointsToConnect[request.pointIndex] =
+        {
+          x: point.x,
+          y: point.y,
+          layer: options.targetLayers.get(request.connection.name)!,
+        }
+      escapes[request.connectionIndex][request.pointIndex] = {
+        ...normal.traces[normalIndex],
+        pcb_trace_id: `local_dogbone_${request.connection.name}_${request.pointIndex}`,
+        connection_name: request.connection.name,
+        source_trace_id: request.connection.source_trace_id,
+      } as Trace
+    }
+  }
+  const traces = escapes.flat().filter(Boolean)
+  const drc = validateRoutedCopperDrc({
+    inputSrj: input,
+    routedSrj: { ...input, traces: [...(input.traces ?? []), ...traces] },
+    clearance: options.clearance,
+  } as never)
+  if (!drc.valid) return null
+  return { connections, traces: traces as Dogbones["traces"] }
+}
+
 /** A pad-layer route needs no local via. If the preferred carrier allocation
  * fails, keep signals with no legal local via on their allowed native surface.
  * Bus co-location is a preference; differential partners must remain together.
@@ -146,6 +277,8 @@ export function initialSignalDogbones(
       error.message !== "No collision-free local dogbone assignment"
     )
       throw error
+    const mixed = routePadCenterAndDogboneEscapes(input, options, attempt)
+    if (mixed) return mixed
     const targets = new Map(options.targetLayers)
     const available = (c: Connection, layer: string) =>
       (!input.allowedLayers || input.allowedLayers.includes(layer)) &&
