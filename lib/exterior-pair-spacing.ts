@@ -154,3 +154,28 @@ export function exteriorPairSpacingReports(
     }
   })
 }
+
+type ExteriorPairSpacingReport = ReturnType<
+  typeof exteriorPairSpacingReports
+>[number]
+
+/** A candidate keeps every pair's exterior coupling at least as close as the
+ * route it would replace. A route that was accepted with a short separated
+ * stretch can still be improved elsewhere; no pair may separate further. */
+export function exteriorPairSpacingRegressed(params: {
+  incumbent: ExteriorPairSpacingReport[]
+  candidate: ExteriorPairSpacingReport[]
+}): boolean {
+  const { incumbent, candidate } = params
+  return candidate.some((report, i) => {
+    if (report.matched) return false
+    const before = incumbent[i]
+    if (!before || before.matched) return true
+    return (
+      (report.separatedExteriorLengthMm ?? Infinity) >
+        (before.separatedExteriorLengthMm ?? 0) + 1e-6 ||
+      (report.maxExteriorEdgeGapMm ?? Infinity) >
+        (before.maxExteriorEdgeGapMm ?? 0) + 1e-6
+    )
+  })
+}
