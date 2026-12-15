@@ -9,8 +9,11 @@ import type {
 } from "./types"
 import { type Copper, clearanceToCopper } from "./vector-scene"
 
-/** Grid step of the search around a pad, in mm. Half of a 0.05 mm step so a
- * channel exactly one trace wide between pads of a 0.5 mm grid is seen. */
+/** Grid step of the search around a pad, in mm. Metric ball pitches (0.35,
+ * 0.4, 0.5, 0.65, 0.8, 1 mm) are multiples of 0.05 mm, so half a pitch is a
+ * whole number of these steps: a grid centred on a ball has a line through
+ * the middle of every channel between two balls and a point on every site
+ * between four, however little room the channel leaves beside one trace. */
 const STEP_MM = 0.025
 
 /** Farthest a waiting pad's way out may lead from the pad centre, in mm. */
@@ -110,17 +113,6 @@ export function createPadWayOutFinder(params: {
   const fixed = new CopperIndex(params.fixedCopper, margin)
   const movable = new CopperIndex(movableCopper, margin)
   const layerNames = [...new Set([...fixed.layerNames, ...movable.layerNames])]
-  const isRound = (c: Copper) =>
-    !c.rect && c.a.x === c.b.x && c.a.y === c.b.y && c.radius > 0
-  // A via is round copper present at one spot on every layer of the board.
-  const viaSpots = new Map<string, number>()
-  for (const c of params.fixedCopper)
-    if (isRound(c)) {
-      const key = `${c.a.x},${c.a.y}`
-      viaSpots.set(key, (viaSpots.get(key) ?? 0) + 1)
-    }
-  const isVia = (c: Copper) =>
-    isRound(c) && (viaSpots.get(`${c.a.x},${c.a.y}`) ?? 0) >= input.layerCount
 
   return (pad) => {
     const layer = pad.layers[0]!
@@ -221,7 +213,7 @@ export function createPadWayOutFinder(params: {
         .find(
           (c) =>
             isOwn(c) &&
-            isVia(c) &&
+            c.isThroughHole &&
             Math.hypot(c.a.x - point.x, c.a.y - point.y) <=
               c.radius - halfWidth,
         )
@@ -355,6 +347,7 @@ export function wayOutCopper(
         radius: (input.minViaPadDiameter ?? 0.3) / 2,
         layer: viaLayer,
         owners: pad.connectedTo,
+        isThroughHole: true,
       })
   return copper
 }

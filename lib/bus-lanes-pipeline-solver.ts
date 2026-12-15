@@ -29,6 +29,7 @@ import {
   farEscapeSignalDogbones,
   initialSignalDogbones,
 } from "./initial-signal-dogbones"
+import { isNoLocalDogboneAssignment } from "./is-no-local-dogbone-assignment"
 import { resiteUncoupledPairDogbones } from "./resite-uncoupled-pair-dogbones"
 import { routeMultiTerminalBuses } from "./route-multi-terminal-buses"
 import { routeGeneratedSignalSites } from "./route-generated-signal-sites"
@@ -199,9 +200,6 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
     )
   )
 }
-
-/** How often the escape vias are assigned again around ways out they closed. */
-const WALLED_PAD_DOGBONE_ROUNDS = 3
 
 /** Board-world points in mm, +X right, +Y up. Adds owned terminal approaches;
  * the interconnect solver retains its strict fixed-layer contract. */
@@ -1290,14 +1288,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
       try {
         return initialSignalDogbones(input, dogboneOptions, this.attempt)
       } catch (error) {
+        if (this.farEscapes || !isNoLocalDogboneAssignment(error)) throw error
         // No assignment even with signals held on their pad layer: the ones
         // without a local via site escape to a farther one.
-        const far =
-          !this.farEscapes &&
-          error instanceof Error &&
-          error.message.startsWith("No collision-free local dogbone assignment")
-            ? farEscapeSignalDogbones(input, dogboneOptions, this.attempt)
-            : null
+        const far = farEscapeSignalDogbones(input, dogboneOptions, this.attempt)
         if (!far) throw error
         return far
       }
@@ -1307,12 +1301,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
     // An escape via can close the last way out of a pad that waits for a
     // later request. Such a pad's way out is kept and the escapes are
     // assigned again around it; the assignment from before stands when no
-    // other exists.
-    for (
-      let round = 0;
-      this.options.keepWaitingPadsOpen && round < WALLED_PAD_DOGBONE_ROUNDS;
-      round++
-    ) {
+    // other exists. A kept way out stays kept, so each round leaves fewer
+    // pads that can still be walled in and the rounds end by themselves.
+    while (this.options.keepWaitingPadsOpen) {
       this.waitingPads ??= getWaitingPads(this.routingInput)
       const walled = findWalledPads({
         input: dogboneInput,
@@ -1336,11 +1327,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         result = assignDogbones(next)
         dogboneInput = next
       } catch (error) {
-        if (
-          !(error instanceof Error) ||
-          !error.message.startsWith("No collision-free")
-        )
-          throw error
+        if (!isNoLocalDogboneAssignment(error)) throw error
         break
       }
     }

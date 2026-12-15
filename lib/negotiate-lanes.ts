@@ -337,7 +337,8 @@ export function* negotiateLanes({
       for (const [index, trace] of result.entries())
         trace.route = structuredClone(routes[index]!)
     }
-    for (let sweep = 0; ; sweep++) {
+    // A kept way out stays kept, so the sweeps end by themselves.
+    while (true) {
       for (const trace of routed.values()) {
         if (trace.coupledSection) continue
         const connection = connections.find(
@@ -378,7 +379,7 @@ export function* negotiateLanes({
         fixedCopper = [...suppliedFixedCopper, ...keptWaysOut]
         break
       }
-      if (!routesBefore || sweep >= WALLED_PAD_SWEEPS) break
+      if (!routesBefore) break
       const walled = findNewlyWalledPads({
         input,
         pads: waitingPads,
