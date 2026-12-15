@@ -121,6 +121,24 @@ test("uses one planar span to bypass four vias and preserves terminal attachment
   )
 })
 
+test("clips the padded search area to the board edges", () => {
+  const input = testRoute("top")
+  const remainingVias = (searchPadding: number) => {
+    const [trace] = optimizeRouteVias(input, {
+      searchPadding,
+      validate: validator(input),
+    })
+    return trace.route.filter((p) => p.route_type === "via").length
+  }
+
+  // The top-layer detour needs more than 0.5 mm on either side.
+  expect(remainingVias(0.5)).toBe(2)
+  expect(remainingVias(1)).toBe(0)
+  input.bounds.minY = -0.5
+  input.bounds.maxY = 0.5
+  expect(remainingVias(1)).toBe(2)
+})
+
 test("uses one of the original drilled sites when the endpoints are on different layers", () => {
   const input = testRoute("bottom")
   const result = optimizeRouteVias(input, { validate: validator(input) })

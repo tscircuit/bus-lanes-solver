@@ -2,8 +2,12 @@ import {
   getCopperLayerNames,
   getRouteViaSpanLayers,
 } from "@tscircuit/fanout-solver"
+import {
+  boundsIntersection,
+  distance,
+  getBoundsFromPoints,
+} from "@tscircuit/math-utils"
 import { BusLanesSolver } from "./bus-lanes-solver"
-import { distance } from "./geometry"
 import type {
   Connection,
   SimpleRouteJson,
@@ -128,28 +132,18 @@ function ownsCompleteRoute(trace: Trace, connection: Connection): boolean {
 
 function localBounds(
   board: Board,
-  span: readonly RoutePoint[],
+  span: RoutePoint[],
   padding: number | undefined,
-): Board["bounds"] {
+) {
   if (padding === undefined) return board.bounds
-  return {
-    minX: Math.max(
-      board.bounds.minX,
-      Math.min(...span.map((p) => p.x)) - padding,
-    ),
-    maxX: Math.min(
-      board.bounds.maxX,
-      Math.max(...span.map((p) => p.x)) + padding,
-    ),
-    minY: Math.max(
-      board.bounds.minY,
-      Math.min(...span.map((p) => p.y)) - padding,
-    ),
-    maxY: Math.min(
-      board.bounds.maxY,
-      Math.max(...span.map((p) => p.y)) + padding,
-    ),
-  }
+  const bounds = getBoundsFromPoints(span)
+  if (!bounds) return null
+  return boundsIntersection(board.bounds, {
+    minX: bounds.minX - padding,
+    maxX: bounds.maxX + padding,
+    minY: bounds.minY - padding,
+    maxY: bounds.maxY + padding,
+  })
 }
 
 function solvePlanarSpan({
@@ -275,6 +269,7 @@ function replaceSpan({
   const prefix = trace.route.slice(0, span.start + 1)
   const suffix = trace.route.slice(span.end)
   const bounds = localBounds(input, removed, options.searchPadding)
+  if (!bounds) return undefined
   const fragments = [prefix, suffix]
   const retained =
     span.retain === undefined ? undefined : trace.route[span.retain]
