@@ -22,6 +22,8 @@ export interface NativePairedCarrierOptions {
   insetHandoffs?: boolean
   protectPairedTerminalVias?: boolean
   busTargetLength?: number
+  /** Full-copper targets for individual timing buses in a grouped request. */
+  busTargetLengths?: Record<string, number>
   routingBounds?: SimpleRouteJson["bounds"]
   gridStep?: number
   maxApproachPasses?: number
@@ -322,76 +324,75 @@ export function* planNativePairedCarriers(
     yield
   }
   if (!clear) return null
-  // Choose a manufactured CPU via whose actual owned approach balances the
+  // Choose a manufactured package via whose actual owned approach balances the
   // pair before residual package-only tuning. It never edits fixed power.
   for (const pair of pairs) {
     if (options.balanceApproaches === false) continue
-    const totals = pair.connectionNames.map(
-      (name) =>
-        length(routed.get(`${name}_0`)!.route) +
-        length(routed.get(`${name}_1`)!.route),
-    )
-    if (Math.abs(totals[0] - totals[1]) <= 0.1) continue
-    const short = totals[0] < totals[1] ? 0 : 1,
-      name = pair.connectionNames[short],
-      c = legs.find((c) => c.name === `${name}_0`)!,
-      old = routed.get(c.name)!
-    const desired = totals[1 - short] - length(routed.get(`${name}_1`)!.route),
-      point = c.pointsToConnect[0],
-      box = legRegions.get(c.name)!,
-      candidates: Point[] = []
-    const estimate = (p: Point) =>
-      Math.hypot(p.x - point.x, p.y - point.y) +
-      Math.hypot(p.x - c.pointsToConnect[1].x, p.y - c.pointsToConnect[1].y)
-    for (
-      let x = Math.ceil((box.minX - (options.routingBounds?.minX ?? 0)) / step);
-      x <= Math.floor((box.maxX - (options.routingBounds?.minX ?? 0)) / step);
-      x++
-    )
+    for (const side of [0, 1]) {
+      const totals = pair.connectionNames.map(
+        (name) =>
+          length(routed.get(`${name}_${side}`)!.route) +
+          length(routed.get(`${name}_${1 - side}`)!.route),
+      )
+      if (Math.abs(totals[0] - totals[1]) <= 0.1) continue
+      const short = totals[0] < totals[1] ? 0 : 1,
+        name = pair.connectionNames[short],
+        c = legs.find((c) => c.name === `${name}_${side}`)!,
+        old = routed.get(c.name)!
+      const desired =
+          totals[1 - short] - length(routed.get(`${name}_${1 - side}`)!.route),
+        point = c.pointsToConnect[0],
+        box = legRegions.get(c.name)!,
+        candidates: Point[] = []
+      const estimate = (p: Point) =>
+        Math.hypot(p.x - point.x, p.y - point.y) +
+        Math.hypot(p.x - c.pointsToConnect[1].x, p.y - c.pointsToConnect[1].y)
       for (
-        let y = Math.ceil(
-          (box.minY + 0.01 - (options.routingBounds?.minY ?? 0)) / step,
-        );
-        y <=
-        Math.floor(
-          (Math.min(box.maxY, point.y + 0.2) -
-            (options.routingBounds?.minY ?? 0)) /
-            step,
-        );
-        y++
-      ) {
-        const p = {
-            x: (options.routingBounds?.minX ?? 0) + x * step,
-            y: (options.routingBounds?.minY ?? 0) + y * step,
-          },
-          lower = estimate(p)
-        if (lower <= desired + 0.3 && lower >= desired - 0.7) candidates.push(p)
+        let x = Math.ceil((box.minX - router.routingBounds.minX) / step);
+        x <= Math.floor((box.maxX - router.routingBounds.minX) / step);
+        x++
+      )
+        for (
+          let y = Math.ceil(
+            (box.minY + 0.01 - router.routingBounds.minY) / step,
+          );
+          y <= Math.floor((box.maxY - router.routingBounds.minY) / step);
+          y++
+        ) {
+          const p = {
+              x: router.routingBounds.minX + x * step,
+              y: router.routingBounds.minY + y * step,
+            },
+            lower = estimate(p)
+          if (lower <= desired + 0.3 && lower >= desired - 0.7)
+            candidates.push(p)
+        }
+      candidates.sort(
+        (a, b) =>
+          Math.abs(estimate(a) - desired) - Math.abs(estimate(b) - desired),
+      )
+      let best = old,
+        error = Math.abs(length(old.route) - desired)
+      routed.delete(c.name)
+      for (const p of candidates.slice(0, 200)) {
+        const candidate = yield* router.route(c, {
+          softTraces: [...routed.values()],
+          softPenalty: 30,
+          strict: true,
+          forcedVia: p,
+          carrierRegion: box,
+          maxExpansions: options.maxExpansionsPerRoute,
+        })
+        if (!candidate) continue
+        const delta = Math.abs(length(candidate.trace.route) - desired)
+        if (delta < error) {
+          best = candidate.trace
+          error = delta
+        }
+        if (delta < Math.min(0.09, pair.lengthTolerance / 2)) break
       }
-    candidates.sort(
-      (a, b) =>
-        Math.abs(estimate(a) - desired) - Math.abs(estimate(b) - desired),
-    )
-    let best = old,
-      error = Infinity
-    routed.delete(c.name)
-    for (const p of candidates.slice(0, 200)) {
-      const candidate = yield* router.route(c, {
-        softTraces: [...routed.values()],
-        softPenalty: 30,
-        strict: true,
-        forcedVia: p,
-        carrierRegion: box,
-        maxExpansions: options.maxExpansionsPerRoute,
-      })
-      if (!candidate) continue
-      const delta = Math.abs(length(candidate.trace.route) - desired)
-      if (delta < error) {
-        best = candidate.trace
-        error = delta
-      }
-      if (delta < 0.09) break
+      routed.set(c.name, best)
     }
-    routed.set(c.name, best)
   }
   const full: Trace[] = [],
     escapes: Trace[] = [],
@@ -492,7 +493,15 @@ export function* planNativePairedCarriers(
   } finally {
     if (!solver.solved && !solver.failed) solver.tryFinalAcceptance()
   }
-  if (!solver.solved) return null
+  const retryWithoutBalancing = function* (): Generator<void, Trace[] | null> {
+    if (options.balanceApproaches === false) return null
+    return yield* planNativePairedCarriers(
+      native,
+      { ...options, balanceApproaches: false },
+      progress,
+    )
+  }
+  if (!solver.solved) return yield* retryWithoutBalancing()
   const total = solver.traces.map((t) =>
     length(
       joinSignalEscapes(
@@ -540,7 +549,7 @@ export function* planNativePairedCarriers(
   } finally {
     if (!matcher.solved && !matcher.failed) matcher.tryFinalAcceptance()
   }
-  if (!matcher.solved) return null
+  if (!matcher.solved) return yield* retryWithoutBalancing()
   const joined = matcher.traces.map((t) =>
     joinSignalEscapes(
       t,

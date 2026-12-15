@@ -1,0 +1,9 @@
+{
+  "source": "https://tscircuit.com/ShiboSoftwareDev/h616-ddr3l-pd",
+  "revision": "R2 native placement, RAM shifted 2 mm left; C3 moved to clear a DDR escape",
+  "input_sha256": "7a2a49dbc4db7cbe3325cb64021d7f607f5a886a87d63f290664badf8a11dd91",
+  "fixed_copper": "Only native routeAlternateSignalDogbones outputs for the other data byte; no hand-authored paths",
+  "source_frame": "board-world millimetres, +X right, +Y up",
+  "rules": "Original native widths, via sizes, reference pours, outline, future access reservations, timing and strobe coupling constraints are retained",
+  "scope": "11 HIGH data-byte connections; fixed LOW fanouts are not completed LOW interconnects"
+}

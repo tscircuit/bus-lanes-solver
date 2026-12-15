@@ -120,12 +120,41 @@ export function nativeGroupCenterlines(
   const add = (path: Point[]) => {
     if (
       scenes.every((scene, rail) =>
-        scene.pathVisible(offsetPath(path, (rail ? 1 : -1) * halfPitch)),
+        (() => {
+          const route = offsetPath(path, (rail ? 1 : -1) * halfPitch)
+          return (
+            pointInBox(route[0], source.copper) &&
+            pointInBox(route.at(-1)!, target.copper) &&
+            scene.pathVisible(route)
+          )
+        })(),
       )
     )
       selected.push([path])
   }
+  // A short package gap may still carry a coupled lateral dogleg. Keep the
+  // handoffs near their actual pin rows instead of making both independent
+  // package approaches traverse the entire lateral displacement.
+  const sourceU = Math.round(sourceLateral / step) * step
+  const targetU = Math.round(targetLateral / step) * step
+  const gap = incoming - out
   const stem = 8 * width
+  for (const shift of [0, 2, -2, 4, -4, 6, -6]) {
+    const shiftedSource = sourceU + shift * width
+    const lateral = targetU - shiftedSource
+    if (gap <= 4 * width || Math.abs(lateral) <= step) continue
+    const lead = Math.min(stem, gap / 4)
+    const bend = Math.min(Math.abs(lateral) / 2, (gap - 2 * lead) / 2)
+    const direction = Math.sign(lateral)
+    add([
+      point(shiftedSource, out),
+      point(shiftedSource, out + lead),
+      point(shiftedSource + direction * bend, out + lead + bend),
+      point(targetU - direction * bend, incoming - lead - bend),
+      point(targetU, incoming - lead),
+      point(targetU, incoming),
+    ])
+  }
   for (const u of candidates.filter((_, i) => i % 4 === 0).slice(0, 12)) {
     add([point(u, out), point(u, incoming)])
     // Keep a paired handoff near its native pin column when earlier groups
