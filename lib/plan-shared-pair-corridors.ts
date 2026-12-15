@@ -314,7 +314,15 @@ export function* planSharedPairCorridors(options: {
   } of orderedSearches) {
     const hasUnplannedPairs = domains.some((choices) => choices.length === 0)
     for (const index of pairs.keys()) {
-      if (hasUnplannedPairs && domains[index].length > 0) continue
+      // Movable, bounded pair approaches need one candidate per pair before
+      // expanding alternatives. Keep assigned-site domains growing normally.
+      if (
+        nativeInput &&
+        pairs[index].maxUncoupledLength !== undefined &&
+        hasUnplannedPairs &&
+        domains[index].length > 0
+      )
+        continue
       let layers = pairLayers(index)
       if (firstLayerOnly) layers = layers.slice(0, 1)
       for (const layer of layers)
