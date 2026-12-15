@@ -78,6 +78,8 @@ export interface Trace {
   route: (Wire | Via)[]
 }
 export interface Obstacle {
+  /** Authored pour reservation; crossed layers can form via antipads. */
+  isCopperPour?: boolean
   type?: string
   componentId?: string
   shape?: "circle"

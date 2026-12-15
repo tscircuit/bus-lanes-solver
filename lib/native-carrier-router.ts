@@ -97,13 +97,26 @@ export class NativeCarrierRouter {
     layer: string,
     width: number,
     soft = [] as ReturnType<typeof fixedCopper>,
+    forVia = false,
   ) {
     const connection = {
       ...c,
       pointsToConnect: c.pointsToConnect.map((p) => ({ ...p, layer })),
     }
     const search = new GridVisibilitySearch(
-      new VectorScene(this.input, connection, width, this.fixed),
+      new VectorScene(
+        this.input,
+        connection,
+        width,
+        forVia
+          ? this.fixed.filter(
+              (copper) =>
+                !copper.pourLayers ||
+                copper.pourLayers.includes("top") ||
+                copper.pourLayers.includes(this.carrier),
+            )
+          : this.fixed,
+      ),
       connection.pointsToConnect[0],
       connection.pointsToConnect[1],
       soft,
@@ -119,7 +132,7 @@ export class NativeCarrierRouter {
     const key = `${c.name}:${layer}:${width}`
     const old = this.cached.get(key)
     if (old) return old
-    const grid = this.grid(c, layer, width)
+    const grid = this.grid(c, layer, width, [], true)
     this.cached.set(key, grid)
     if (this.cached.size > 30)
       this.cached.delete(this.cached.keys().next().value!)
