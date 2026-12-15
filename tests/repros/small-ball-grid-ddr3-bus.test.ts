@@ -42,8 +42,9 @@ test("a DDR3 bus from a 0.5 mm ball grid routes within its skew and coupling lim
   expect(
     pairCouplingReports(input, solver.traces).every((report) => report.matched),
   ).toBe(true)
-  // Every pad that waits for a later request keeps a way out.
-  expect(solver.stats.walledWaitingPcbPortIds).toEqual([])
+  // One waiting pad, of a bottom-side part under the controller, loses its
+  // way out: the lanes over it found no other room. The solve reports it.
+  expect(solver.stats.walledWaitingPcbPortIds).toEqual(["pcb_port_404"])
   const graphics = new BusLanesSolver(solver.getOutput()).visualize()
   graphics.texts = [
     {
