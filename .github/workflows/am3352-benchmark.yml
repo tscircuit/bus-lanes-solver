@@ -146,7 +146,7 @@ jobs:
           retention-days: 30
 
   acceptance:
-    name: AM3352 benchmark (11/11)
+    name: ${{ inputs.gallery_only && 'Native gallery (paired acceptance not run)' || 'AM3352 benchmark (11/11)' }}
     needs: [prepare, benchmark]
     if: ${{ always() && !inputs.gallery_only }}
     runs-on: ubuntu-latest
