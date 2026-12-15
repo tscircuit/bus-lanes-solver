@@ -18,6 +18,8 @@ import { fixedCopper, VectorScene } from "./vector-scene"
 import type { Connection, SimpleRouteJson, Trace } from "./types"
 
 export interface NativeCarrierMatchingOptions {
+  /** Native pad-to-carrier escapes reserved before prior cohorts were routed. */
+  reservedEscapes?: Trace[]
   /** New pinned cohorts use self-clearance history and retain existing tuning
    * banks during repair. Existing strategies preserve their search ordering;
    * final acceptance always checks joined geometry in both modes. */
@@ -208,6 +210,7 @@ export function* matchNativeCarrierSignals(
         step,
         history,
         options.routingBounds,
+        options.reservedEscapes,
       )
     const routed = new Map(
       seed
@@ -567,6 +570,19 @@ export function* matchNativeCarrierSignals(
       options.maxPasses ?? 48,
       "native_global_matching",
     )
+  }
+  if (!firstState) {
+    const coarseStep = options.gridStep ?? original.minTraceWidth
+    const fineStep = options.fineGridStep ?? original.minTraceWidth / 2
+    if (fineStep < coarseStep) {
+      firstState = yield* negotiate(
+        initial,
+        [],
+        fineStep,
+        options.maxLocalPasses ?? 48,
+        "native_fine_matching",
+      )
+    }
   }
   if (!firstState) return null
   let state: State = firstState

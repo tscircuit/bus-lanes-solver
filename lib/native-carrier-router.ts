@@ -2,6 +2,7 @@ import { isDrillablePad } from "./is-drillable-pad"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { length, simplify } from "./geometry"
+import { joinSignalEscapes } from "./join-signal-escapes"
 import { GridVisibilitySearch, type GridRoutingAccess } from "./grid-visibility"
 import {
   LengthSearchFrontier,
@@ -42,6 +43,7 @@ export class NativeCarrierRouter {
     readonly step: number,
     readonly history: readonly Float32Array[],
     readonly routingBounds: Bounds = input.bounds,
+    readonly reservedEscapes: Trace[] = [],
   ) {
     if (
       !Object.values(routingBounds).every(Number.isFinite) ||
@@ -143,6 +145,51 @@ export class NativeCarrierRouter {
     c: Connection,
     options: NativeCarrierSearchOptions = {},
   ): Generator<void, NativeCarrierCandidate | null> {
+    const escapes = this.reservedEscapes.filter(
+      (trace) => trace.connection_name === c.name,
+    )
+    if (escapes.length) {
+      const handoffs = c.pointsToConnect.map((point) => {
+        const escape = escapes.find(
+          (trace) =>
+            Math.hypot(trace.route[0].x - point.x, trace.route[0].y - point.y) <
+            1e-8,
+        )
+        if (!escape) throw Error(`Missing reserved native escape for ${c.name}`)
+        const handoff = escape.route.at(-1)!
+        if (handoff.route_type !== "wire" || handoff.layer !== this.carrier)
+          throw Error("Reserved native escape must end on its carrier")
+        return { x: handoff.x, y: handoff.y, layer: handoff.layer }
+      })
+      const connection = { ...c, pointsToConnect: handoffs }
+      const local = {
+        ...this.input,
+        connections: this.input.connections.map((item) =>
+          item.name === c.name ? connection : item,
+        ),
+        traces: [...(this.input.traces ?? []), ...this.reservedEscapes],
+      }
+      const router = new NativeCarrierRouter(
+        local,
+        this.step,
+        this.history,
+        this.routingBounds,
+      )
+      const result = yield* router.route(connection, {
+        ...options,
+        maxLength:
+          options.maxLength === undefined
+            ? undefined
+            : options.maxLength -
+              escapes.reduce(
+                (total, escape) => total + length(escape.route),
+                0,
+              ),
+      })
+      return result
+        ? { ...result, trace: joinSignalEscapes(result.trace, escapes) }
+        : null
+    }
     const input = this.input,
       bounds = this.routingBounds,
       step = this.step,
@@ -194,7 +241,8 @@ export class NativeCarrierRouter {
     const softVia = ["top", this.carrier].map((layer) =>
       this.grid(c, layer, diameter, soft),
     )
-    const g = grids[0],
+    const startStage = c.pointsToConnect[0].layer === this.carrier ? 1 : 0
+    const g = grids[startStage],
       goalStage = c.pointsToConnect[1].layer === this.carrier ? 1 : 2
     const ends = new Map(
       (goalStage === 1 ? grids[1] : g).ends.map((a) => [
@@ -202,9 +250,11 @@ export class NativeCarrierRouter {
         a.path.toReversed(),
       ]),
     )
-    const sourceBox = this.packageRegion(c, 0),
+    const sourceBox = startStage === 1 ? bounds : this.packageRegion(c, 0),
       targetBox =
-        goalStage === 1 ? options.carrierRegion! : this.packageRegion(c, 1)
+        goalStage === 1
+          ? (options.carrierRegion ?? bounds)
+          : this.packageRegion(c, 1)
     const within = (p: Point, r: Bounds) =>
       p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY
     const target = c.pointsToConnect[1],
@@ -222,10 +272,10 @@ export class NativeCarrierRouter {
     frontier.clear()
     for (const a of g.starts)
       frontier.add(
-        a.id,
+        a.id + startStage * N,
         length(a.path) / step,
         Number.isFinite(cap) ? length(a.path) : 0,
-        heuristic(a.id),
+        heuristic(a.id + startStage * N),
         undefined,
         a.path,
       )
@@ -347,7 +397,7 @@ export class NativeCarrierRouter {
       const route: Trace["route"] = goal.rootPath!.map((p) => ({
         ...p,
         route_type: "wire",
-        layer: "top",
+        layer: startStage === 1 ? this.carrier : "top",
         width,
       }))
       for (let i = 1; i < ids.length; i++) {
