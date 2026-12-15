@@ -30,7 +30,6 @@ export function pinnedNativeBusesEligible(input: SimpleRouteJson) {
   // Anchored native windows currently model range skew only.
   if (input.buses?.some((bus) => bus.skewReference !== undefined)) return false
   if (
-    input.outline?.length ||
     input.traces?.length ||
     !input.connections.length ||
     !input.buses?.length ||
