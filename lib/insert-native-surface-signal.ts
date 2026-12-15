@@ -1,3 +1,4 @@
+import { hasBusLengthConstraints } from "./route-lengths"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import {
   signalLayers,
@@ -30,7 +31,9 @@ export function* insertNativeSurfaceSignal(
 ): Generator<void, FlexibleSignalState | null> {
   const connection = full.connections.find((item) => item.name === name)
   const constrained = new Set([
-    ...(full.buses?.flatMap((bus) => bus.connectionNames) ?? []),
+    ...(full.buses
+      ?.filter(hasBusLengthConstraints)
+      .flatMap((bus) => bus.connectionNames) ?? []),
     ...(full.differentialPairs?.flatMap((pair) => pair.connectionNames) ?? []),
   ])
   const carriers = [...previous.retained, ...previous.traces]
