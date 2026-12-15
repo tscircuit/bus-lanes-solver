@@ -88,10 +88,6 @@ export function getProvisionalCarrierSearchIterations({
     return Math.min(availableIterations, 12000)
   return availableIterations
 }
-/** How often length matching starts again around the ways out it closed. */
-const WALLED_PAD_MATCH_ROUNDS = 2
-/** Thrown inside length matching to start it again around kept ways out. */
-const MATCH_AGAIN_WITH_WAYS_OUT = Error("Length matching closed a way out")
 /** Routes on an implicit clearance-offset visibility graph in board-world mm.
  * Every step expands a geometric vertex or commits a complete lane. */
 export class BusLanesSolver extends BaseSolver {
@@ -108,7 +104,6 @@ export class BusLanesSolver extends BaseSolver {
   private waitingPads?: WaitingPad[]
   /** The lanes as length matching received them. */
   private unmatched?: { of: Trace[]; lanes: Trace[] }
-  private walledPadMatchRounds = 0
   /** The matched layout from before the last ways out were kept. */
   private matchedBeforeWaysOut?: {
     input: SimpleRouteJson
@@ -935,7 +930,6 @@ export class BusLanesSolver extends BaseSolver {
         this.acceptDisplacedLayout(original, { packageOnlyPairTuning })
         return
       } catch (e) {
-        if (e === MATCH_AGAIN_WITH_WAYS_OUT) return
         error = e
       }
     }
@@ -959,14 +953,11 @@ export class BusLanesSolver extends BaseSolver {
   /**
    * True when length matching closed the last way out of pads that wait for
    * a later request: those ways out are obstacles from here on and the
-   * unmatched lanes are back, to be matched again around them.
+   * unmatched lanes are back, to be matched again around them. A kept way
+   * out stays kept, so matching starts again at most once per waiting pad.
    */
   private keepsNewlyWalledPadsOpen(original: Trace[]): boolean {
-    if (
-      !this.options.keepWaitingPadsOpen ||
-      this.walledPadMatchRounds >= WALLED_PAD_MATCH_ROUNDS
-    )
-      return false
+    if (!this.options.keepWaitingPadsOpen) return false
     this.waitingPads ??= getWaitingPads(this.input)
     const copper = (traces: Trace[]) =>
       fixedCopper({ ...this.input, obstacles: [], traces })
@@ -980,7 +971,6 @@ export class BusLanesSolver extends BaseSolver {
       after: copper(this.traces),
     })
     if (!walled.length) return false
-    this.walledPadMatchRounds++
     this.matchedBeforeWaysOut = {
       input: this.input,
       fixed: this.fixed,
@@ -995,7 +985,9 @@ export class BusLanesSolver extends BaseSolver {
    * coupled pairs first. The layout is
    * validated here rather than in the `validate_output` phase, so one that
    * misses a bound counts as one more failed matching attempt; the carrier
-   * layers it gave the connections are then taken back off the input.
+   * layers it gave the connections are then taken back off the input. They
+   * are taken back as well when the layout closed a waiting pad's way out and
+   * length matching starts again around it.
    */
   private acceptDisplacedLayout(
     original: Trace[],
@@ -1006,18 +998,24 @@ export class BusLanesSolver extends BaseSolver {
     )
     try {
       this.matchWithDisplacement(original, options)
-      if (this.keepsNewlyWalledPadsOpen(original))
-        throw MATCH_AGAIN_WITH_WAYS_OUT
+      if (this.keepsNewlyWalledPadsOpen(original)) {
+        this.setTerminalLayers(terminalLayersBefore)
+        return
+      }
       this.validateOutput()
     } catch (error) {
-      for (const [
-        connectionIndex,
-        connection,
-      ] of this.input.connections.entries())
-        for (const [pointIndex, point] of connection.pointsToConnect.entries())
-          point.layer = terminalLayersBefore[connectionIndex]![pointIndex]!
+      this.setTerminalLayers(terminalLayersBefore)
       throw error
     }
+  }
+  /** Puts every terminal on the layer given for it, per connection. */
+  private setTerminalLayers(layers: string[][]): void {
+    for (const [
+      connectionIndex,
+      connection,
+    ] of this.input.connections.entries())
+      for (const [pointIndex, point] of connection.pointsToConnect.entries())
+        point.layer = layers[connectionIndex]![pointIndex]!
   }
   /** Coupled pairs, then the lanes missing the most length, take room from
    * unfinished neighbors, on any carrier layer their terminals reach (a pair
