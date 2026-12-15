@@ -165,4 +165,11 @@ export interface SolverOptions {
   denseSearch?: boolean
   maxLaneIterations?: number
   maxSearchIterations?: number
+  /** A pad that waits for a later request keeps a way out: a run along its
+   * own layer to a spot where a via fits. A step that closes a pad's last
+   * way out (escape vias, lane routing, length matching, envelope
+   * tightening) is done again around that way out, or its result from
+   * before stands. The pipeline sets this for fresh bus requests on boards
+   * without via-in-pad. */
+  keepWaitingPadsOpen?: boolean
 }

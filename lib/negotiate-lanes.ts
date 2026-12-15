@@ -14,9 +14,16 @@ import { RouteConflictIndex } from "./route-conflict-index"
 import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { repairLaneClosures } from "./repair-lane-closures"
 import { getLengthOnlyPairsOfMatchedBuses } from "./length-only-pairs-of-matched-buses"
+import {
+  findNewlyWalledPads,
+  findWalledPads,
+  getWaitingPads,
+  routeCrossesWayOut,
+} from "./pad-way-out"
 import type {
   SimpleRouteJson,
   Connection,
+  Obstacle,
   ConnectionName,
   Trace,
   Wire,
@@ -25,6 +32,10 @@ import type {
 
 type CopperLayer = Terminal["layer"]
 
+/** Lane searches a walled-in pad's lanes get to route again around its way
+ * out, per unit of the negotiation, before the pad is left walled in. */
+const WALLED_PAD_SWEEPS = 3
+
 /** Queue-based rip-up routing adapted from the reference's negotiate-fine.ts.
  * Supplied copper and generated paired corridors remain fixed. Runtime candidate
  * selection can combine earlier compatible alternatives; only complete,
@@ -32,7 +43,7 @@ type CopperLayer = Terminal["layer"]
 export function* negotiateLanes({
   input,
   connections,
-  fixedCopper,
+  fixedCopper: suppliedFixedCopper,
   pairedTraces,
   traceWidths,
   reportProgress,
@@ -41,6 +52,8 @@ export function* negotiateLanes({
   deferRetainedSelfClearance = false,
   checkReachability = false,
   analyticFallback = false,
+  keepWaitingPadsOpen = false,
+  reportKeptWaysOut,
 }: {
   input: SimpleRouteJson
   connections: Connection[]
@@ -53,6 +66,12 @@ export function* negotiateLanes({
   deferRetainedSelfClearance?: boolean
   checkReachability?: boolean
   analyticFallback?: boolean
+  /** A complete route that walls in a pad a later request starts from is
+   * not finished: the pad's way out is kept and the lanes over it are routed
+   * again around it. A pad no route frees stays walled in. */
+  keepWaitingPadsOpen?: boolean
+  /** Receives the ways out kept open, as obstacles of their pads' nets. */
+  reportKeptWaysOut?: (keepouts: Obstacle[]) => void
 }): Generator<Trace[], Trace[] | null> {
   const flexibleTerminals = connections.some(
     (connection) => (terminalLayers.get(connection.name)?.length ?? 1) > 1,
@@ -205,11 +224,209 @@ export function* negotiateLanes({
       )
     })
   }
+  // Ways out kept open for walled-in pads are fixed copper of their pads'
+  // nets for every search from then on.
+  let fixedCopper = suppliedFixedCopper
+  const waitingPads = keepWaitingPadsOpen ? getWaitingPads(input) : []
+  const keptWaysOut: Copper[] = []
+  const keptWayOutKeepouts: Obstacle[] = []
+  /** Pads that stay walled in: no route was found around their way out. */
+  const abandonedPads = new Set<string>()
+  /** The pad whose lanes are being routed again, with the complete route
+   * and the kept ways out from before. */
+  let protecting:
+    | {
+        pcb_port_id: string
+        routes: Map<ConnectionName, Trace>
+        copperCount: number
+        keepoutCount: number
+        deadline: number
+      }
+    | undefined
+  /** Gives up the pad being protected: its way out is no longer kept and the
+   * complete route from before is back. */
+  const abandonProtectedPad = () => {
+    const { pcb_port_id, routes, copperCount, keepoutCount } = protecting!
+    abandonedPads.add(pcb_port_id)
+    keptWaysOut.length = copperCount
+    keptWayOutKeepouts.length = keepoutCount
+    fixedCopper = [...suppliedFixedCopper, ...keptWaysOut]
+    routed.clear()
+    for (const [name, trace] of routes) {
+      routed.set(name, trace)
+      for (const point of connections.find((c) => c.name === name)!
+        .pointsToConnect)
+        point.layer = (trace.route[0] as Wire).layer
+    }
+    queue.length = 0
+    protecting = undefined
+  }
+  /** With every lane routed: keeps the way out of the next walled-in pad and
+   * queues the lanes over it to be routed again. False when no pad is left
+   * to protect. */
+  const protectNextWalledPad = (iteration: number): boolean => {
+    protecting = undefined
+    if (!waitingPads.length) return false
+    const lanes = [...routed.values()]
+    const pads = waitingPads.filter(
+      (pad) => !abandonedPads.has(pad.pcb_port_id),
+    )
+    const pairLanes = lanes
+      .filter((trace) => pairedNames.has(trace.connection_name!))
+      .flatMap(getCopper)
+    const singleLanes = lanes
+      .filter((trace) => !pairedNames.has(trace.connection_name!))
+      .flatMap(getCopper)
+    // A coupled pair moves only for a pad that single lanes cannot free.
+    // Coupled pairs stay: a pair moved off a pad's way out loses the room
+    // its own length matching needs.
+    const [walled] = findWalledPads({
+      input,
+      pads,
+      fixedCopper: [...fixedCopper, ...pairedCopper, ...pairLanes],
+      movableCopper: singleLanes,
+      limit: 1,
+    })
+    if (!walled) return false
+    protecting = {
+      pcb_port_id: walled.pcb_port_id,
+      routes: new Map(routed),
+      copperCount: keptWaysOut.length,
+      keepoutCount: keptWayOutKeepouts.length,
+      deadline: iteration + 1 + WALLED_PAD_SWEEPS * units.length,
+    }
+    keptWaysOut.push(...walled.copper)
+    keptWayOutKeepouts.push(...walled.keepouts)
+    fixedCopper = [...suppliedFixedCopper, ...keptWaysOut]
+    const displaced = new Set(
+      walled.wayOut.displaced.flatMap((copper) => copper.owners),
+    )
+    for (const unit of units) {
+      if (!unit.connections.some((c) => displaced.has(c.name))) continue
+      for (const c of unit.connections) routed.delete(c.name)
+      if (!queue.includes(unit)) queue.push(unit)
+    }
+    // Stored alternatives over the kept way out are no longer routes.
+    for (const name of unitNames) {
+      const crosses = (traces: Trace[]) =>
+        traces.some((trace) =>
+          routeCrossesWayOut({ trace, wayOut: walled.copper, clearance }),
+        )
+      let any = false
+      candidates.transformUnit(name, (traces) => {
+        any ||= crosses(traces)
+        return traces
+      })
+      if (any)
+        candidates.transformUnit(name, (traces) =>
+          crosses(traces) ? null : traces,
+        )
+    }
+    lastProgress = iteration
+    return true
+  }
+  /** Finishes the complete route in `routed`. */
+  function* finish(): Generator<Trace[], Trace[] | null> {
+    const result = [...pairedTraces, ...routed.values()]
+    // Straightening can close a waiting pad's last way out. Such a pad's way
+    // out is kept and the lanes are straightened again around it.
+    const routesBefore = waitingPads.length
+      ? result.map((trace) => structuredClone(trace.route))
+      : undefined
+    let routesAccepted: Trace["route"][] | undefined
+    let keptBefore = keptWaysOut.length
+    let keepoutsBefore = keptWayOutKeepouts.length
+    const restore = (routes: Trace["route"][]) => {
+      for (const [index, trace] of result.entries())
+        trace.route = structuredClone(routes[index]!)
+    }
+    // A kept way out stays kept, so the sweeps end by themselves.
+    while (true) {
+      for (const trace of routed.values()) {
+        if (trace.coupledSection) continue
+        const connection = connections.find(
+            (c) => c.name === trace.connection_name,
+          )!,
+          width = traceWidths.get(connection.name)!
+        const scene = new VectorScene(input, connection, width, [
+          ...fixedCopper,
+          ...result.flatMap(routeCopper),
+        ])
+        trace.route = reduceOrdinaryTurns(trace.route, scene).map((p) => ({
+          ...p,
+          route_type: "wire",
+          layer: connection.pointsToConnect[0].layer,
+          width,
+        }))
+      }
+      let repairedAll = true
+      if (!deferRetainedSelfClearance) {
+        const repair = repairGridJogs(input, result, fixedCopper)
+        let repaired = repair.next()
+        try {
+          while (!repaired.done) {
+            yield result
+            repaired = repair.next()
+          }
+        } finally {
+          if (!repaired.done) repair.return(false)
+        }
+        repairedAll = repaired.value
+      }
+      if (!repairedAll) {
+        if (!routesAccepted) return null
+        // The lanes straightened before this way out was kept stand.
+        restore(routesAccepted)
+        keptWaysOut.length = keptBefore
+        keptWayOutKeepouts.length = keepoutsBefore
+        fixedCopper = [...suppliedFixedCopper, ...keptWaysOut]
+        break
+      }
+      if (!routesBefore) break
+      const walled = findNewlyWalledPads({
+        input,
+        pads: waitingPads,
+        fixedCopper,
+        before: result.flatMap((trace, index) =>
+          routeCopper({ ...trace, route: routesBefore[index]! }),
+        ),
+        after: result.flatMap(routeCopper),
+      })
+      if (!walled.length) break
+      routesAccepted = result.map((trace) => structuredClone(trace.route))
+      keptBefore = keptWaysOut.length
+      keepoutsBefore = keptWayOutKeepouts.length
+      for (const { copper, keepouts } of walled) {
+        keptWaysOut.push(...copper)
+        keptWayOutKeepouts.push(...keepouts)
+      }
+      fixedCopper = [...suppliedFixedCopper, ...keptWaysOut]
+      restore(routesBefore)
+    }
+    reportKeptWaysOut?.(keptWayOutKeepouts)
+    return result
+  }
+  /** Where the negotiation would end without a route: while a pad is being
+   * protected, that pad is given up instead and the complete route from
+   * before goes on. `undefined` means the negotiation continues. */
+  function* endWithoutRoute(
+    iteration: number,
+  ): Generator<Trace[], Trace[] | null | undefined> {
+    if (!protecting) return null
+    abandonProtectedPad()
+    if (protectNextWalledPad(iteration)) return undefined
+    return yield* finish()
+  }
   routing: for (
     let iteration = 0;
     iteration < 12000 && queue.length;
     iteration++
   ) {
+    if (protecting && iteration >= protecting.deadline) {
+      const ended = yield* endWithoutRoute(iteration)
+      if (ended !== undefined) return ended
+      continue
+    }
     const pass = Math.floor(iteration / Math.max(1, connections.length / 4))
     const congestionPenalty = 10 + pass * 4
     // A locked pair corridor can impose a poor topology on the entire bus.
@@ -359,7 +576,11 @@ export function* negotiateLanes({
           if (!step.done) step = generator.return(null)
         }
         if (!step.value) {
-          if (previous.length !== unit.connections.length) return null
+          if (previous.length !== unit.connections.length) {
+            const ended = yield* endWithoutRoute(iteration)
+            if (ended !== undefined) return ended
+            continue routing
+          }
           for (const trace of previous) {
             routed.set(trace.connection_name!, trace)
             const c = unit.connections.find(
@@ -611,7 +832,11 @@ export function* negotiateLanes({
         bestChoice = step.value
       }
       if (!bestChoice) {
-        if (!certificatePaths.length) return null
+        if (!certificatePaths.length) {
+          const ended = yield* endWithoutRoute(iteration)
+          if (ended !== undefined) return ended
+          continue routing
+        }
         // No candidate in this visit preserves the other terminals. Keep
         // exploring new waypoint/paired alternatives instead of committing a
         // route that closes a neighbor's only exit.
@@ -792,38 +1017,12 @@ export function* negotiateLanes({
     reportProgress?.(iteration + 1, missing)
     yield [...pairedTraces, ...routed.values()]
     if (missing) continue
-    const result = [...pairedTraces, ...routed.values()]
-    for (const trace of routed.values()) {
-      if (trace.coupledSection) continue
-      const connection = connections.find(
-          (c) => c.name === trace.connection_name,
-        )!,
-        width = traceWidths.get(connection.name)!
-      const scene = new VectorScene(input, connection, width, [
-        ...fixedCopper,
-        ...result.flatMap(routeCopper),
-      ])
-      trace.route = reduceOrdinaryTurns(trace.route, scene).map((p) => ({
-        ...p,
-        route_type: "wire",
-        layer: connection.pointsToConnect[0].layer,
-        width,
-      }))
-    }
-    if (!deferRetainedSelfClearance) {
-      const repair = repairGridJogs(input, result, fixedCopper)
-      let repaired = repair.next()
-      try {
-        while (!repaired.done) {
-          yield result
-          repaired = repair.next()
-        }
-      } finally {
-        if (!repaired.done) repair.return(false)
-      }
-      if (!repaired.value) return null
-    }
-    return result
+    if (protectNextWalledPad(iteration)) continue
+    return yield* finish()
+  }
+  if (protecting) {
+    abandonProtectedPad()
+    return yield* finish()
   }
   return null
 }

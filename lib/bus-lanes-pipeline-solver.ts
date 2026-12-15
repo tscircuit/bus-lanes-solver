@@ -27,6 +27,7 @@ import {
 import { withInferredSurfaceLayers } from "./effective-carrier-layers"
 import { withSkewRoundoffReserve } from "./skew-roundoff-reserve"
 import { initialSignalDogbones } from "./initial-signal-dogbones"
+import { isNoLocalDogboneAssignment } from "./is-no-local-dogbone-assignment"
 import { resiteUncoupledPairDogbones } from "./resite-uncoupled-pair-dogbones"
 import { routeMultiTerminalBuses } from "./route-multi-terminal-buses"
 import { routeGeneratedSignalSites } from "./route-generated-signal-sites"
@@ -84,6 +85,14 @@ import { getNextRoutingRequest } from "./get-next-routing-request"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
 import { getSealedPendingPads } from "./pending-via-sites"
+import { type Copper, fixedCopper } from "./vector-scene"
+import {
+  findNewlyWalledPads,
+  findWalledPads,
+  getWaitingPads,
+  PAD_WAY_OUT_REACH_MM,
+  type WaitingPad,
+} from "./pad-way-out"
 import { BaseSolver } from "@tscircuit/solver-utils"
 import {
   getCopperLayerNames,
@@ -214,6 +223,60 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private plannedTraces?: Trace[]
   private nextRequestPlanning?: Generator<void, void>
   private envelopeOptimization?: Generator<void, void>
+  private waitingPads?: WaitingPad[]
+  private routingFixedCopper?: Copper[]
+  /** True when `traces` close the last way out of a pad that waits for a
+   * later request and that the accepted route leaves open. */
+  private closesWayOut(traces: Trace[]): boolean {
+    if (!this.options.keepWaitingPadsOpen) return false
+    this.waitingPads ??= getWaitingPads(this.routingInput)
+    this.routingFixedCopper ??= fixedCopper(this.routingInput)
+    const copper = (routes: Trace[]) =>
+      fixedCopper({ ...this.routingInput, obstacles: [], traces: routes })
+    // Only pads within reach of the copper that moved can lose a way out.
+    const accepted = this.acceptedTraces!
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    for (const [index, trace] of traces.entries()) {
+      const before = accepted[index]?.route
+      for (const [pointIndex, point] of trace.route.entries()) {
+        const other =
+          before?.length === trace.route.length ? before[pointIndex] : undefined
+        if (other && other.x === point.x && other.y === point.y) continue
+        for (const moved of other ? [point, other] : [point]) {
+          minX = Math.min(minX, moved.x)
+          maxX = Math.max(maxX, moved.x)
+          minY = Math.min(minY, moved.y)
+          maxY = Math.max(maxY, moved.y)
+        }
+      }
+      if (before && before.length !== trace.route.length)
+        for (const point of before) {
+          minX = Math.min(minX, point.x)
+          maxX = Math.max(maxX, point.x)
+          minY = Math.min(minY, point.y)
+          maxY = Math.max(maxY, point.y)
+        }
+    }
+    const pads = this.waitingPads.filter(
+      ({ pad }) =>
+        pad.center.x >= minX - PAD_WAY_OUT_REACH_MM &&
+        pad.center.x <= maxX + PAD_WAY_OUT_REACH_MM &&
+        pad.center.y >= minY - PAD_WAY_OUT_REACH_MM &&
+        pad.center.y <= maxY + PAD_WAY_OUT_REACH_MM,
+    )
+    if (!pads.length) return false
+    const walled = findNewlyWalledPads({
+      input: this.routingInput,
+      pads,
+      fixedCopper: this.routingFixedCopper,
+      before: copper(accepted),
+      after: copper(traces),
+    })
+    return walled.length > 0
+  }
   /** Runs only after a complete accepted route exists. A budget interrupt or
    * exception restores that private snapshot, never mutable work-in-progress. */
   protected *optimizeEnvelope(): Generator<void, void> {
@@ -327,6 +390,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
               })
             )
               continue
+            if (this.closesWayOut(complete)) continue
             const validator = BusLanesSolver.forValidation(
               view.input,
               carriers,
@@ -418,7 +482,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
                 area < signalEnvelope(this.acceptedTraces!).areaMm2 - 1e-6 &&
                 exteriorPairSpacingReports(this.routingInput, complete).every(
                   (r) => r.matched,
-                )
+                ) &&
+                !this.closesWayOut(complete)
               ) {
                 // Validate the complete carrier set as well as the active
                 // cohort, so shared ownership and cross-group constraints
@@ -498,8 +563,32 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.finishSolved()
   }
 
+  /** Waiting pads that have a way out beside the request's fixed copper but
+   * none beside the finished route: the ones this route walled in. */
+  private findWalledWaitingPads(): PcbPortId[] {
+    this.waitingPads ??= getWaitingPads(this.routingInput)
+    this.routingFixedCopper ??= fixedCopper(this.routingInput)
+    return findWalledPads({
+      input: this.routingInput,
+      pads: this.waitingPads,
+      fixedCopper: this.routingFixedCopper,
+      movableCopper: fixedCopper({
+        ...this.routingInput,
+        obstacles: [],
+        traces: this.traces,
+      }),
+    }).map((walled) => walled.pcb_port_id)
+  }
+
   private finishSolved(): void {
     this.nextRequestPlanning = undefined
+    // Keeping ways out open can fail for a pad; the finished route says
+    // which pads it walled in.
+    if (this.options.keepWaitingPadsOpen)
+      this.stats = {
+        ...this.stats,
+        walledWaitingPcbPortIds: this.findWalledWaitingPads(),
+      }
     this.solved = true
     this.failed = false
     this.error = null
@@ -599,6 +688,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
     }
   }
 
+  /** A fresh joint request on a board without via-in-pad keeps the pads
+   * that wait for a later request open while its lanes are negotiated. */
+  private readonly keepsWaitingPadsOpen: boolean
+
   private sharedPackages?: Generator<void, RepairedBusDogbones | null>
   private backwardPackages?: Generator<void, RepairedBusDogbones | null>
   private child?: BusLanesSolver
@@ -612,6 +705,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     options: Parameters<typeof initialSignalDogbones>[1]
   }
   private completedLanes: Trace[] = []
+  /** Ways out that the lane solvers of `completedLanes` kept. */
+  private keptWayOutKeepouts: Obstacle[] = []
   private remainingInput?: SimpleRouteJson
   private followingInput?: SimpleRouteJson
   private siteRematch?: Generator<void, RematchedSignalDogbones>
@@ -660,8 +755,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
       !input.traces?.length && !options.hasLaterBusRequest
     const reserveEscapeSites =
       options.reserveEscapeSites === true ||
-      (options.reserveEscapeSites === "auto" &&
-        (input.allowViaInPad === true || isFreshJointBusRequest))
+      (options.reserveEscapeSites === "auto" && input.allowViaInPad === true)
+    // Without via-in-pad a reserved site is a through keepout between pads,
+    // and rows of them wall a fine-pitch package's own lanes in. Such a board
+    // routes freely first; only pads its route seals get a site kept open.
+    this.keepsWaitingPadsOpen =
+      options.reserveEscapeSites === "auto" &&
+      input.allowViaInPad !== true &&
+      isFreshJointBusRequest
     if (reserveEscapeSites)
       requestInput = {
         ...input,
@@ -686,7 +787,13 @@ export class BusLanesPipelineSolver extends BaseSolver {
     if (!usesNativeMatching)
       routingInput = withSkewRoundoffReserve(routingInput)
     this.routingInput = routingInput
-    this.options = { smoothTuning: true, denseSearch: true, ...options }
+    this.options = {
+      smoothTuning: true,
+      denseSearch: true,
+      ...options,
+      keepWaitingPadsOpen:
+        options.keepWaitingPadsOpen ?? this.keepsWaitingPadsOpen,
+    }
     this.stats = { carrierStrategy: this.carrierStrategy.name }
     const plannedRoute = this.input.plannedRoute
     if (
@@ -1205,14 +1312,59 @@ export class BusLanesPipelineSolver extends BaseSolver {
       holeToHoleClearance:
         this.routingInput.minViaHoleEdgeToViaHoleEdgeClearance,
     }
-    const farEscapes = this.farEscapes
-      ? farEscapeSignalDogbones(this.routingInput, dogboneOptions, this.attempt)
-      : null
-    const result =
-      farEscapes ??
-      initialSignalDogbones(this.routingInput, dogboneOptions, this.attempt)
+    const assignDogbones = (input: SimpleRouteJson) => {
+      const farEscapes = this.farEscapes
+        ? farEscapeSignalDogbones(input, dogboneOptions, this.attempt)
+        : null
+      if (farEscapes) return farEscapes
+      try {
+        return initialSignalDogbones(input, dogboneOptions, this.attempt)
+      } catch (error) {
+        if (this.farEscapes || !isNoLocalDogboneAssignment(error)) throw error
+        // No assignment even with signals held on their pad layer: the ones
+        // without a local via site escape to a farther one.
+        const far = farEscapeSignalDogbones(input, dogboneOptions, this.attempt)
+        if (!far) throw error
+        return far
+      }
+    }
+    let dogboneInput = this.routingInput
+    let result = assignDogbones(dogboneInput)
+    // An escape via can close the last way out of a pad that waits for a
+    // later request. Such a pad's way out is kept and the escapes are
+    // assigned again around it; the assignment from before stands when no
+    // other exists. A kept way out stays kept, so each round leaves fewer
+    // pads that can still be walled in and the rounds end by themselves.
+    while (this.options.keepWaitingPadsOpen) {
+      this.waitingPads ??= getWaitingPads(this.routingInput)
+      const walled = findWalledPads({
+        input: dogboneInput,
+        pads: this.waitingPads,
+        fixedCopper: fixedCopper(dogboneInput),
+        movableCopper: fixedCopper({
+          ...dogboneInput,
+          obstacles: [],
+          traces: result.traces as Trace[],
+        }),
+      })
+      if (!walled.length) break
+      const next = {
+        ...dogboneInput,
+        obstacles: [
+          ...dogboneInput.obstacles,
+          ...walled.flatMap(({ keepouts }) => keepouts),
+        ],
+      }
+      try {
+        result = assignDogbones(next)
+        dogboneInput = next
+      } catch (error) {
+        if (!isNoLocalDogboneAssignment(error)) throw error
+        break
+      }
+    }
     this.dogboneRequest = {
-      input: this.routingInput,
+      input: dogboneInput,
       options: dogboneOptions,
     }
     this.escapes = result.traces.map((t) => ({
@@ -1817,6 +1969,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       }
       if (this.child!.solved && this.remainingInput) {
         this.completedLanes.push(...this.child!.traces)
+        this.keptWayOutKeepouts.push(...this.child!.keptWayOutKeepouts)
         this.siteRematch = rematchTrappedSignalDogbones(
           this.routingInput,
           this.remainingInput,
@@ -1829,13 +1982,25 @@ export class BusLanesPipelineSolver extends BaseSolver {
       if (this.child!.solved) {
         const lanes = [...this.completedLanes, ...this.child!.traces]
         let refined = lanes
+        // Ways out that the lane solvers kept stay obstacles while their
+        // lanes are finished here.
+        const keptWaysOut = [
+          ...this.keptWayOutKeepouts,
+          ...this.child!.keptWayOutKeepouts,
+        ]
+        const finishingInput = keptWaysOut.length
+          ? {
+              ...this.routingInput,
+              obstacles: [...this.routingInput.obstacles, ...keptWaysOut],
+            }
+          : this.routingInput
         if (
           this.options.smoothTuning &&
           this.routingInput.differentialPairs?.length
         ) {
           this.packageCoupling ??= this.finishPackageCoupling(
             {
-              ...this.routingInput,
+              ...finishingInput,
               traces: [...(this.routingInput.traces ?? []), ...this.escapes],
               connections: this.routingInput.connections.map((c) => {
                 const lane = lanes.find((t) => t.connection_name === c.name)!
@@ -1861,7 +2026,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         if (this.options.smoothTuning)
           refined = simplifyMatchedTraces(
             {
-              ...this.routingInput,
+              ...finishingInput,
               traces: [...(this.routingInput.traces ?? []), ...this.escapes],
               connections: this.routingInput.connections.map((c) => {
                 const t = refined.find((t) => t.connection_name === c.name)!
@@ -1883,7 +2048,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         )
           refined = compactUnconstrainedLanes(
             {
-              ...this.routingInput,
+              ...finishingInput,
               traces: [...(this.routingInput.traces ?? []), ...this.escapes],
               connections: this.routingInput.connections.map((c) => {
                 const t = refined.find((t) => t.connection_name === c.name)!
@@ -1968,6 +2133,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.child = undefined
         this.escapes = []
         this.completedLanes = []
+        this.keptWayOutKeepouts = []
         this.remainingInput = undefined
         this.followingInput = undefined
         this.phase = "retry_layers"
