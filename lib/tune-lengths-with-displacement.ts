@@ -3,11 +3,16 @@ import { length } from "./geometry"
 import { GridVisibilitySearch } from "./grid-visibility"
 import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { RouteConflictIndex } from "./route-conflict-index"
-import { fixedRouteLength } from "./route-lengths"
+import { fixedRouteLength, minimumLengthTargets } from "./route-lengths"
 import {
   IncompleteLengthTuningError,
   tuneSmoothLengths,
 } from "./smooth-length-tuning"
+import {
+  tunePairInSharedCorridor,
+  type PairedTuningBudget,
+} from "./tune-pair-in-shared-corridor"
+import { totalTraceLength } from "./total-trace-length"
 import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 import { getLengthOnlyPairsOfMatchedBuses } from "./length-only-pairs-of-matched-buses"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
@@ -24,6 +29,8 @@ const MAX_REROUTE_SEARCH_STEPS = 4000
 const MAX_TUNING_ORDERS = 64
 /** Tuning patterns tried per lane, as for demand-packed corridors in BusLanesSolver. */
 const TUNING_CANDIDATES_PER_LANE = 65536
+/** Shared tuning patterns tried for all coupled pairs, as for demand-packed corridors in BusLanesSolver. */
+const TUNING_CANDIDATES_FOR_PAIRS = 65536
 /** Lengths and spacings closer than this are equal, in mm. */
 const LENGTH_TOLERANCE_MM = 1e-8
 
@@ -45,6 +52,19 @@ interface DisplacementTuningContext {
   missingLengths: number[]
   /** Lanes already long enough, which stay as routed. */
   settledLanes: LaneIndex[]
+  /**
+   * Rails of coupled pairs that got a shared tuning pattern before the other
+   * lanes. Unfinished lanes they overlap are routed again around them.
+   */
+  tunedPairRails: LaneIndex[]
+  /** Every coupled pair declares an uncoupled budget; see tuneSmoothLengths. */
+  pairsAllowUncoupledLength: boolean
+}
+
+/** Options of the pair skew correction, as in tuneCoupledLengths. */
+export interface PairTuningOptions {
+  packageOnlyPairTuning?: boolean
+  protectPairedTerminalVias?: boolean
 }
 
 /** One attempt to finish every lane in a given order. */
@@ -78,7 +98,7 @@ function getCarrierTarget(lane: Trace, ctx: DisplacementTuningContext): number {
 
 function lanesOverlap(
   lanes: { first: Trace; second: Trace },
-  ctx: DisplacementTuningContext,
+  ctx: Pick<DisplacementTuningContext, "clearance" | "conflicts">,
 ): boolean {
   const { first, second } = lanes
   if (getLaneLayer(first) !== getLaneLayer(second)) return false
@@ -233,6 +253,7 @@ function finishLaneOnLayer(
         // Core reserved for its net.
         keepPendingViaSites: true,
         countReservedViaSites: true,
+        pairsAllowUncoupledLength: ctx.pairsAllowUncoupledLength,
         // Prefer the tuning pattern that moves the fewest unfinished lanes.
         candidateScore: (candidate) =>
           unfinishedLanes.filter((otherLane) =>
@@ -275,7 +296,7 @@ function tuneLanesInOrder(
     order: params.order,
     routes: [...params.traces],
     finished: new Set(ctx.settledLanes),
-    tuned: [],
+    tuned: [...ctx.tunedPairRails],
     blocked: null,
   }
   for (const laneIndex of params.order) {
@@ -305,16 +326,130 @@ function tuneLanesInOrder(
   return pass
 }
 
+/** Length a lane still lacks to reach its target, in board mm. */
+function missingLength(params: {
+  input: SimpleRouteJson
+  targets: Map<ConnectionName, number>
+  trace: Trace
+}): number {
+  const { input, targets, trace } = params
+  return targets.get(trace.connection_name!)! - totalTraceLength(input, trace)
+}
+
+/**
+ * Brings every coupled pair to its target length before the other lanes: each
+ * pair gets one shared tuning pattern in its coupled run, placed against fixed
+ * copper, the other pairs and the lanes already long enough. Lanes that still
+ * need length do not block it; the pattern that overlaps the fewest of them
+ * is taken, and they are routed again around it afterwards. A pair's added
+ * length can raise the target of another pair, so pairs are revisited until
+ * none lacks length. Throws IncompleteLengthTuningError when a pair has no
+ * room.
+ */
+function tuneCoupledPairsBeforeNeighbors(params: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  pairTuning: PairTuningOptions
+  conflicts: RouteConflictIndex
+  clearance: number
+}): { routes: Trace[]; tunedPairRails: LaneIndex[] } {
+  const { input, traces } = params
+  const coupledPairs = (input.differentialPairs ?? [])
+    .map((pair) => ({
+      pair,
+      railIndices: pair.connectionNames.map((name) =>
+        traces.findIndex((lane) => lane.connection_name === name),
+      ),
+    }))
+    .filter(({ railIndices }) =>
+      railIndices.every((laneIndex) => traces[laneIndex]?.coupledSection),
+    )
+  if (coupledPairs.length === 0) return { routes: traces, tunedPairRails: [] }
+  // Skew inside each pair first, as tuneCoupledLengths does.
+  const routes = tuneSmoothLengths(
+    input,
+    traces,
+    minimumLengthTargets({ ...input, buses: [] }, traces),
+    params.pairTuning,
+  )
+  const allPairRails = new Set(
+    coupledPairs.flatMap(({ railIndices }) => railIndices),
+  )
+  const fixed = fixedCopper(input)
+  const budget: PairedTuningBudget = {
+    attempted: 0,
+    maxCandidates: TUNING_CANDIDATES_FOR_PAIRS,
+  }
+  const tunedPairRails = new Set<LaneIndex>()
+  for (let round = 0; round <= coupledPairs.length; round++) {
+    let anyPairTuned = false
+    for (const { pair, railIndices } of coupledPairs) {
+      const targets = minimumLengthTargets(input, routes)
+      if (
+        Math.max(
+          ...railIndices.map((laneIndex) =>
+            missingLength({ input, targets, trace: routes[laneIndex] }),
+          ),
+        ) < LENGTH_TOLERANCE_MM
+      )
+        continue
+      const otherLanes = routes
+        .map((_, laneIndex) => laneIndex)
+        .filter((laneIndex) => !railIndices.includes(laneIndex))
+      const unfinishedLanes = otherLanes.filter(
+        (laneIndex) =>
+          !allPairRails.has(laneIndex) &&
+          missingLength({ input, targets, trace: routes[laneIndex] }) >=
+            LENGTH_TOLERANCE_MM,
+      )
+      const tunedRails = tunePairInSharedCorridor({
+        input,
+        pair,
+        rails: railIndices.map((laneIndex) => routes[laneIndex]),
+        targets,
+        otherCopper: [
+          ...fixed,
+          ...otherLanes
+            .filter((laneIndex) => !unfinishedLanes.includes(laneIndex))
+            .flatMap((laneIndex) => routeCopper(routes[laneIndex])),
+        ],
+        packMeanders: true,
+        budget,
+        candidateScore: (rails) =>
+          unfinishedLanes.filter((laneIndex) =>
+            rails.some((rail) =>
+              lanesOverlap({ first: rail, second: routes[laneIndex] }, params),
+            ),
+          ).length,
+      })
+      if (!tunedRails)
+        throw new IncompleteLengthTuningError(routes, pair.connectionNames)
+      for (const [railNumber, laneIndex] of railIndices.entries()) {
+        routes[laneIndex] = tunedRails[railNumber]
+        tunedPairRails.add(laneIndex)
+      }
+      anyPairTuned = true
+    }
+    if (!anyPairTuned) return { routes, tunedPairRails: [...tunedPairRails] }
+  }
+  // Each round raised another pair's target again.
+  throw new IncompleteLengthTuningError(
+    routes,
+    coupledPairs.flatMap(({ pair }) => pair.connectionNames),
+  )
+}
+
 /**
  * Length matching for lanes whose added length does not fit beside their
- * neighbors. Lanes are finished one at a time, largest missing length first:
+ * neighbors. Coupled pairs come first and keep their place
+ * (tuneCoupledPairsBeforeNeighbors). The other lanes are then
+ * finished one at a time, largest missing length first:
  * each is tuned against finished copper only, and an unfinished lane that a
  * finished tuning pattern overlaps is routed again around it before its own
  * turn, never beyond its own target. A lane with no room on its layer moves to
  * another layer its terminals reach, least tuning demand first. A lane that
  * finds no room at all is moved to the front and the order is tried again.
- * Lanes already at their target stay put. The input has no coupled rails:
- * the caller only uses this for uncoupled lanes. The caller adopts
+ * Lanes already at their target stay put. The caller adopts
  * the returned carrier layers. Lengths are planar board mm and include each
  * lane's fixed escapes.
  */
@@ -323,8 +458,24 @@ export function tuneLengthsWithDisplacement(params: {
   traces: Trace[]
   targets: ReadonlyMap<ConnectionName, number>
   terminalLayers: ReadonlyMap<ConnectionName, LayerName[]>
+  pairTuning?: PairTuningOptions
 }): Trace[] {
-  const { input, traces, targets, terminalLayers } = params
+  const { input, terminalLayers } = params
+  const conflicts = new RouteConflictIndex()
+  const clearance =
+    input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
+  const { routes: traces, tunedPairRails } = tuneCoupledPairsBeforeNeighbors({
+    input,
+    traces: params.traces,
+    pairTuning: params.pairTuning ?? {},
+    conflicts,
+    clearance,
+  })
+  // A pair's shared pattern can raise the targets of its bus.
+  const targets =
+    tunedPairRails.length > 0
+      ? minimumLengthTargets(input, traces)
+      : params.targets
   // A leg of a length-only pair may only change layer together with its
   // partner, which lane negotiation does; here it stays where it is.
   const pairLegs = new Set(
@@ -339,11 +490,16 @@ export function tuneLengthsWithDisplacement(params: {
       [...terminalLayers].filter(([name]) => !pairLegs.has(name)),
     ),
     fixed: fixedCopper(input),
-    clearance:
-      input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075,
-    conflicts: new RouteConflictIndex(),
+    clearance,
+    conflicts,
     missingLengths: [],
     settledLanes: [],
+    tunedPairRails,
+    pairsAllowUncoupledLength:
+      !!input.differentialPairs?.length &&
+      input.differentialPairs.every(
+        (pair) => pair.maxUncoupledLength !== undefined,
+      ),
   }
   ctx.missingLengths = traces.map(
     (lane) => getCarrierTarget(lane, ctx) - length(lane.route),
