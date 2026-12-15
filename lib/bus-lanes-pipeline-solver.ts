@@ -1,3 +1,4 @@
+import { farEscapeSignalDogbones } from "./far-escape-signal-dogbones"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -25,10 +26,7 @@ import {
 } from "./route-matched-native-single-carrier"
 import { withInferredSurfaceLayers } from "./effective-carrier-layers"
 import { withSkewRoundoffReserve } from "./skew-roundoff-reserve"
-import {
-  farEscapeSignalDogbones,
-  initialSignalDogbones,
-} from "./initial-signal-dogbones"
+import { initialSignalDogbones } from "./initial-signal-dogbones"
 import { isNoLocalDogboneAssignment } from "./is-no-local-dogbone-assignment"
 import { resiteUncoupledPairDogbones } from "./resite-uncoupled-pair-dogbones"
 import { routeMultiTerminalBuses } from "./route-multi-terminal-buses"
@@ -2122,12 +2120,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
       const retryWithFarEscapes =
         !this.farEscapes &&
         this.options.fanout !== "none" &&
-        !!this.dogboneRequest &&
-        !!farEscapeSignalDogbones(
+        this.dogboneRequest !== undefined &&
+        farEscapeSignalDogbones(
           this.dogboneRequest.input,
           this.dogboneRequest.options,
           this.attempt,
-        )
+        ) !== null
       this.dogboneRequest = undefined
       this.farEscapes = retryWithFarEscapes
       if (!retryWithFarEscapes) this.attempt++

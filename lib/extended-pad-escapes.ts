@@ -125,10 +125,13 @@ export function getExtendedPadEscapes(
   const copper = fixedCopper(input)
   const suppliedCopper = fixedCopper({ ...input, obstacles: [] })
   const physicalLayers = getCopperLayerNames(input.layerCount)
-  const byComponent = new Map<
-    string,
-    { pad: Obstacle; connection: Connection; pointIndex: number }[]
-  >()
+  /** The pads to escape, grouped by component and pad layer in the order
+   * they are met. */
+  const groups: {
+    componentId: string
+    layer: Connection["pointsToConnect"][number]["layer"]
+    members: { pad: Obstacle; connection: Connection; pointIndex: number }[]
+  }[] = []
   for (const connection of input.connections) {
     const target = options.targetLayers.get(connection.name)
     if (!target || connection.pointsToConnect.length !== 2) continue
@@ -149,18 +152,26 @@ export function getExtendedPadEscapes(
           clearanceToCopper(point, point, c) <= 1e-8,
       )
       if (hasSuppliedCopper) continue
-      const key = `${pad.componentId}\n${point.layer}`
-      byComponent.set(key, [
-        ...(byComponent.get(key) ?? []),
-        { pad, connection, pointIndex },
-      ])
+      let group = groups.find(
+        (candidate) =>
+          candidate.componentId === pad.componentId &&
+          candidate.layer === point.layer,
+      )
+      if (!group) {
+        group = {
+          componentId: pad.componentId,
+          layer: point.layer,
+          members: [],
+        }
+        groups.push(group)
+      }
+      group.members.push({ pad, connection, pointIndex })
     }
   }
 
-  const waitingPads = byComponent.size ? getWaitingPads(input) : []
+  const waitingPads = groups.length ? getWaitingPads(input) : []
   const escapes: { endpoint: Endpoint; path: Point[] }[] = []
-  for (const [key, members] of byComponent) {
-    const [componentId, layer] = key.split("\n")
+  for (const { componentId, layer, members } of groups) {
     const grid = getPadGridSites({
       input,
       copper,
