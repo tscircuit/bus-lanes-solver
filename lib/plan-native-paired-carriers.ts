@@ -459,30 +459,42 @@ export function* planNativePairedCarriers(
         ],
       }
       full.push(t)
-      const [first, last] = t.route.flatMap((p, i) =>
-          p.route_type === "via" ? [i] : [],
-        ),
-        route = t.route.slice(first + 1, last)
+      // The coupled carrier can meet zero, one or two pad-layer escapes.
+      // Find its actual contiguous wire run rather than assuming two vias.
+      let carrierStart = t.coupledSection![0]
+      let carrierEnd = t.coupledSection![1]
+      while (carrierStart > 0) {
+        const previous = t.route[carrierStart - 1]!
+        if (previous.route_type !== "wire" || previous.layer !== carrier) break
+        carrierStart--
+      }
+      while (carrierEnd + 1 < t.route.length) {
+        const next = t.route[carrierEnd + 1]!
+        if (next.route_type !== "wire" || next.layer !== carrier) break
+        carrierEnd++
+      }
+      const route = t.route.slice(carrierStart, carrierEnd + 1)
       carriers.push({
         ...t,
         route,
-        coupledSection: t.coupledSection!.map((i) => i - first - 1) as [
+        coupledSection: t.coupledSection!.map((i) => i - carrierStart) as [
           number,
           number,
         ],
       })
-      escapes.push(
-        {
+      if (carrierStart > 0)
+        escapes.push({
           ...t,
           pcb_trace_id: `generated_escape_${name}_0`,
-          route: t.route.slice(0, first + 2),
+          route: t.route.slice(0, carrierStart + 1),
           coupledSection: undefined,
-        },
-        {
+        })
+      if (carrierEnd + 1 < t.route.length)
+        escapes.push({
           ...t,
           pcb_trace_id: `generated_escape_${name}_1`,
           route: t.route
-            .slice(last - 1)
+            .slice(carrierEnd)
             .toReversed()
             .map((p) =>
               p.route_type === "via"
@@ -490,8 +502,7 @@ export function* planNativePairedCarriers(
                 : p,
             ),
           coupledSection: undefined,
-        },
-      )
+        })
       connections.push({
         ...c,
         pointsToConnect: [

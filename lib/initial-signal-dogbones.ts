@@ -52,47 +52,50 @@ function getViaInPadEscape(params: {
   options: Options
 }): ViaInPadEscape {
   const { input, connection, layer, options } = params
-  const traces = connection.pointsToConnect.map(
-    (point, index): Trace => ({
-      type: "pcb_trace",
-      pcb_trace_id: `via_in_pad_${connection.name}_${index}`,
-      connection_name: connection.name,
-      route: [
-        {
-          route_type: "wire",
-          x: point.x,
-          y: point.y,
-          layer: point.layer,
-          width: options.traceWidth,
-        },
-        {
-          route_type: "via",
-          x: point.x,
-          y: point.y,
-          from_layer: point.layer,
-          to_layer: layer,
-          layers: getCopperLayerNames(input.layerCount),
-          via_diameter: options.viaDiameter,
-          via_hole_diameter: options.viaHoleDiameter,
-        },
-        {
-          route_type: "wire",
-          x: point.x,
-          y: point.y,
-          layer,
-          width: options.traceWidth,
-        },
-      ],
-    }),
-  )
+  const traces = connection.pointsToConnect.flatMap((point, index): Trace[] => {
+    if ((point.layers ?? [point.layer]).includes(layer)) return []
+    return [
+      {
+        type: "pcb_trace",
+        pcb_trace_id: `via_in_pad_${connection.name}_${index}`,
+        connection_name: connection.name,
+        route: [
+          {
+            route_type: "wire",
+            x: point.x,
+            y: point.y,
+            layer: point.layer,
+            width: options.traceWidth,
+          },
+          {
+            route_type: "via",
+            x: point.x,
+            y: point.y,
+            from_layer: point.layer,
+            to_layer: layer,
+            layers: getCopperLayerNames(input.layerCount),
+            via_diameter: options.viaDiameter,
+            via_hole_diameter: options.viaHoleDiameter,
+          },
+          {
+            route_type: "wire",
+            x: point.x,
+            y: point.y,
+            layer,
+            width: options.traceWidth,
+          },
+        ],
+      },
+    ]
+  })
   return {
     connection: {
       ...connection,
-      pointsToConnect: connection.pointsToConnect.map(({ x, y }) => ({
-        x,
-        y,
-        layer,
-      })),
+      pointsToConnect: connection.pointsToConnect.map((point) =>
+        (point.layers ?? [point.layer]).includes(layer)
+          ? { ...point, layer }
+          : { x: point.x, y: point.y, layer },
+      ),
     },
     traces,
   }
@@ -345,19 +348,20 @@ export function initialSignalDogbones(
             target !== p.pointsToConnect[0].layer &&
             p.pointsToConnect.every(
               (point) =>
-                isDrillablePad({
+                (point.layers ?? [point.layer]).includes(target) ||
+                (isDrillablePad({
                   input,
                   point,
                   viaDiameter: options.viaDiameter,
                 }) &&
-                isPadCenterClear({
-                  input,
-                  targetLayer: target,
-                  connection: p,
-                  point,
-                  copper: (copper ??= fixedCopper(input)),
-                  options,
-                }),
+                  isPadCenterClear({
+                    input,
+                    targetLayer: target,
+                    connection: p,
+                    point,
+                    copper: (copper ??= fixedCopper(input)),
+                    options,
+                  })),
             )
           )
         })
