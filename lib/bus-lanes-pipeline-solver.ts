@@ -86,7 +86,7 @@ import {
 import { getNextRoutingRequest } from "./get-next-routing-request"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
-import { getPendingPads, getSealedPendingPads } from "./pending-via-sites"
+import { getSealedPendingPads } from "./pending-via-sites"
 import { type Copper, fixedCopper } from "./vector-scene"
 import {
   findNewlyWalledPads,
