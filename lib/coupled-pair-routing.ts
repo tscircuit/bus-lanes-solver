@@ -303,6 +303,21 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
+    if (boundedPackageHandoffs && ids.size === 1) {
+      // Local signal-pad approaches stay available on a large package or a
+      // connector with remote shield holes. Physical obstacles are unchanged.
+      const local = packageApproachRegions(
+        { ...input, obstacles: pads, traces: [] },
+        margin,
+      )[0]?.copper
+      if (local)
+        approaches.push(
+          { x: local.minX, y: p.y },
+          { x: local.maxX, y: p.y },
+          { x: p.x, y: local.minY },
+          { x: p.x, y: local.maxY },
+        )
+    }
     const frame = getPackagePadFrame(field, {
       minX: left + margin,
       maxX: right - margin,
@@ -327,7 +342,10 @@ export function* routeCoupledPairTopology({
     if (
       boundedPackageHandoffs &&
       (ids.size !== 1 ||
-        !field.some((obstacle) => obstacle.layers.includes(layer)))
+        // Other pads on a mixed SMT/PTH connector do not turn these
+        // signal pads into terminals on the carrier layer. Keep their native
+        // coupled handoff available; all unrelated copper still blocks it.
+        !pads.some((obstacle) => obstacle.layers.includes(layer)))
     )
       approaches.unshift(p)
     return approaches
@@ -424,9 +442,24 @@ export function* routeCoupledPairTopology({
     )
     // Fresh native pairs must stay coupled between packages, so rank the whole
     // connection length. Existing fanouts retain their local-escape preference.
+    const toward = {
+      x: centers[1 - end].x - centers[end].x,
+      y: centers[1 - end].y - centers[end].y,
+    }
+    const towardLength = Math.hypot(toward.x, toward.y)
+    const project = (point: Point) =>
+      ((point.x - centers[end].x) * toward.x +
+        (point.y - centers[end].y) * toward.y) /
+      towardLength
+    const requiredLead = Math.max(
+      ...members.map((member) => project(member.pointsToConnect[end])),
+    )
     const cost = (point: Point) =>
       (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
-      distance(point, centers[1 - end])
+      distance(point, centers[1 - end]) +
+      (boundedPackageHandoffs
+        ? 2 * Math.max(0, requiredLead - project(point))
+        : 0)
     handoffChoices[end].sort((a, b) => cost(a) - cost(b))
   }
   // Change both package approaches on each retry. A slow sweep of target
