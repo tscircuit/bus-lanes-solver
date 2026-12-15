@@ -1,0 +1,18 @@
+{
+  "reviewed_at": "2026-12-15",
+  "reviewer": "Codex",
+  "samples": [
+    "above",
+    "control-inner1",
+    "control",
+    "inner-layers-above",
+    "inner-layers-complete-ca",
+    "inner-layers-left",
+    "inner-layers-right",
+    "inner-layers",
+    "left",
+    "outer-layers",
+    "right"
+  ],
+  "result": "Every completed four-layer PNG was opened and inspected. Endpoint escapes, interconnects, tuning banks, and carrier layer separation are visible; all images show complete routing. Numerical connectivity, DRC, bus skew, pair skew and coupling acceptance is recorded in validated-gallery.json."
+}

@@ -1,0 +1,90 @@
+[
+  {
+    "file": "above-solved.png",
+    "sha256": "b5f785f1b1ecb3115dc6cac59c94f1cc55c8aa60a6a62dd463c49097b1e712c5"
+  },
+  {
+    "file": "above-solved.svg",
+    "sha256": "f39f820fdf2f9cc7f2e74c1d680ccfda3910da941e021603494510899fdcc672"
+  },
+  {
+    "file": "control-inner1-solved.png",
+    "sha256": "c8ba1f7bdad143fc45d222e4ecf20c5eabe6dd705042823dec87868661a692d1"
+  },
+  {
+    "file": "control-inner1-solved.svg",
+    "sha256": "2412c3cc591715e31c9715089fb9a955a6e46992924921d72849603bc75aa0b0"
+  },
+  {
+    "file": "control-solved.png",
+    "sha256": "fd321dc47d1ad64ca8cab6032e18cbe9208032695bd5388ec137b5679d88a1ed"
+  },
+  {
+    "file": "control-solved.svg",
+    "sha256": "5159e4f477b35794bb697b334fae3ef18e4bcce2652296ba39bf5e9b7d612f09"
+  },
+  {
+    "file": "inner-layers-above-solved.png",
+    "sha256": "9888c19c6c8d9c520350ed2c9f36ff1df5cfbcc2f3deda359d0795464d615f3f"
+  },
+  {
+    "file": "inner-layers-above-solved.svg",
+    "sha256": "808858253a5e1f76c2c59f4394810ea8dbf9f6aed4f9d93ac1ec8c83522a1468"
+  },
+  {
+    "file": "inner-layers-complete-ca-solved.png",
+    "sha256": "371c3d1c8a9c27b7f25936d149b18a3f2aaf4182c20cf3cdc427e6a372ab49e9"
+  },
+  {
+    "file": "inner-layers-complete-ca-solved.svg",
+    "sha256": "63ba54f17a51fe419ee0874cca4ce85787201729a54c324fb8afeeebc1ae2a16"
+  },
+  {
+    "file": "inner-layers-left-solved.png",
+    "sha256": "b837c2691ffc828b9a69cdf4531d9422b888a8e8ad2eccbb2a8fda1b6a2a3f82"
+  },
+  {
+    "file": "inner-layers-left-solved.svg",
+    "sha256": "f35130cdb1f1cd31dfd8aadb6761b6d84411235e85700bd1cec9b80f03ccfba9"
+  },
+  {
+    "file": "inner-layers-right-solved.png",
+    "sha256": "68a1f336dbbb23be943012d105d80d28fdd7c2f41283bd1cd82040f45d2b2186"
+  },
+  {
+    "file": "inner-layers-right-solved.svg",
+    "sha256": "79ab6a1abffb3fe3a97ddbd5ff244517a40b45bbe7dc402407334f603656dfb2"
+  },
+  {
+    "file": "inner-layers-solved.png",
+    "sha256": "a836071793ce1a7e3eb0d304fe29f6874daa31dcb494f9c0f24edd8652fc6f53"
+  },
+  {
+    "file": "inner-layers-solved.svg",
+    "sha256": "9683459a2b9465069a0a767216de9897c49be5047688ea50af270d01ada9822c"
+  },
+  {
+    "file": "left-solved.png",
+    "sha256": "42cebd55f4a15fb4db1c5b3c0e95b803a728fe7b39b89751e9f9c570e3c21777"
+  },
+  {
+    "file": "left-solved.svg",
+    "sha256": "cba1d322c3736b67a4daeb231ab5f43091e44966906e0ee4fb86e8d61541f125"
+  },
+  {
+    "file": "outer-layers-solved.png",
+    "sha256": "cb4fc9da12844549825fc4c36f26ad2f3b46f4890587a1e251bbb9d88a8baa29"
+  },
+  {
+    "file": "outer-layers-solved.svg",
+    "sha256": "75b01440f23525811161caeb9ae54663d871f5efec7dc0d48bde6657bc82df00"
+  },
+  {
+    "file": "right-solved.png",
+    "sha256": "4c36f84c96a657d92155d837bd0d88fcbfa8c4fde07edf3d63f00109412b8b1e"
+  },
+  {
+    "file": "right-solved.svg",
+    "sha256": "0de6fadcc3cbe0a04f9c24de4ee644620e4e400ac0e3efe24372280a9ce0ec59"
+  }
+]
