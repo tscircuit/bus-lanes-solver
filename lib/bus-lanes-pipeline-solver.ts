@@ -1954,12 +1954,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
       const retryWithFarEscapes =
         !this.farEscapes &&
         this.options.fanout !== "none" &&
-        !!this.dogboneRequest &&
-        !!farEscapeSignalDogbones(
+        this.dogboneRequest !== undefined &&
+        farEscapeSignalDogbones(
           this.dogboneRequest.input,
           this.dogboneRequest.options,
           this.attempt,
-        )
+        ) !== null
       this.dogboneRequest = undefined
       this.farEscapes = retryWithFarEscapes
       if (!retryWithFarEscapes) this.attempt++
