@@ -25,7 +25,11 @@ export function cleanNativeCarrierSignal(
   ]
   for (const side of carrierToo ? [0, 1, 2] : [0, 2]) {
     const route = runs[side]
-    if (route.length < 2) return null
+    if (route.length < 2) {
+      // A contained via-in-pad escape has no planar TOP run to simplify.
+      if (side === 1) return null
+      continue
+    }
     const layer = side === 1 ? native.allowedLayers![0] : "top"
     const c = {
       ...connection,

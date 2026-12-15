@@ -289,8 +289,16 @@ export function* routePinnedNativeBuses(
   // Negotiate every ordinary lane sharing a carrier together. Freezing one
   // byte's timing bank before its neighbors can trap a later data/command bus.
   // Negotiate unanchored command cohorts before data escapes become fixed.
-  const carriers = [...new Set(targets.values())].sort(
-    (a, b) =>
+  const carriers = [...new Set(targets.values())].sort((a, b) => {
+    if (options.carrierOrder?.length) {
+      const rank = (layer: string) => {
+        const index = options.carrierOrder!.indexOf(layer)
+        return index < 0 ? options.carrierOrder!.length : index
+      }
+      const priority = rank(a) - rank(b)
+      if (priority) return priority
+    }
+    return (
       Number(
         groups.some(
           (g) => targets.get(g.connections[0].name) === b && !g.pairs.length,
@@ -300,8 +308,9 @@ export function* routePinnedNativeBuses(
         groups.some(
           (g) => targets.get(g.connections[0].name) === a && !g.pairs.length,
         ),
-      ),
-  )
+      )
+    )
+  })
   for (const carrier of carriers) {
     const cohort = groups.filter(
       (g) => targets.get(g.connections[0].name) === carrier,
@@ -338,8 +347,14 @@ export function* routePinnedNativeBuses(
       minY: Math.min(...boxes.map((b) => b.minY)),
       maxY: Math.max(...boxes.map((b) => b.maxY)),
     }
+    const localEscapes = reservations.filter(
+      (trace) =>
+        names.has(trace.connection_name!) &&
+        !paired.some((pair) => pair.connection_name === trace.connection_name),
+    )
     const config = {
       ...cohort[0].config,
+      reservedEscapes: options.useReservedEscapes ? localEscapes : undefined,
       adaptiveRepair: true,
       gridStep: step,
       fineGridStep: options.fineGridStep ?? input.minTraceWidth / 3,
@@ -372,12 +387,20 @@ export function* routePinnedNativeBuses(
       // tuned shortest paths otherwise fill each other's only package exits.
       // These provisional paths remain internal. Original timing constraints
       // are restored for matching and checked again at full-board acceptance.
-      const clear = yield* matchNativeCarrierSignals(
+      let clear = yield* matchNativeCarrierSignals(
         { ...local, buses: [], differentialPairs: [] },
         paired,
         config,
         (state) => report({ ...state, stage: `pinned_clear_${state.stage}` }),
       )
+      if (!clear && !options.useReservedEscapes)
+        clear = yield* matchNativeCarrierSignals(
+          { ...local, buses: [], differentialPairs: [] },
+          paired,
+          { ...config, reservedEscapes: localEscapes },
+          (state) =>
+            report({ ...state, stage: `pinned_reserved_clear_${state.stage}` }),
+        )
       if (!clear) return null
       const pairedNames = new Set(paired.map((trace) => trace.connection_name))
       seed.push(
@@ -431,7 +454,7 @@ export function* routePinnedNativeBuses(
         )
       }
     }
-    const result = yield* matchNativeCarrierSignals(
+    let result = yield* matchNativeCarrierSignals(
       local,
       paired,
       {
@@ -445,6 +468,26 @@ export function* routePinnedNativeBuses(
       report,
       seed,
     )
+    // Earlier cohorts may consume every grid-aligned replacement via while
+    // leaving the fanout solver's original sites intact. Retry those exact
+    // native handoffs; do not weaken timing, clearance or final acceptance.
+    if (!result && !options.useReservedEscapes)
+      result = yield* matchNativeCarrierSignals(
+        local,
+        paired,
+        {
+          ...config,
+          reservedEscapes: localEscapes,
+          preserveExistingRoutes:
+            options.preserveExistingRoutes ?? clearTopologyFirst,
+          busTargetLengths,
+          deferSearchLengthBound:
+            options.deferSearchLengthBound ?? !!unanchored.length,
+        },
+        (state) =>
+          report({ ...state, stage: `pinned_reserved_${state.stage}` }),
+        seed,
+      )
     if (!result) return null
     for (let i = completed.length - 1; i >= 0; i--)
       if (names.has(completed[i].connection_name!)) completed.splice(i, 1)
