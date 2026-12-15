@@ -23,7 +23,7 @@ import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import type { NativeSingleCarrierOptions } from "./route-matched-native-single-carrier"
 import type { SimpleRouteJson, Trace } from "./types"
 
-/** Fresh, disjoint timing groups pinned to individual inner carriers. Different
+/** Fresh, disjoint timing groups pinned to individual non-pad copper carriers. Different
  * groups may share a carrier or connect different axis-aligned package pairs.
  * Existing fanouts and overlapping timing groups retain their original path. */
 export function pinnedNativeBusesEligible(input: SimpleRouteJson) {
@@ -68,7 +68,7 @@ export function pinnedNativeBusesEligible(input: SimpleRouteJson) {
       const layer = effectiveCarrierLayers(input, members[0])
       if (
         layer.length !== 1 ||
-        !/^inner\d+$/.test(layer[0]) ||
+        (!/^inner\d+$/.test(layer[0]) && layer[0] !== "bottom") ||
         members.some(
           (c) => effectiveCarrierLayers(input, c).join() !== layer.join(),
         )
@@ -137,7 +137,7 @@ export function* routePinnedNativeBuses(
       holeToHoleClearance: input.minViaHoleEdgeToViaHoleEdgeClearance,
       boardEdgeClearance: input.minBoardEdgeClearance,
     },
-    0,
+    options.fanoutAttempt ?? 0,
   )
   const reservations = fanout.traces as Trace[]
   const completed: Trace[] = []
@@ -258,26 +258,29 @@ export function* routePinnedNativeBuses(
           ? [...new Set([group.config.gridStep, input.minTraceWidth])]
           : [group.config.gridStep]
       for (const gridStep of gridSteps) {
-        paired = yield* planNativePairedCarriers(local, {
-          ...group.config,
-          centerlines,
-          gridStep,
-        })
-        if (
-          paired?.some(
-            (trace) => !joinedSignalGeometryIsValid({ input, trace }),
+        for (const reversePairRails of [false, true]) {
+          paired = yield* planNativePairedCarriers(local, {
+            ...group.config,
+            centerlines,
+            gridStep,
+            reversePairRails,
+          })
+          if (
+            paired?.some(
+              (trace) => !joinedSignalGeometryIsValid({ input, trace }),
+            )
           )
-        )
-          paired = null
-        if (!paired) continue
-        pairedByBus.set(group.bus.busId, paired)
-        const start = completed.length
-        completed.push(...paired)
-        if (yield* planCoupledGroups(index + 1)) return true
-        // Only generated candidates are released. Supplied copper and every
-        // later package's reserved escape remain immutable during backtracking.
-        completed.splice(start)
-        pairedByBus.delete(group.bus.busId)
+            paired = null
+          if (!paired) continue
+          pairedByBus.set(group.bus.busId, paired)
+          const start = completed.length
+          completed.push(...paired)
+          if (yield* planCoupledGroups(index + 1)) return true
+          // Only generated candidates are released. Supplied copper and every
+          // later package's reserved escape remain immutable during backtracking.
+          completed.splice(start)
+          pairedByBus.delete(group.bus.busId)
+        }
       }
     }
     return false
@@ -355,7 +358,9 @@ export function* routePinnedNativeBuses(
         ],
       })
     const seed: Trace[] = []
-    const busTargetLengths: Record<string, number> = {}
+    const busTargetLengths: Record<string, number> = {
+      ...options.busTargetLengths,
+    }
     const clearTopologyFirst =
       unanchored.length > 0 &&
       cohort.every(
@@ -379,7 +384,7 @@ export function* routePinnedNativeBuses(
         ...clear.filter((trace) => !pairedNames.has(trace.connection_name)),
       )
       for (const group of unanchored)
-        busTargetLengths[group.bus.busId] = Math.max(
+        busTargetLengths[group.bus.busId] ??= Math.max(
           group.bus.minLength ?? 0,
           Math.ceil(
             Math.max(
@@ -420,7 +425,7 @@ export function* routePinnedNativeBuses(
           seed.push(clean)
           lengths.push(length(clean.route))
         }
-        busTargetLengths[group.bus.busId] = Math.max(
+        busTargetLengths[group.bus.busId] ??= Math.max(
           group.bus.minLength ?? 0,
           Math.ceil(Math.max(...lengths) * 1.5),
         )

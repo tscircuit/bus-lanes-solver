@@ -160,7 +160,7 @@ export function* routeNativeGroups(
             input.minViaHoleEdgeToViaHoleEdgeClearance ?? 0.1,
           boardEdgeClearance: input.minBoardEdgeClearance,
         },
-        attempt,
+        (options.fanoutAttempt ?? 0) + attempt,
       )
       break
     } catch (error) {

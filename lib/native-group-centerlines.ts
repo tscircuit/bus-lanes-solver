@@ -96,10 +96,12 @@ export function nativeGroupCenterlines(
   for (let u = Math.ceil(lower / step) * step; u < upper; u += step) {
     u = Number(u.toFixed(6))
     if (
-      scenes.every((scene, rail) =>
-        scene.visible(
-          point(u + (rail ? halfPitch : -halfPitch), out),
-          point(u + (rail ? halfPitch : -halfPitch), incoming),
+      [1, -1].some((order) =>
+        scenes.every((scene, rail) =>
+          scene.visible(
+            point(u + order * (rail ? halfPitch : -halfPitch), out),
+            point(u + order * (rail ? halfPitch : -halfPitch), incoming),
+          ),
         ),
       )
     )
@@ -119,15 +121,15 @@ export function nativeGroupCenterlines(
   const selected: Point[][][] = []
   const add = (path: Point[]) => {
     if (
-      scenes.every((scene, rail) =>
-        (() => {
-          const route = offsetPath(path, (rail ? 1 : -1) * halfPitch)
+      [1, -1].some((order) =>
+        scenes.every((scene, rail) => {
+          const route = offsetPath(path, order * (rail ? 1 : -1) * halfPitch)
           return (
             pointInBox(route[0], source.copper) &&
             pointInBox(route.at(-1)!, target.copper) &&
             scene.pathVisible(route)
           )
-        })(),
+        }),
       )
     )
       selected.push([path])

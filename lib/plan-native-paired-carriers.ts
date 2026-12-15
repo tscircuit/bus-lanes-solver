@@ -18,6 +18,8 @@ export interface NativePairedCarrierOptions {
   packageRegions?: ReturnType<typeof packageApproachRegions>
   /** Retry original approaches when moving a via closes a tuning pocket. */
   balanceApproaches?: boolean
+  /** Explore the opposite geometric rail order without swapping net owners. */
+  reversePairRails?: boolean
   /** Round new pinned-cohort handoffs inward at exact package boundaries. */
   insetHandoffs?: boolean
   protectPairedTerminalVias?: boolean
@@ -187,9 +189,14 @@ export function* planNativePairedCarriers(
       const pair = pairs[i],
         name = pair.connectionNames[rail],
         c = native.connections.find((c) => c.name === name)!
+      // Keep the established order first; the grouped planner can try the
+      // opposite geometric order when that handoff blocks another pair.
+      const firstSide = options.reversePairRails ? 1 : -1
       const path = offsetPath(
         centers[i],
-        ((rail ? 1 : -1) * (native.minTraceWidth + (pair.traceGap ?? 0.1))) / 2,
+        ((rail ? -firstSide : firstSide) *
+          (native.minTraceWidth + (pair.traceGap ?? 0.1))) /
+          2,
       )
       trunks.push({
         type: "pcb_trace",

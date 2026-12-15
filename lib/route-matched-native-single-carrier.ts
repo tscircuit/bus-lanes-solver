@@ -12,7 +12,10 @@ import type { SimpleRouteJson, Trace } from "./types"
 
 export interface NativeSingleCarrierOptions
   extends NativePairedCarrierOptions,
-    NativeCarrierMatchingOptions {}
+    NativeCarrierMatchingOptions {
+  /** Initial native dogbone quadrant; all coordinates stay in the board frame. */
+  fanoutAttempt?: 0 | 1 | 2 | 3
+}
 
 export function nativeSingleCarrierEligible(input: SimpleRouteJson) {
   // Anchored native windows currently model range skew only.
