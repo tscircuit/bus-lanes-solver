@@ -9,53 +9,11 @@ import { negotiateLanes } from "./negotiate-lanes"
 import type { Copper } from "./vector-scene"
 import type { SimpleRouteJson, Trace } from "./types"
 
+export { independentBusGroups } from "./independent-bus-groups"
+
 /** Independent signal layers can finish their bus before the next layer is
  * searched. Bound each fresh paired topology so a closed package approach
  * cannot consume the entire board's routing budget. */
-export function independentBusGroups(
-  input: SimpleRouteJson,
-): SimpleRouteJson[] | null {
-  if ((input.buses?.length ?? 0) < 2) return null
-  const constrained = new Set([
-    ...(input.buses ?? []).flatMap((b) => b.connectionNames),
-    ...(input.differentialPairs ?? []).flatMap((p) => p.connectionNames),
-  ])
-  if (
-    input.connections.some(
-      (c) =>
-        !constrained.has(c.name) ||
-        c.pointsToConnect.some((p) => p.layer !== c.pointsToConnect[0].layer),
-    )
-  )
-    return null
-  const layers = [
-    ...new Set(input.connections.map((c) => c.pointsToConnect[0].layer)),
-  ]
-  if (layers.length < 2) return null
-  const groups = layers.map((layer) => {
-    const connections = input.connections.filter(
-      (c) => c.pointsToConnect[0].layer === layer,
-    )
-    const names = new Set(connections.map((c) => c.name))
-    const buses = (input.buses ?? []).filter((b) =>
-      b.connectionNames.some((n) => names.has(n)),
-    )
-    const differentialPairs = (input.differentialPairs ?? []).filter((p) =>
-      p.connectionNames.some((n) => names.has(n)),
-    )
-    if (
-      buses.some((b) => b.connectionNames.some((n) => !names.has(n))) ||
-      differentialPairs.some((p) =>
-        p.connectionNames.some((n) => !names.has(n)),
-      ) ||
-      differentialPairs.length > 1
-    )
-      return null
-    return { ...input, connections, buses, differentialPairs }
-  })
-  return groups.every((g) => g !== null) ? (groups as SimpleRouteJson[]) : null
-}
-
 export function* routeIndependentBuses(
   groups: SimpleRouteJson[],
   fixed: Copper[],
@@ -77,6 +35,9 @@ export function* routeIndependentBuses(
       : [0, 1, 2, 3, 4, 5]
     for (const variant of variants) {
       if (solved) break
+      // The pair and the remaining lanes try the same topology. Share its
+      // search limit so an expensive pair cannot restart the budget.
+      let stepsLeft = 12_000
       let paired: Trace[] = []
       if (pair) {
         const search = routeCoupledPair(input, pair, fixed, {
@@ -85,10 +46,9 @@ export function* routeIndependentBuses(
           variant,
           excludedPairRoutes: attemptedPairRoutes,
         })
-        let state = search.next(),
-          steps = 0
+        let state = search.next()
         try {
-          while (!state.done && steps++ < 12000) {
+          while (!state.done && stepsLeft-- > 0) {
             yield completed
             state = search.next()
           }
@@ -116,10 +76,9 @@ export function* routeIndependentBuses(
         enableTerminalReservations: () => false,
         checkReachability: !!pair && pairHasUnroutedNativePads(input, pair),
       })
-      let state = search.next(),
-        steps = 0
+      let state = search.next()
       try {
-        while (!state.done && steps++ < 12000) {
+        while (!state.done && stepsLeft-- > 0) {
           yield [...completed, ...state.value]
           state = search.next()
         }
