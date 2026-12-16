@@ -91,7 +91,7 @@ export function tuneNativeCarrierSignal({
   bankCost,
   maxCandidates = 65536,
   preserveExistingBanks = false,
-  maxScoredCandidates = 128,
+  maxScoredCandidates,
 }: {
   native: SimpleRouteJson
   connection: Connection

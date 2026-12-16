@@ -5,7 +5,7 @@ import { BusLanesPipelineSolver } from "../lib/bus-lanes-pipeline-solver"
 import { pinnedNativeBusesEligible } from "../lib/route-pinned-native-buses"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 import type { SimpleRouteJson } from "../lib/types"
-test("pinned cohorts fall back to their assigned fanouts when grid nodes miss legal pad vias", async () => {
+test("pinned cohorts retain their assigned fanouts when grid nodes miss legal pad vias", async () => {
   const ys = [-0.8, 0.8],
     xs = [-2, 2],
     r = 0.252,

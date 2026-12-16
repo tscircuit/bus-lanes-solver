@@ -562,12 +562,7 @@ export function* planNativePairedCarriers(
   } finally {
     if (!solver.solved && !solver.failed) solver.tryFinalAcceptance()
   }
-  if (!solver.solved)
-    return yield* retryPairedCarriersWithoutBalancing({
-      native,
-      options,
-      progress,
-    })
+  if (!solver.solved) return null
   const total = solver.traces.map((t) =>
     length(
       joinSignalEscapes(
@@ -615,12 +610,7 @@ export function* planNativePairedCarriers(
   } finally {
     if (!matcher.solved && !matcher.failed) matcher.tryFinalAcceptance()
   }
-  if (!matcher.solved)
-    return yield* retryPairedCarriersWithoutBalancing({
-      native,
-      options,
-      progress,
-    })
+  if (!matcher.solved) return null
   const joined = matcher.traces.map((t) =>
     joinSignalEscapes(
       t,
@@ -633,21 +623,4 @@ export function* planNativePairedCarriers(
   )
     return null
   return joined
-}
-
-function* retryPairedCarriersWithoutBalancing({
-  native,
-  options,
-  progress,
-}: {
-  native: SimpleRouteJson
-  options: NativePairedCarrierOptions
-  progress?: (stage: string) => void
-}): Generator<void, Trace[] | null> {
-  if (options.balanceApproaches === false) return null
-  return yield* planNativePairedCarriers(
-    native,
-    { ...options, balanceApproaches: false },
-    progress,
-  )
 }

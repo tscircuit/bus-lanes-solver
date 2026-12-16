@@ -7,7 +7,7 @@ import {
 } from "@tscircuit/fanout-solver"
 import type { SimpleRouteJson, Trace } from "../lib/types"
 
-test("native matching retries its finer grid when coarse nodes miss legal through-via sites", () => {
+test("native matching uses the declared fine grid to find legal through-via sites", () => {
   const input: SimpleRouteJson = {
     layerCount: 4,
     allowedLayers: ["inner1"],

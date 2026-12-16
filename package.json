@@ -28,7 +28,7 @@
     "@tscircuit/checks": "0.0.264",
     "@tscircuit/circuit-json-util": "0.0.119",
     "@tscircuit/dogbone-solver": "https://jscdn.tscircuit.com/@tscircuit/dogbone-solver/0.0.5.tgz",
-    "@tscircuit/fanout-solver": "github:tscircuit/fanout-solver#3f1dde2b65307d5620e2fd81a95e4a419c5dbf8d",
+    "@tscircuit/fanout-solver": "github:tscircuit/fanout-solver#6defe81b7ae7063193e864b7c8592da027bf44e6",
     "@tscircuit/math-utils": "^0.0.38",
     "@tscircuit/solver-utils": "^0.0.21",
     "@types/bun": "latest",

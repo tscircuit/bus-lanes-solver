@@ -17,8 +17,6 @@ export interface NativeSingleCarrierOptions
   fanoutAttempt?: 0 | 1 | 2 | 3
   /** Optional carrier negotiation priority; unspecified carriers retain their order. */
   carrierOrder?: string[]
-  /** Keep the fanout solver's reserved pad-to-carrier sites during matching. */
-  useReservedEscapes?: boolean
 }
 
 export function nativeSingleCarrierEligible(input: SimpleRouteJson) {
