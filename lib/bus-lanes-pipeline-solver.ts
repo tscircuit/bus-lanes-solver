@@ -1,3 +1,4 @@
+import { withRoutingReservations } from "./with-routing-reservations"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -196,7 +197,13 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
  * the interconnect solver retains its strict fixed-layer contract. */
 export class BusLanesPipelineSolver extends BaseSolver {
   readonly input: SimpleRouteJson
-  private readonly routingInput: SimpleRouteJson
+  private readonly originalRoutingInput: SimpleRouteJson
+  private get routingInput(): SimpleRouteJson {
+    return withRoutingReservations({
+      input: this.originalRoutingInput,
+      traces: this.pendingRoutingPlan.traces,
+    })
+  }
   readonly options: BusLanesPipelineOptions
   phase = "resolve_layers"
   traces: Trace[] = []
@@ -206,6 +213,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private routingDeadline = Infinity
   private nativeGroupsActive = false
   private acceptedTraces?: Trace[]
+  /** Later copper stays reserved until current cleanup finishes. Its own
+   * routing stage receives these paths as movable native traces. */
+  readonly pendingRoutingPlan: { traces: Trace[] } = { traces: [] }
   /** The route this request planned for the next one on its board, once
    * solved. The caller hands it to that request as `plannedRoute`. */
   nextRequestPlannedRoute?: PlannedRoute
@@ -677,7 +687,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         nativeSingleCarrierEligible(routingInput))
     if (!usesNativeMatching)
       routingInput = withSkewRoundoffReserve(routingInput)
-    this.routingInput = routingInput
+    this.originalRoutingInput = routingInput
     this.options = { smoothTuning: true, denseSearch: true, ...options }
     this.stats = { carrierStrategy: this.carrierStrategy.name }
     const plannedRoute = this.input.plannedRoute
@@ -711,10 +721,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
         (connection) => connection.pointsToConnect.length > 2,
       )
     ) {
-      this.nativeSingleCarrier = routeMultiTerminalBuses(
-        this.routingInput,
-        this.options,
-      )
+      this.nativeSingleCarrier = routeMultiTerminalBuses({
+        input: this.routingInput,
+        options: this.options,
+        plan: this.pendingRoutingPlan,
+      })
       this.phase = "route_multi_terminal_buses"
     } else if (options.goal === "connectivity") {
       if (options.fanout === "none")
@@ -990,6 +1001,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     }
   }
   private prepare() {
+    this.pendingRoutingPlan.traces = []
     if (this.options.fanout === "none") {
       this.child = new BusLanesSolver(this.routingInput, this.options)
       return
@@ -1679,6 +1691,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
           throw Error(
             "Generated native surface approaches could not satisfy full-path geometry and matching",
           )
+        this.pendingRoutingPlan.traces = state.value.pendingTraces ?? []
         this.escapes = state.value.escapes
         this.acceptGeneratedTraces(state.value.traces)
         return
@@ -1746,6 +1759,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         if (!state.done) return
         this.sharedPackages = undefined
         if (!state.value) throw Error("Shared-layer bus routing exhausted")
+        this.pendingRoutingPlan.traces = state.value.pendingTraces ?? []
         this.escapes = state.value.escapes
         this.child = BusLanesSolver.forValidation(
           state.value.input,

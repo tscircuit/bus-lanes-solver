@@ -114,7 +114,7 @@ function carrierEndCandidates(
   return candidates
 }
 
-function normalizeCarrierEnds(trace: Trace, scene: VectorScene): Trace {
+export function normalizeCarrierEnds(trace: Trace, scene: VectorScene): Trace {
   const layer = (trace.route[0] as Wire).layer
   if (
     !trace.route.every(

@@ -1,3 +1,5 @@
+import type { CompletedGeneratedSurfaceCarriers } from "./finish-generated-surface-carriers"
+import { routeNativeBgaSignals } from "./route-native-bga-signals"
 import { carrierCompactionView } from "./carrier-compaction-view"
 import { finishSurfaceTiming } from "./finish-surface-timing"
 import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
@@ -25,6 +27,7 @@ import type {
   SimpleRouteJson,
   Terminal,
   Trace,
+  Wire,
 } from "./types"
 
 type ComponentId = NonNullable<Obstacle["componentId"]>
@@ -33,20 +36,27 @@ type CopperLayer = Terminal["layer"]
 /** Route native terminals in board-world mm, +X right and +Y up.
  * Retain successful sequential routes; negotiate fresh branches together only
  * after an explicit routing failure. Supplied copper stays immutable. */
-export function* routeMultiTerminalBuses(
-  input: SimpleRouteJson,
-  options: BusLanesPipelineOptions,
-): Generator<void, Trace[] | null> {
+export function* routeMultiTerminalBuses({
+  input,
+  options,
+  plan = { traces: [] },
+}: {
+  input: SimpleRouteJson
+  options: BusLanesPipelineOptions
+  plan?: { traces: Trace[] }
+}): Generator<void, Trace[] | null> {
   const sequential = yield* routeMultiTerminalBusesAttempt({
     input,
     options,
     prepareTogether: false,
+    plan,
   })
   if (sequential) return sequential
   return yield* routeMultiTerminalBusesAttempt({
     input,
     options,
     prepareTogether: true,
+    plan,
   })
 }
 
@@ -56,10 +66,12 @@ function* routeMultiTerminalBusesAttempt({
   input,
   options,
   prepareTogether,
+  plan,
 }: {
   input: SimpleRouteJson
   options: BusLanesPipelineOptions
   prepareTogether: boolean
+  plan: { traces: Trace[] }
 }): Generator<void, Trace[] | null> {
   const branchedNames = new Set(
     input.connections
@@ -220,6 +232,7 @@ function* routeMultiTerminalBusesAttempt({
     connections = expanded
     routingBuses = [...(input.buses ?? []), ...branchBuses]
   }
+  const pendingTraces: Trace[] = []
   const completed: Trace[] = [...prepared.traces]
   const physicalLayers = getCopperLayerNames(input.layerCount)
   let groups: Connection[][] = [
@@ -251,7 +264,7 @@ function* routeMultiTerminalBusesAttempt({
       const request = {
         ...input,
         connections: group,
-        traces: [...(input.traces ?? []), ...completed],
+        traces: [...(input.traces ?? []), ...pendingTraces, ...completed],
         buses: routingBuses
           ?.map((bus) => {
             const requested = {
@@ -275,10 +288,32 @@ function* routeMultiTerminalBusesAttempt({
             return requested
           })
           .filter((bus) => bus.connectionNames.length > 0),
-        pendingRoutingAccess,
+        pendingRoutingAccess: pendingRoutingAccess
+          .map((request) => ({
+            ...request,
+            connections: request.connections.filter(
+              (connection) =>
+                !pendingTraces.some(
+                  (trace) => trace.connection_name === connection.name,
+                ),
+            ),
+          }))
+          .filter((request) => request.connections.length),
         differentialPairs: input.differentialPairs?.filter((pair) =>
           pair.connectionNames.every((name) => names.has(name)),
         ),
+      }
+      // Keep the existing branch router unless a coordinated plan reserves later copper.
+      let bga: CompletedGeneratedSurfaceCarriers | null = null
+      if (pendingTraces.length)
+        bga = yield* routeNativeBgaSignals({ native: request, options })
+      if (bga) {
+        for (const trace of bga.traces)
+          completed.push({
+            ...trace,
+            pcb_trace_id: `multi_terminal_${terminalIndex}_${trace.pcb_trace_id}`,
+          })
+        continue
       }
       const solver = new BusLanesPipelineSolver(request, options)
       while (!solver.solved && !solver.failed) {
@@ -286,6 +321,7 @@ function* routeMultiTerminalBusesAttempt({
         yield
       }
       if (!solver.solved) return null
+      pendingTraces.push(...solver.pendingRoutingPlan.traces)
       for (const trace of solver.traces) {
         completed.push({
           ...trace,
@@ -337,6 +373,24 @@ function* routeMultiTerminalBusesAttempt({
             Math.hypot(b.x - terminal.x, b.y - terminal.y)
         )
       })
+      if (!attachments.length) {
+        attachments.push(
+          ...completed
+            .filter((trace) => trace.connection_name === connection.name)
+            .flatMap((trace) =>
+              trace.route.filter(
+                (point): point is Wire =>
+                  point.route_type === "wire" &&
+                  effectiveCarrierLayers(input, connection).includes(
+                    point.layer,
+                  ),
+              ),
+            ),
+        )
+        attachments.sort(
+          (a, b) => distance(a, terminal) - distance(b, terminal),
+        )
+      }
       if (!attachments.length)
         throw Error("No routed copper for a multi-terminal branch")
       const attachment = yield* selectBranchAttachment({
@@ -441,5 +495,6 @@ function* routeMultiTerminalBusesAttempt({
   ) {
     throw Error("Completed branch paths do not meet their length constraints")
   }
+  plan.traces = pendingTraces
   return traces
 }

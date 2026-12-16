@@ -1,3 +1,4 @@
+import { routeNativeBgaSignals } from "./route-native-bga-signals"
 import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
 import { planNativePairSeed } from "./plan-native-pair-seed"
@@ -97,6 +98,19 @@ export function* routeFreshSurfaceBuses(
       const candidate = next.value
       if (candidate?.phase === "timing") {
         matchedTiming = candidate.state
+        const bga = yield* routeNativeBgaSignals({
+          native,
+          previous: candidate.state,
+          options,
+          terminalRouting: "reserve_vias",
+        })
+        if (bga)
+          return {
+            pendingTraces: bga.pendingTraces,
+            input: bga.input,
+            traces: bga.carriers,
+            escapes: bga.escapes,
+          }
       }
       if (
         candidate &&
