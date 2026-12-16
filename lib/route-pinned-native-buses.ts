@@ -209,7 +209,9 @@ export function* routePinnedNativeBuses(
         ...input.connections,
         ...(options.fixedConnections ?? []),
       ],
-      balanceApproaches: options.balanceApproaches ?? false,
+      balanceApproaches:
+        options.balanceApproaches ??
+        pairs.some((pair) => pair.maxUncoupledLength !== undefined),
       busTargetLength:
         options.busTargetLengths?.[bus.busId] ??
         options.busTargetLength ??
@@ -236,7 +238,41 @@ export function* routePinnedNativeBuses(
   >()
   // Every coupled backbone is reserved before ordinary lanes can close a later
   // package exit. A per-bus timing bank must not strand another bus's strobe.
-  const coupledGroups = groups.filter((group) => group.pairs.length)
+  // Deep package terminals have fewer legal through-barrel exits. Allocate
+  // those bounded pairs before shallower pairs consume their escape space.
+  const coupledGroups = groups
+    .filter((group) => group.pairs.length)
+    .map((group) => ({
+      ...group,
+      escapeDepth: group.pairs.some(
+        (pair) => pair.maxUncoupledLength !== undefined,
+      )
+        ? group.pairs
+            .flatMap((pair) => pair.connectionNames)
+            .reduce(
+              (depth, name) =>
+                depth +
+                group.connections
+                  .find((connection) => connection.name === name)!
+                  .pointsToConnect.reduce((sum, point) => {
+                    const field = packageRegions.find((region) =>
+                      pointInBox(point, region.pads),
+                    )!.pads
+                    return (
+                      sum +
+                      Math.min(
+                        point.x - field.minX,
+                        field.maxX - point.x,
+                        point.y - field.minY,
+                        field.maxY - point.y,
+                      )
+                    )
+                  }, 0),
+              0,
+            )
+        : 0,
+    }))
+    .sort((a, b) => b.escapeDepth - a.escapeDepth)
   if (
     !(yield* planCoupledNativeBusGroups({
       input,
@@ -326,7 +362,7 @@ export function* routePinnedNativeBuses(
       ...cohort[0].config,
       adaptiveRepair: true,
       gridStep: step,
-      fineGridStep: options.fineGridStep ?? input.minTraceWidth / 3,
+      fineGridStep: options.fineGridStep ?? input.minTraceWidth / 4,
       routingBounds: bounds,
       maxExpansionsPerRoute:
         options.maxExpansionsPerRoute ?? (unanchored.length ? 1500000 : 500000),
@@ -346,7 +382,10 @@ export function* routePinnedNativeBuses(
       ...options.busTargetLengths,
     }
     const clearTopologyFirst =
-      unanchored.length > 0 &&
+      unanchored.some(
+        (group) =>
+          (group.bus.minLength ?? 0) > 0 || group.bus.maxLength !== undefined,
+      ) &&
       cohort.every(
         (group) => !group.pairs.length || group.connections.length === 2,
       )

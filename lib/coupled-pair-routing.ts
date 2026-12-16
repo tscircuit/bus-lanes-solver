@@ -321,7 +321,7 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
-    if (boundedPackageHandoffs && ids.size === 1) {
+    if (nativePairPads && boundedPackageHandoffs && ids.size === 1) {
       // Local signal-pad approaches stay available on a large package or a
       // connector with remote shield holes. Physical obstacles are unchanged.
       const local = packageApproachRegions(
@@ -478,7 +478,7 @@ export function* routeCoupledPairTopology({
     const cost = (point: Point) =>
       (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
       distance(point, centers[1 - end]) +
-      (boundedPackageHandoffs
+      (nativePairPads && boundedPackageHandoffs
         ? 2 *
           Math.max(
             0,
