@@ -571,10 +571,23 @@ export function* matchNativeCarrierSignals(
     firstState = yield* negotiate(
       initial,
       [],
-      options.fineGridStep ?? options.gridStep ?? original.minTraceWidth,
+      options.gridStep ?? original.minTraceWidth,
       options.maxPasses ?? 48,
       "native_global_matching",
     )
+  }
+  if (!firstState) {
+    const coarseStep = options.gridStep ?? original.minTraceWidth
+    const fineStep = options.fineGridStep ?? original.minTraceWidth / 2
+    if (fineStep < coarseStep) {
+      firstState = yield* negotiate(
+        initial,
+        [],
+        fineStep,
+        options.maxLocalPasses ?? 48,
+        "native_fine_matching",
+      )
+    }
   }
   if (!firstState) return null
   let state: State = firstState

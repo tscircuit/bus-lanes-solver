@@ -324,7 +324,6 @@ export function* routePinnedNativeBuses(
     )
     const config = {
       ...cohort[0].config,
-      reservedEscapes: localEscapes,
       adaptiveRepair: true,
       gridStep: step,
       fineGridStep: options.fineGridStep ?? input.minTraceWidth / 3,
@@ -357,12 +356,20 @@ export function* routePinnedNativeBuses(
       // tuned shortest paths otherwise fill each other's only package exits.
       // These provisional paths remain internal. Original timing constraints
       // are restored for matching and checked again at full-board acceptance.
-      const clear = yield* matchNativeCarrierSignals(
+      let clear = yield* matchNativeCarrierSignals(
         { ...local, buses: [], differentialPairs: [] },
         paired,
         config,
         (state) => report({ ...state, stage: `pinned_clear_${state.stage}` }),
       )
+      if (!clear)
+        clear = yield* matchNativeCarrierSignals(
+          { ...local, buses: [], differentialPairs: [] },
+          paired,
+          { ...config, reservedEscapes: localEscapes },
+          (state) =>
+            report({ ...state, stage: `pinned_reserved_clear_${state.stage}` }),
+        )
       if (!clear) return null
       const pairedNames = new Set(paired.map((trace) => trace.connection_name))
       seed.push(
@@ -416,7 +423,7 @@ export function* routePinnedNativeBuses(
         )
       }
     }
-    const result = yield* matchNativeCarrierSignals(
+    let result = yield* matchNativeCarrierSignals(
       local,
       paired,
       {
@@ -430,6 +437,26 @@ export function* routePinnedNativeBuses(
       report,
       seed,
     )
+    // Earlier cohorts may consume every grid-aligned replacement via while
+    // leaving the fanout solver's original sites intact. Retry those exact
+    // native handoffs; do not weaken timing, clearance or final acceptance.
+    if (!result)
+      result = yield* matchNativeCarrierSignals(
+        local,
+        paired,
+        {
+          ...config,
+          reservedEscapes: localEscapes,
+          preserveExistingRoutes:
+            options.preserveExistingRoutes ?? clearTopologyFirst,
+          busTargetLengths,
+          deferSearchLengthBound:
+            options.deferSearchLengthBound ?? !!unanchored.length,
+        },
+        (state) =>
+          report({ ...state, stage: `pinned_reserved_${state.stage}` }),
+        seed,
+      )
     if (!result) return null
     for (let i = completed.length - 1; i >= 0; i--)
       if (names.has(completed[i].connection_name!)) completed.splice(i, 1)
