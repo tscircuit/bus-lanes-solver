@@ -20,7 +20,7 @@ export function* optimizePipelineVias(
     { ...input, traces: copper },
     {
       // Bound optional cleanup independently of the main routing budget.
-      maxIterations: 128,
+      maxIterations: 256,
       maxCandidates: 32,
       searchPadding: 2.5,
       validate: (traces) =>
