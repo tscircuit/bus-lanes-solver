@@ -1,0 +1,19 @@
+name: Check completed native pair snapshots without exporting geometry
+on:
+  push:
+    branches: [analysis/coordinated-native-bga-validation]
+    paths: [.github/workflows/native-pair-snapshot-audit.yml]
+permissions: {contents: read}
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: abbbd2669d13661d991bb242c38000c0ad123b74, persist-credentials: false}
+      - uses: oven-sh/setup-bun@v2
+        with: {bun-version: '1.4.0'}
+      - run: bun install --backend copyfile --ignore-scripts
+      - name: Require complete connectivity and all existing physical and timing assertions
+        run: BUN_UPDATE_SNAPSHOTS=1 bun test tests/repros/h616-user-buses.test.ts tests/repros/icepi-native-carriers.test.ts
+      - name: Report only hashes of the validated snapshots
+        run: sha256sum tests/repros/__snapshots__/h616-user-buses.snap.svg tests/repros/__snapshots__/icepi-native-carriers.snap.svg
