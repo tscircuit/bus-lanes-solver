@@ -3,6 +3,9 @@ name: AM3352 benchmark
 on:
   pull_request:
   workflow_dispatch:
+  push:
+    branches: [analysis/coordinated-native-bga-validation]
+    paths: [.github/workflows/am3352-benchmark.yml]
 
 permissions:
   contents: read
@@ -26,8 +29,8 @@ jobs:
       - name: Pin base and head
         id: refs
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE_SHA: 5d770a8d25c16a4772d63e5de0be94a8f6d54a6f
+          HEAD_SHA: 02bcb4aa11dc8bde567a0658e615e24d33d0a895
         run: |
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
           echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"

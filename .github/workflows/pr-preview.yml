@@ -2,6 +2,9 @@ name: PR package preview
 
 on:
   pull_request:
+  push:
+    branches: [analysis/coordinated-native-bga-validation]
+    paths: [.github/workflows/pr-preview.yml]
 
 permissions:
   contents: read
