@@ -28,7 +28,9 @@ export function snapshotH3NativeCarrier(params: {
     {
       x: centerX,
       y: input.bounds.maxY + 5,
-      text: "H3 CPU-to-DDR reference: original eleven-signal byte lane",
+      text:
+        "H3 CPU-to-DDR reference: original eleven-signal byte lane" +
+        (accepted ? ` | ${validation.uniqueViaDrillCount} vias` : ""),
       fontSize: 0.7,
     },
     {
