@@ -152,20 +152,16 @@ export function* planSharedPairCorridors(options: {
     const pair = pairs[index]
     const reserved = typeof variant === "number" && variant >= 100
     const sceneKey = JSON.stringify([index, layer, reserved])
-    const needsNativeAccess = pair.maxUncoupledLength !== undefined
     const nativeMembers = nativeInput?.connections.filter((connection) =>
       pair.connectionNames.includes(connection.name),
     )
     const useNative =
-      needsNativeAccess &&
       nativeInput &&
       pairHasUnroutedNativePads(nativeInput, pair) &&
       nativeMembers?.every((connection) =>
         connection.pointsToConnect.every((point) => point.layer === layer),
       )
-    const sceneConnections = needsNativeAccess
-      ? (nativeInput?.connections ?? input.connections)
-      : input.connections
+    const sceneConnections = nativeInput?.connections ?? input.connections
     let local = scenes.get(sceneKey) ?? {
       ...input,
       connections: sceneConnections.map((connection) => {

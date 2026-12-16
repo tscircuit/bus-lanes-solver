@@ -60,10 +60,7 @@ export function* routeFreshSurfaceBuses(
   terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   options: SolverOptions,
 ): Generator<void, RepairedBusDogbones | null> {
-  const needsCoupledRouting = native.differentialPairs?.some(
-    (pair) =>
-      pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
-  )
+  const needsCoupledRouting = Boolean(native.differentialPairs?.length)
   const needsBusMatching = native.buses?.some(
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
   )
@@ -241,11 +238,7 @@ export function* routeFreshSurfaceSeeds(
       .flatMap((bus) => bus.connectionNames),
   )
   for (const pair of native.differentialPairs ?? [])
-    if (
-      pair.maxUncoupledLength !== undefined ||
-      pair.connectionNames.some((name) => timingNames.has(name))
-    )
-      for (const name of pair.connectionNames) timingNames.add(name)
+    for (const name of pair.connectionNames) timingNames.add(name)
   const timing = scopeInput(native, timingNames)
   const timingPairs = new Set(
     timing.differentialPairs?.flatMap((pair) => pair.connectionNames),
