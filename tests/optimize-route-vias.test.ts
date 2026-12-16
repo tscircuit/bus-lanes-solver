@@ -4,6 +4,7 @@ import {
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import { optimizeRouteVias, type RouteViaOptimizationOptions } from "../lib"
+import { optimizeRouteViasSteps } from "../lib/optimize-route-vias"
 import type {
   Connection,
   SimpleRouteJson,
@@ -121,6 +122,59 @@ test("uses one planar span to bypass four vias and preserves terminal attachment
   )
 })
 
+test("limits grid work independently of the number of candidate spans", () => {
+  const input = testRoute("top")
+  const validate = validator(input)
+  for (const maxIterations of [-1, 1.5, Infinity, NaN]) {
+    expect(() => optimizeRouteVias(input, { validate, maxIterations })).toThrow(
+      "maxIterations",
+    )
+  }
+
+  // The top obstacle blocks the direct connector. One attempt and one
+  // grid step are insufficient to finish this detour.
+  for (const maxIterations of [0, 1, 2]) {
+    const search = optimizeRouteViasSteps(input, { validate, maxIterations })
+    for (let i = 0; i < maxIterations; i++)
+      expect(search.next().done).toBe(false)
+    expect(search.next()).toEqual({ done: true, value: input.traces })
+  }
+  input.obstacles = []
+  expect(
+    optimizeRouteVias(input, {
+      validate: validator(input),
+      maxIterations: 1,
+    })[0].route,
+  ).toEqual([input.traces[0].route[0], input.traces[0].route.at(-1)!])
+})
+
+test("rejects a sharp join and can still replace a wider span", () => {
+  const input = testRoute("top")
+  input.obstacles = []
+  input.bounds.maxY = 5
+  const trace = input.traces[0]
+  const terminal = input.connections[0].pointsToConnect[1]
+  terminal.x = terminal.y = 4
+  trace.route = [
+    ...trace.route.slice(0, 4),
+    wire(2, 2, "bottom"),
+    { ...via(2, "bottom", "top"), y: 2 },
+    wire(2, 2),
+    { ...wire(4, 4), end_pcb_port_id: terminal.pcb_port_id },
+  ]
+  // With both sites anchored to ports, the only bypass would introduce
+  // a 90-degree turn at (2, 0) despite passing the copper clearance check.
+  const anchored = structuredClone(input)
+  Object.assign(anchored.traces[0].route[1], { end_pcb_port_id: "tap1" })
+  Object.assign(anchored.traces[0].route[6], { start_pcb_port_id: "tap2" })
+  expect(
+    optimizeRouteVias(anchored, { validate: validator(anchored) }),
+  ).toEqual(anchored.traces)
+  const validate = validator(input)
+  const [rerouted] = optimizeRouteVias(input, { validate })
+  expect(rerouted.route).toEqual([trace.route[0], trace.route.at(-1)!])
+})
+
 test("clips the padded search area to the board edges", () => {
   const input = testRoute("top")
   const remainingVias = (searchPadding: number) => {
@@ -157,7 +211,7 @@ test("honors the board audit and routes marked fixed or length constrained", () 
       return traces === input.traces
     },
   })
-  expect(candidateChecks).toBeGreaterThan(1)
+  expect(candidateChecks).toBe(2)
   expect(result).toEqual(input.traces)
 
   const fixed = {
@@ -222,10 +276,20 @@ test("shares a small search budget with a route after a blocked connection", () 
     ],
   })
   const validate = validator(input)
+  // The first route must not get a fresh budget for its grid, or the
+  // next route a fresh budget after the first attempt.
+  expect(optimizeRouteVias(input, { validate, maxIterations: 2 })).toEqual(
+    input.traces,
+  )
   const result = optimizeRouteVias(input, { validate, maxCandidates: 2 })
   expect(result[0]).toEqual(blocked)
   expect(
     result[1].route.filter((point) => point.route_type === "via"),
   ).toHaveLength(0)
   expect(validate(result)).toBe(true)
+  // In the opposite order, the first direct edit survives exhaustion.
+  input.connections.reverse()
+  input.traces.reverse()
+  const partial = optimizeRouteVias(input, { validate, maxIterations: 2 })
+  expect(partial).toEqual([result[1], blocked])
 })

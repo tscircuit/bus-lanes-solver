@@ -7,11 +7,18 @@ import {
   distance,
   getBoundsFromPoints,
 } from "@tscircuit/math-utils"
-import { BusLanesSolver } from "./bus-lanes-solver"
+import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
+import { surfaceBridgeGridStep } from "./route-surface-bridge"
+import { type Copper, fixedCopper, VectorScene } from "./vector-scene"
+import { getShortestVisibleConnector } from "./vector-visibility"
+import { GridVisibilitySearch } from "./grid-visibility"
+import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
+import { nativeSignalGeometryIsValid } from "./native-signal-geometry"
+import { routeAnglesAreConventional } from "./route-angle-validation"
 import type {
   Connection,
+  Point,
   SimpleRouteJson,
-  SolverOptions,
   Terminal,
   Trace,
   Via,
@@ -19,8 +26,8 @@ import type {
 } from "./types"
 
 export interface RouteViaOptimizationOptions<T extends Trace = Trace> {
-  /** Audit the complete copper, including unchanged routes. Called before every
-   * accepted edit, so integrations can enforce their own manufacturing rules. */
+  /** Audit the input and, if improved, the complete proposal. A failed
+   * final audit discards all tentative edits. */
   validate: (traces: readonly T[]) => boolean
   /** Additional connection names whose routed copper must remain immutable. */
   protectedConnectionNames?: readonly string[]
@@ -30,15 +37,19 @@ export interface RouteViaOptimizationOptions<T extends Trace = Trace> {
   maxCandidates?: number
   /** Optional search padding in mm around each original span. */
   searchPadding?: number
-  laneSolverOptions?: Pick<
-    SolverOptions,
-    "denseSearch" | "maxLaneIterations" | "maxSearchIterations"
-  >
+  /** Board-wide limit on span attempts plus grid search steps (default 512).
+   * One step expands at most 500 frontier entries. Zero disables the search. */
+  maxIterations?: number
 }
 
 type RoutePoint = Wire | Via
 type Replacement = { start: number; end: number; retain?: number }
 type Board = Omit<SimpleRouteJson, "traces">
+type SearchBudget = { remaining: number }
+
+// Limit each leg too, so a single blocked layer cannot starve the board.
+const MAX_GRID_STEPS_PER_LEG = 32
+const TARGET_GRID_CELLS = 262_144
 const JOIN_TOLERANCE_MM = 1e-7
 
 function spansToReplace(
@@ -104,11 +115,27 @@ function rankReplacementSpans(
         viaCounts[span.start] -
         Number(span.retain !== undefined)
       const length = pathLengths[span.end] - pathLengths[span.start]
-      // Prefer the spans that remove many transitions without disturbing large
-      // stretches of the original lane.
-      return { span, priority: eliminated / Math.max(length, minTraceWidth) }
+      // A splice in the middle of a wire has to match its incoming heading.
+      // Prefer terminal/via anchors and one planar solve over two around
+      // a retained via. Break ties by transitions saved, then by length.
+      const joins =
+        Number(route[span.start - 1]?.route_type === "wire") +
+        Number(route[span.end + 1]?.route_type === "wire")
+      return {
+        span,
+        joins,
+        eliminated,
+        retainsVia: Number(span.retain !== undefined),
+        priority: eliminated / Math.max(length, minTraceWidth),
+      }
     })
-    .sort((a, b) => b.priority - a.priority)
+    .sort(
+      (a, b) =>
+        a.joins - b.joins ||
+        a.retainsVia - b.retainsVia ||
+        b.eliminated - a.eliminated ||
+        b.priority - a.priority,
+    )
     .map(({ span }) => span)
 }
 
@@ -146,23 +173,23 @@ function localBounds(
   })
 }
 
-function solvePlanarSpan({
+function* solvePlanarSpan({
   input,
   connection,
   start,
   end,
   fixed,
   bounds,
-  solverOptions,
+  budget,
 }: {
   input: Board
   connection: Connection
   start: Wire
   end: Wire
-  fixed: Trace[]
+  fixed: Copper[]
   bounds: Board["bounds"]
-  solverOptions: RouteViaOptimizationOptions["laneSolverOptions"]
-}): Wire[] | undefined {
+  budget: SearchBudget
+}): Generator<void, Wire[] | undefined> {
   if (
     start.layer !== end.layer ||
     input.allowedLayers?.includes(start.layer) === false
@@ -171,79 +198,82 @@ function solvePlanarSpan({
   }
   if (distance(start, end) <= JOIN_TOLERANCE_MM) return [start, end]
   const terminals = [start, end].map(({ x, y, layer }) => ({ x, y, layer }))
-  const solver = new BusLanesSolver(
-    {
-      ...input,
-      bounds,
-      allowedLayers: [start.layer],
-      traces: fixed,
-      buses: [],
-      differentialPairs: [],
-      connections: [
-        {
-          ...connection,
-          pointsToConnect: terminals,
-          width: start.width,
-          nominalTraceWidth: start.width,
-        },
-      ],
-    },
-    {
-      denseSearch: true,
-      maxLaneIterations: 2500,
-      maxSearchIterations: 5000,
-      ...solverOptions,
-    },
+  const local = { ...input, bounds }
+  const scene = new VectorScene(
+    local,
+    { ...connection, pointsToConnect: terminals },
+    start.width,
+    fixed,
   )
-  solver.solve()
-  const route = solver.traces[0]?.route
-  if (
-    !solver.solved ||
-    solver.traces.length !== 1 ||
-    !route ||
-    route.length < 2 ||
-    !route.every(
-      (point): point is Wire =>
-        point.route_type === "wire" &&
-        point.layer === start.layer &&
-        point.width === start.width,
-    )
-  )
-    return undefined
+  const wire = ({ x, y }: Point): Wire => ({
+    route_type: "wire",
+    width: start.width,
+    layer: start.layer,
+    x,
+    y,
+  })
+  const direct = getShortestVisibleConnector({ scene, start, end })
+  if (direct) return direct.map(wire)
+  if (!budget.remaining) return undefined
 
-  const first = route[0]
-  const last = route.at(-1)!
-  if (
-    distance(start, first) <= JOIN_TOLERANCE_MM &&
-    distance(end, last) <= JOIN_TOLERANCE_MM
+  // Use the existing lane grid, aligned to the first anchor. Keep the
+  // physical limits on the scene even when the raster extends past them.
+  const step = surfaceBridgeGridStep(
+    bounds.maxX - bounds.minX,
+    bounds.maxY - bounds.minY,
+    start.width / 2,
+    TARGET_GRID_CELLS,
   )
-    return route
-  if (
-    distance(start, last) <= JOIN_TOLERANCE_MM &&
-    distance(end, first) <= JOIN_TOLERANCE_MM
-  )
-    return route.toReversed()
-  return undefined
+  if (!Number.isFinite(step)) return undefined
+  const search = new GridVisibilitySearch(scene, start, end, [], 4, undefined, {
+    bounds: {
+      ...bounds,
+      minX: start.x - Math.ceil((start.x - bounds.minX) / step) * step,
+      minY: start.y - Math.ceil((start.y - bounds.minY) / step) * step,
+    },
+    step,
+    allTerminalAttachments: true,
+  })
+  try {
+    const limit = Math.min(budget.remaining, MAX_GRID_STEPS_PER_LEG)
+    for (let i = 0; i < limit && !search.failed && !search.solved; i++) {
+      budget.remaining--
+      search.step()
+      yield
+    }
+    if (!search.solved) return undefined
+    const route = reduceOrdinaryTurns(search.result, scene).map(wire)
+    const trace: Trace = {
+      route,
+      connection_name: connection.name,
+      type: "pcb_trace",
+      pcb_trace_id: connection.name,
+    }
+    if (nativeSignalGeometryIsValid(trace)) return route
+    return chamferOrdinaryCorners(local, [trace], scene.copper)[0]
+      .route as Wire[]
+  } finally {
+    search.cancel()
+  }
 }
 
-function replaceSpan({
+function* replaceSpan({
   input,
   trace,
   connection,
   span,
-  otherTraces,
-  options,
+  fixed,
+  searchPadding,
+  budget,
 }: {
   input: Board
   trace: Trace
   connection: Connection
   span: Replacement
-  otherTraces: Trace[]
-  options: Pick<
-    RouteViaOptimizationOptions,
-    "searchPadding" | "laneSolverOptions"
-  >
-}): RoutePoint[] | undefined {
+  fixed: Copper[]
+  searchPadding?: number
+  budget: SearchBudget
+}): Generator<void, RoutePoint[] | undefined> {
   const start = trace.route[span.start]
   const end = trace.route[span.end]
   if (
@@ -268,9 +298,9 @@ function replaceSpan({
     return undefined
   const prefix = trace.route.slice(0, span.start + 1)
   const suffix = trace.route.slice(span.end)
-  const bounds = localBounds(input, removed, options.searchPadding)
+  const bounds = localBounds(input, removed, searchPadding)
   if (!bounds) return undefined
-  const fragments = [prefix, suffix]
+
   const retained =
     span.retain === undefined ? undefined : trace.route[span.retain]
   const crossing =
@@ -293,11 +323,6 @@ function replaceSpan({
           },
         }
       : undefined
-  if (crossing) fragments.push([crossing.entry, crossing.via, crossing.exit])
-  const fixed = [
-    ...otherTraces,
-    ...fragments.map((route) => ({ ...trace, route })),
-  ]
   const solve = (a: Wire, b: Wire) =>
     solvePlanarSpan({
       input,
@@ -306,15 +331,15 @@ function replaceSpan({
       end: b,
       fixed,
       bounds,
-      solverOptions: options.laneSolverOptions,
+      budget,
     })
 
   if (!crossing) {
-    const lane = solve(start, end)
+    const lane = yield* solve(start, end)
     return lane ? [...prefix, ...lane.slice(1, -1), ...suffix] : undefined
   }
-  const left = solve(start, crossing.entry)
-  const right = left && solve(crossing.exit, end)
+  const left = yield* solve(start, crossing.entry)
+  const right = left && (yield* solve(crossing.exit, end))
   if (!left || !right) return undefined
   return [
     ...prefix,
@@ -327,6 +352,31 @@ function replaceSpan({
       : []),
     ...suffix,
   ]
+}
+
+// Imported routes may already contain non-octilinear segments. Check newly
+// routed copper and both joins without disqualifying distant, untouched bends.
+function validReplacement(
+  trace: Trace,
+  route: RoutePoint[],
+  span: Replacement,
+) {
+  const end = route.length - (trace.route.length - span.end)
+  if (
+    !nativeSignalGeometryIsValid({
+      ...trace,
+      route: route.slice(span.start, end + 1),
+    })
+  )
+    return false
+  let first = span.start
+  let last = end
+  while (first > 0 && distance(route[first], route[span.start]) < 1e-8) first--
+  while (last + 1 < route.length && distance(route[last], route[end]) < 1e-8)
+    last++
+  return routeAnglesAreConventional([
+    { ...trace, route: route.slice(first, last + 1) },
+  ])
 }
 
 function countPhysicalVias(input: Board, traces: readonly Trace[]): number {
@@ -354,10 +404,28 @@ export function optimizeRouteVias<T extends Trace>(
   input: Board & { traces: readonly T[] },
   options: RouteViaOptimizationOptions<T>,
 ): T[] {
+  const search = optimizeRouteViasSteps(input, options)
+  let step = search.next()
+  while (!step.done) step = search.next()
+  return step.value
+}
+
+/** The pipeline advances this search cooperatively within its routing budget. */
+export function* optimizeRouteViasSteps<T extends Trace>(
+  input: Board & { traces: readonly T[] },
+  options: RouteViaOptimizationOptions<T>,
+): Generator<void, T[]> {
   const { traces: copper, ...board } = input
-  const { maxViasPerSpan = 6, maxCandidates = 1000, searchPadding } = options
+  const {
+    maxViasPerSpan = 6,
+    maxCandidates = 512,
+    maxIterations = 512,
+    searchPadding,
+  } = options
   if (!Number.isInteger(maxViasPerSpan) || maxViasPerSpan < 2)
     throw Error("maxViasPerSpan must be an integer of at least two")
+  if (!Number.isSafeInteger(maxIterations) || maxIterations < 0)
+    throw Error("maxIterations must be a nonnegative integer")
   if (!Number.isInteger(maxCandidates) || maxCandidates < 0)
     throw Error("maxCandidates must be a nonnegative integer")
   if (
@@ -369,6 +437,7 @@ export function optimizeRouteVias<T extends Trace>(
     throw Error("Via optimization requires valid pre-routed copper")
 
   const traces = [...copper]
+  if (!maxCandidates || !maxIterations) return traces
   const protectedNames = new Set([
     ...(options.protectedConnectionNames ?? []),
     ...(input.differentialPairs?.flatMap((pair) => pair.connectionNames) ?? []),
@@ -408,43 +477,55 @@ export function optimizeRouteVias<T extends Trace>(
     })
     .sort((a, b) => b.vias - a.vias || a.index - b.index)
 
-  let remaining = maxCandidates
-  let viaCount = countPhysicalVias(board, traces)
+  if (!eligible.length) return traces
+  let candidatesLeft = maxCandidates
+  const budget = { remaining: maxIterations }
+  // VectorScene excludes the active net by ownership. Reuse all board
+  // copper until an edit changes the obstacles for subsequent spans.
+  let fixed = fixedCopper({ ...board, traces })
+  const initialVias = countPhysicalVias(board, traces)
+  let viaCount = initialVias
   const getSpans = (index: number) =>
     rankReplacementSpans(
       traces[index].route,
       maxViasPerSpan,
       input.minTraceWidth,
     )
-  let pending = eligible.map((route) => ({
-    ...route,
-    spans: getSpans(route.index),
-    cursor: 0,
-  }))
+  // Each first attempt consumes at least one iteration and one candidate.
+  let pending = eligible
+    .slice(0, Math.min(maxIterations, maxCandidates))
+    .map((route) => ({
+      ...route,
+      spans: getSpans(route.index),
+      cursor: 0,
+    }))
   // Share the global budget in rounds. A densely routed connection can have
   // hundreds of candidate spans and should not starve the other connections.
-  while (remaining > 0 && pending.length > 0) {
+  while (candidatesLeft > 0 && budget.remaining > 0 && pending.length > 0) {
     for (const candidate of pending) {
-      if (remaining === 0) break
+      if (!candidatesLeft || !budget.remaining) break
       const { index, connection } = candidate
       const span = candidate.spans[candidate.cursor++]
       if (!span) continue
-      remaining--
+      candidatesLeft--
+      budget.remaining--
+      yield
       const trace = traces[index]
-      const otherTraces = traces.filter((_, i) => i !== index)
-      const route = replaceSpan({
+      const route = yield* replaceSpan({
         input: board,
         trace,
         connection,
         span,
-        otherTraces,
-        options,
+        fixed,
+        searchPadding,
+        budget,
       })
-      if (!route) continue
+      if (!route || !validReplacement(trace, route, span)) continue
       const proposal = traces.with(index, { ...trace, route })
       const proposedViaCount = countPhysicalVias(board, proposal)
-      if (proposedViaCount >= viaCount || !options.validate(proposal)) continue
+      if (proposedViaCount >= viaCount) continue
       traces[index] = proposal[index]
+      fixed = fixedCopper({ ...board, traces })
       viaCount = proposedViaCount
       candidate.spans = getSpans(index)
       candidate.cursor = 0
@@ -453,5 +534,6 @@ export function optimizeRouteVias<T extends Trace>(
       (candidate) => candidate.cursor < candidate.spans.length,
     )
   }
+  if (viaCount < initialVias && !options.validate(traces)) return [...copper]
   return traces
 }

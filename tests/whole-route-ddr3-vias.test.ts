@@ -17,6 +17,7 @@ import {
 } from "../lib"
 import { getObstacleGraphics } from "../lib/get-obstacle-graphics"
 import { layerColor } from "../lib/layer-colors"
+import { routeAnglesAreConventional } from "../lib/route-angle-validation"
 import { nativeValidationSrj } from "./fixtures/expect-completed-routing"
 
 // Saved routes from autorouter #4200. The fixture includes both source notices.
@@ -46,14 +47,14 @@ const examples = [
     fixture: "allwinner-h3-k51",
     connections: 51,
     inputVias: 258,
-    maxVias: 210,
+    maxVias: 212,
   },
   {
     name: "Zynq 7020 Full",
     fixture: "zynq-7020-full",
     connections: 45,
     inputVias: 212,
-    maxVias: 178,
+    maxVias: 174,
   },
 ]
 
@@ -83,6 +84,8 @@ for (const { name, fixture, connections, inputVias, maxVias } of examples) {
     }
     expect(validate(board.traces)).toBe(true)
     const optimized = optimizeRouteVias(board, {
+      // Spend a larger, deterministic budget on the offline snapshots.
+      maxIterations: 5_000,
       maxCandidates: 512,
       searchPadding: 2.5,
       validate,
@@ -101,6 +104,8 @@ for (const { name, fixture, connections, inputVias, maxVias } of examples) {
       expect(next.connection_name).toBe(trace.connection_name)
       expect(next.route[0]).toEqual(trace.route[0])
       expect(next.route.at(-1)).toEqual(trace.route.at(-1))
+      if (routeAnglesAreConventional([trace]))
+        expect(routeAnglesAreConventional([next])).toBe(true)
       if (trace.isFixed || pairs.has(trace.connection_name ?? "")) {
         expect(next).toEqual(trace)
       }
@@ -112,7 +117,7 @@ for (const { name, fixture, connections, inputVias, maxVias } of examples) {
     await expect(
       routeSnapshotSvg(name, board, optimized, after.size),
     ).toMatchSvgSnapshot(import.meta.path, fixture)
-  }, 240_000)
+  }, 30_000)
 }
 
 function routeSnapshotSvg(
