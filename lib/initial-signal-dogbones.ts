@@ -161,7 +161,13 @@ function routePadCenterAndDogboneEscapes({
     const target = options.targetLayers.get(connection.name)
     if (!target) return null
     for (const [pointIndex, point] of connection.pointsToConnect.entries()) {
-      if (point.layer === target) continue
+      if ((point.layers ?? [point.layer]).includes(target)) {
+        connections[connectionIndex].pointsToConnect[pointIndex] = {
+          ...point,
+          layer: target,
+        }
+        continue
+      }
       if (
         isDrillablePad({ input, point, viaDiameter: options.viaDiameter }) &&
         isPadCenterClear({

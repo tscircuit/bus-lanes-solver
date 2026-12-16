@@ -1,10 +1,13 @@
 import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
-import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
+import {
+  getCopperLayerNames,
+  validateRoutedCopperDrc,
+} from "@tscircuit/fanout-solver"
 import { initialSignalDogbones } from "../lib/initial-signal-dogbones"
 import type { SimpleRouteJson } from "../lib/types"
 
-test("normal fanouts stay available when only one connection needs pad vias", () => {
+test("mixed escapes retain normal fanouts and existing plated carrier access", () => {
   const input: SimpleRouteJson = {
     layerCount: 8,
     minTraceWidth: 0.1,
@@ -61,20 +64,17 @@ test("normal fanouts stay available when only one connection needs pad vias", ()
     })),
   )
   const before = structuredClone(input)
-  const result = initialSignalDogbones(
-    input,
-    {
-      targetLayers: new Map([
-        ["NORMAL", "inner5"],
-        ["PAD", "inner5"],
-      ]),
-      viaDiameter: 0.3,
-      viaHoleDiameter: 0.1,
-      traceWidth: 0.1,
-      clearance: 0.1,
-    },
-    0,
-  )
+  const options = {
+    targetLayers: new Map([
+      ["NORMAL", "inner5"],
+      ["PAD", "inner5"],
+    ]),
+    viaDiameter: 0.3,
+    viaHoleDiameter: 0.1,
+    traceWidth: 0.1,
+    clearance: 0.1,
+  }
+  const result = initialSignalDogbones(input, options, 0)
   const padVias = result.traces.filter((t) =>
     t.pcb_trace_id?.startsWith("via_in_pad_"),
   )
@@ -91,4 +91,50 @@ test("normal fanouts stay available when only one connection needs pad vias", ()
     }).valid,
   ).toBe(true)
   expect(input).toEqual(before)
+
+  for (const normalPadWidth of [0.25, 0.4]) {
+    const mixed = structuredClone(input)
+    const plated = mixed.connections[0].pointsToConnect[0]
+    plated.pcb_port_id = "plated_terminal"
+    plated.layers = getCopperLayerNames(mixed.layerCount)
+    for (const obstacle of mixed.obstacles) {
+      if (obstacle.connectedTo.includes("NORMAL")) {
+        obstacle.width = normalPadWidth
+        obstacle.height = normalPadWidth
+        if (obstacle.center.x === plated.x) obstacle.layers = plated.layers
+      }
+      if (obstacle.connectedTo.includes("PAD") && obstacle.center.x === 3) {
+        obstacle.width = 0.25
+        obstacle.height = 0.25
+      }
+    }
+    const originalMixed = structuredClone(mixed)
+    const mixedResult = initialSignalDogbones(mixed, options, 0)
+    expect(mixedResult.connections[0].pointsToConnect[0]).toEqual({
+      ...plated,
+      layer: "inner5",
+    })
+    expect(mixedResult.traces).toHaveLength(3)
+    expect(
+      mixedResult.traces.some((trace) =>
+        trace.route.some(
+          (point) =>
+            point.route_type === "via" &&
+            point.x === plated.x &&
+            point.y === plated.y,
+        ),
+      ),
+    ).toBe(false)
+    expect(
+      validateRoutedCopperDrc({
+        inputSrj: getFanoutValidationSrj(mixed),
+        routedSrj: getFanoutValidationSrj({
+          ...mixed,
+          traces: mixedResult.traces,
+        }),
+        clearance: 0.1,
+      }).valid,
+    ).toBe(true)
+    expect(mixed).toEqual(originalMixed)
+  }
 })
