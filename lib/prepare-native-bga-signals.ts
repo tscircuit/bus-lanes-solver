@@ -1,4 +1,7 @@
-import { BgaEscapeRoutingSolver } from "@tscircuit/bga-escape-routing-solver"
+import {
+  BgaEscapeRoutingSolver,
+  type BgaEscapeRoutingSolverInput,
+} from "@tscircuit/bga-escape-routing-solver"
 import {
   getCopperLayerNames,
   getRouteViaSpanLayers,
@@ -181,9 +184,11 @@ function identifyCopperTerminal({
 export function prepareNativeBgaSignals({
   native,
   previous,
+  terminalRouting,
 }: {
   native: SimpleRouteJson
   previous: FlexibleSignalState
+  terminalRouting?: BgaEscapeRoutingSolverInput["terminalRouting"]
 }): PreparedNativeBgaSignals | null {
   const completed = [...previous.retained, ...previous.traces]
   const fixed = completed.map((trace) =>
@@ -306,6 +311,7 @@ export function prepareNativeBgaSignals({
   if (!bga) return null
   const physical = getCopperLayerNames(native.layerCount)
   const solver = new BgaEscapeRoutingSolver({
+    terminalRouting,
     board: {
       bounds: native.bounds,
       layerCount: native.layerCount,

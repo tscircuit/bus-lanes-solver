@@ -1,4 +1,5 @@
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
+import type { BgaEscapeRoutingSolverInput } from "@tscircuit/bga-escape-routing-solver"
 import { prepareNativeBgaSignals } from "./prepare-native-bga-signals"
 import { cleanBgaWireRuns, splitBgaCarrier } from "./clean-native-bga-traces"
 import { fixedCopper } from "./vector-scene"
@@ -14,10 +15,12 @@ export function* routeNativeBgaSignals({
   native,
   previous,
   options,
+  terminalRouting = "start_on_pad",
 }: {
   native: SimpleRouteJson
   previous?: FlexibleSignalState
   options: SolverOptions
+  terminalRouting?: BgaEscapeRoutingSolverInput["terminalRouting"]
 }): Generator<void, CompletedGeneratedSurfaceCarriers | null> {
   if (native.layerCount < 4) return null
   previous ??= {
@@ -30,6 +33,7 @@ export function* routeNativeBgaSignals({
   const prepared = prepareNativeBgaSignals({
     native,
     previous,
+    terminalRouting,
   })
   if (!prepared) return null
   const { solver, planningInput, fixed, completed, currentNames } = prepared

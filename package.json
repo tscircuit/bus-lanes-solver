@@ -24,7 +24,7 @@
     "@flatten-js/core": "1.6.2",
     "@tscircuit/alphabet": "0.0.25",
     "@tscircuit/am3352-fanout-generator": "github:tscircuit/fanout-solver#e202cef0a97f59bb9a72357e8eeb5e9f1349529e",
-    "@tscircuit/bga-escape-routing-solver": "github:tscircuit/bga-escape-routing-solver#47a7df6dc6a460056f7dbc8982201048dfe243fa",
+    "@tscircuit/bga-escape-routing-solver": "github:tscircuit/bga-escape-routing-solver#b292195f6847a4ca1a31d72b02e34373584a88a6",
     "@tscircuit/capacity-autorouter": "0.0.718",
     "@tscircuit/checks": "0.0.264",
     "@tscircuit/circuit-json-util": "0.0.119",
