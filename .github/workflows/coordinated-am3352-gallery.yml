@@ -13,7 +13,7 @@ jobs:
       BUN_JSC_miniVMHeapGrowthFactor: '1.05'
     steps:
       - uses: actions/checkout@v4
-        with: {ref: e4988844896a1883c8f06c234cbbac6b7cd14aa8, persist-credentials: false}
+        with: {ref: cb07f22d8a9898b22859525dc4e284ba9fcfa590, persist-credentials: false}
       - uses: oven-sh/setup-bun@v2
         with: {bun-version: '1.4.0'}
       - run: bun install --backend copyfile
@@ -24,7 +24,7 @@ jobs:
           p=Path('scripts/snapshot-routed-am3352.ts');s=p.read_text()
           before='  await exportAm3352RoutedSnapshots(candidates, directory)'
           assert s.count(before)==1
-          p.write_text(s.replace(before,'  const reports = await exportAm3352RoutedSnapshots(candidates, directory)\n  await Bun.write(join(directory, "validation.json"), JSON.stringify({ head: "e4988844896a1883c8f06c234cbbac6b7cd14aa8", reports }))'))
+          p.write_text(s.replace(before,'  const reports = await exportAm3352RoutedSnapshots(candidates, directory)\n  await Bun.write(join(directory, "validation.json"), JSON.stringify({ head: "cb07f22d8a9898b22859525dc4e284ba9fcfa590", reports }))'))
           PY
           bun scripts/snapshot-routed-am3352.ts gallery 3600
       - name: Export only the approved completed PNGs and validation report
