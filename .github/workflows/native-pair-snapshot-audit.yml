@@ -1,4 +1,4 @@
-name: Check completed native pair snapshots without exporting geometry
+name: Validate approved H616 and iCEPi completed snapshots
 on:
   push:
     branches: [analysis/coordinated-native-bga-validation]
@@ -17,3 +17,11 @@ jobs:
         run: BUN_UPDATE_SNAPSHOTS=1 bun test tests/repros/h616-user-buses.test.ts tests/repros/icepi-native-carriers.test.ts
       - name: Report only hashes of the validated snapshots
         run: sha256sum tests/repros/__snapshots__/h616-user-buses.snap.svg tests/repros/__snapshots__/icepi-native-carriers.snap.svg
+      - name: Export the two approved public-board snapshots after successful routing checks
+        uses: actions/upload-artifact@v4
+        with:
+          name: completed-h616-icepi-snapshots
+          path: |
+            tests/repros/__snapshots__/h616-user-buses.snap.svg
+            tests/repros/__snapshots__/icepi-native-carriers.snap.svg
+          if-no-files-found: error
