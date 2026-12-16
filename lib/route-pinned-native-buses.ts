@@ -362,7 +362,16 @@ export function* routePinnedNativeBuses(
       ...cohort[0].config,
       adaptiveRepair: true,
       gridStep: step,
-      fineGridStep: options.fineGridStep ?? input.minTraceWidth / 4,
+      fineGridStep:
+        options.fineGridStep ??
+        input.minTraceWidth /
+          (cohort.some(
+            (group) =>
+              (group.bus.minLength ?? 0) > 0 ||
+              group.bus.maxLength !== undefined,
+          )
+            ? 4
+            : 3),
       routingBounds: bounds,
       maxExpansionsPerRoute:
         options.maxExpansionsPerRoute ?? (unanchored.length ? 1500000 : 500000),

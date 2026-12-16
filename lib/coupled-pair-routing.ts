@@ -173,6 +173,11 @@ export function* routeCoupledPairTopology({
   if (members.some((c) => !c || c.pointsToConnect.length !== 2))
     throw Error("Pair requires two two-terminal connections")
   const nativePairPads = pairHasUnroutedNativePads(input, pair)
+  const pinnedPairCarrier = (input.buses ?? []).some(
+    (bus) =>
+      bus.allowedLayers?.length === 1 &&
+      pair.connectionNames.every((name) => bus.connectionNames.includes(name)),
+  )
   // Bound fresh package approaches before ordinary lanes consume their
   // tuning space. Supplied handoffs keep their existing matching contract.
   const boundedPackageHandoffs =
@@ -321,9 +326,15 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
-    if (nativePairPads && boundedPackageHandoffs && ids.size === 1) {
-      // Local signal-pad approaches stay available on a large package or a
-      // connector with remote shield holes. Physical obstacles are unchanged.
+    if (
+      pinnedPairCarrier &&
+      nativePairPads &&
+      boundedPackageHandoffs &&
+      ids.size === 1
+    ) {
+      // Fixed-carrier handoffs can stay beside signal pads on a large package
+      // or a connector with remote shields. Multi-layer buses retain their
+      // established approach choices. Physical obstacles are unchanged.
       const local = packageApproachRegions(
         { ...input, obstacles: pads, traces: [] },
         margin,
@@ -478,7 +489,7 @@ export function* routeCoupledPairTopology({
     const cost = (point: Point) =>
       (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
       distance(point, centers[1 - end]) +
-      (nativePairPads && boundedPackageHandoffs
+      (pinnedPairCarrier && nativePairPads && boundedPackageHandoffs
         ? 2 *
           Math.max(
             0,
