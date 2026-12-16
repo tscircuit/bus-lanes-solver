@@ -129,7 +129,7 @@ export interface SimpleRouteJson {
 }
 export type PendingRoutingAccess = Pick<
   SimpleRouteJson,
-  "connections" | "buses"
+  "connections" | "buses" | "differentialPairs"
 > & {
   /** Tolerances of that request which differ from this request's. */
   drcTolerances?: RoutingDrcTolerances
