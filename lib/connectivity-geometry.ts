@@ -66,10 +66,31 @@ export function canonicalConnectivityTrace({
   let route = structuredClone(trace.route)
   const indices = route.flatMap((p, i) => (p.route_type === "via" ? [i] : []))
   if (indices.length === 2) {
-    const a = route[indices[0]],
-      b = route[indices[1]]
-    if (Math.hypot(a.x - b.x, a.y - b.y) < 1e-8)
-      route = [...route.slice(0, indices[0]), ...route.slice(indices[1] + 1)]
+    const firstIdx = indices[0]
+    const secondIdx = indices[1]
+    const a = firstIdx !== undefined ? route[firstIdx] : undefined
+    const b = secondIdx !== undefined ? route[secondIdx] : undefined
+    const before = firstIdx !== undefined ? route[firstIdx - 1] : undefined
+    const after = secondIdx !== undefined ? route[secondIdx + 1] : undefined
+    const zeroLengthExcursion =
+      a !== undefined &&
+      firstIdx !== undefined &&
+      secondIdx !== undefined &&
+      route
+        .slice(firstIdx + 1, secondIdx)
+        .every((p) => Math.hypot(p.x - a.x, p.y - a.y) < 1e-8)
+    if (
+      a &&
+      b &&
+      firstIdx !== undefined &&
+      secondIdx !== undefined &&
+      Math.hypot(a.x - b.x, a.y - b.y) < 1e-8 &&
+      zeroLengthExcursion &&
+      before?.route_type === "wire" &&
+      after?.route_type === "wire" &&
+      before.layer === after.layer
+    )
+      route = [...route.slice(0, firstIdx), ...route.slice(secondIdx + 1)]
   }
   for (const side of [0, 1]) {
     if (side) route.reverse()
