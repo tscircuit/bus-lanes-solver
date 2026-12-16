@@ -1,4 +1,4 @@
-name: PR package preview
+name: PR package preview for native pair planning
 
 on:
   pull_request:
