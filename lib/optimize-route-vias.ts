@@ -37,7 +37,8 @@ export interface RouteViaOptimizationOptions<T extends Trace = Trace> {
   maxCandidates?: number
   /** Optional search padding in mm around each original span. */
   searchPadding?: number
-  /** Requested spacing in mm for blocked spans. Defaults to one trace width. */
+  /** Requested spacing in mm for blocked spans. Defaults to half a trace
+   * width for small searches and a full width for larger ones. */
   gridStep?: number
   /** Board-wide limit on span attempts plus grid search steps (default 512).
    * One step expands at most 500 frontier entries. Zero disables the search. */
@@ -51,6 +52,7 @@ type SearchBudget = { remaining: number }
 
 // Limit each leg too, so a single blocked layer cannot starve the board.
 const MAX_GRID_STEPS_PER_LEG = 32
+const DENSE_GRID_CELLS = 65_536
 const TARGET_GRID_CELLS = 262_144
 const JOIN_TOLERANCE_MM = 1e-7
 
@@ -222,10 +224,16 @@ function* solvePlanarSpan({
 
   // Use the existing lane grid, aligned to the first anchor. Keep the
   // physical limits on the scene even when the raster extends past them.
+  const width = bounds.maxX - bounds.minX
+  const height = bounds.maxY - bounds.minY
+  // Halving the pitch quadruples raster work. Only use that resolution by
+  // default when the smaller search area can absorb the extra cells.
+  const denseStep = start.width / 2
+  const useDenseGrid = width * height <= DENSE_GRID_CELLS * denseStep ** 2
   const step = surfaceBridgeGridStep(
-    bounds.maxX - bounds.minX,
-    bounds.maxY - bounds.minY,
-    gridStep ?? start.width,
+    width,
+    height,
+    gridStep ?? (useDenseGrid ? denseStep : start.width),
     TARGET_GRID_CELLS,
   )
   if (!Number.isFinite(step)) return undefined
