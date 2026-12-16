@@ -129,7 +129,7 @@ jobs:
         env:
           BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number || 0 }}
+          PR_NUMBER: ${{ github.event.pull_request.number || 371 }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           MATRIX_RESULT: ${{ needs.benchmark.result }}
         run: |
