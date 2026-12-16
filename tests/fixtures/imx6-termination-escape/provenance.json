@@ -1,0 +1,31 @@
+{
+  "board": "i.MX6 Demo Board",
+  "hardware": {
+    "repository": "ts-manuel/iMX6-Demo-Board",
+    "commit": "f1a40c0f5d6fa711bb6f84a7fa0da9e89bed6def",
+    "path": "kicad/iMX6 Demo Board.kicad_pcb"
+  },
+  "capture": {
+    "coreCommit": "78e95866a6209b8734617783403873c69158496b",
+    "benchmarkRepository": "ShiboSoftwareDev/core-ddr-benchmark",
+    "benchmarkCommit": "831c08fb0f4582088b363bf0c8dac9db9fb3c7ba",
+    "busVersion": "0.0.81",
+    "run": "https://github.com/AnasSarkiz/core-ddr-benchmark/actions/runs/49172933751",
+    "phase": "BUSES",
+    "connections": 52,
+    "inputSha256": "e22609fbc7b46a11f69189d0b75e2ac2db08861e5b57ad9754606f37544b9119"
+  },
+  "constructorOptions": {
+    "reserveEscapeSites": "auto",
+    "hasLaterBusRequest": false
+  },
+  "mainLanes": {
+    "file": "main-lanes.json.gz",
+    "busLanesCommit": "2966eec716eedce31245383cfc279085ee4dd6a4",
+    "busVersion": "0.0.82",
+    "solver": "BusLanesPipelineSolver with constructorOptions, on input.srj.json.gz",
+    "traces": 52,
+    "sha256": "864cf04b83d46ebc658266898fce5f9b4f7ee4c2e84f4cf42caa4a080eff0c34",
+    "sameAs": "phase-2-start traces of i.MX6 in https://github.com/AnasSarkiz/core-ddr-benchmark/actions/runs/49175131451 (Core 78e9586 with bus-lanes 2966eec)"
+  }
+}
