@@ -1,0 +1,38 @@
+name: Completed AM3352 gallery for coordinated routing
+on:
+  push:
+    branches: [analysis/coordinated-native-bga-validation]
+    paths: [.github/workflows/coordinated-am3352-gallery.yml]
+permissions: {contents: read}
+jobs:
+  gallery:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 150
+    env:
+      BUN_JSC_forceRAMSize: '2147483648'
+      BUN_JSC_miniVMHeapGrowthFactor: '1.05'
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: 02bcb4aa11dc8bde567a0658e615e24d33d0a895, persist-credentials: false}
+      - uses: oven-sh/setup-bun@v2
+        with: {bun-version: '1.4.0'}
+      - run: bun install --backend copyfile
+      - name: Freshly solve and validate all eleven before writing completed images
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('scripts/snapshot-routed-am3352.ts');s=p.read_text()
+          before='  await exportAm3352RoutedSnapshots(candidates, directory)'
+          assert s.count(before)==1
+          p.write_text(s.replace(before,'  const reports = await exportAm3352RoutedSnapshots(candidates, directory)\n  await Bun.write(join(directory, "validation.json"), JSON.stringify({ head: "02bcb4aa11dc8bde567a0658e615e24d33d0a895", reports }))'))
+          PY
+          bun scripts/snapshot-routed-am3352.ts gallery 3600
+      - name: Export only the approved completed PNGs and validation report
+        uses: actions/upload-artifact@v4
+        with:
+          name: completed-am3352-gallery
+          path: |
+            gallery/*-solved.png
+            gallery/validation.json
+          if-no-files-found: error
+          retention-days: 14
