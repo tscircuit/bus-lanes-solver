@@ -738,7 +738,11 @@ export function* routeCoupledPairTopology({
           ]) {
             const escapes: Trace[][] = [[], []]
             const firstRail = escapeOrders[0][0]
-            const knownFirstEnd = firstEndEscapes[firstRail]
+            // Caller budgets count escape-search yields. Limit reuse to bounded
+            // handoffs so legacy alternative selection keeps its work budget.
+            const knownFirstEnd = boundedPackageHandoffs
+              ? firstEndEscapes[firstRail]
+              : undefined
             if (knownFirstEnd === null) continue
             for (const [i, escape] of (knownFirstEnd ?? []).entries())
               escapes[i][0] = structuredClone(escape)
@@ -854,7 +858,7 @@ export function* routeCoupledPairTopology({
                   ),
                 )
               }
-              if (end === 0)
+              if (end === 0 && boundedPackageHandoffs)
                 firstEndEscapes[firstRail] = failed
                   ? null
                   : escapes.map((escape) => structuredClone(escape[0]))
