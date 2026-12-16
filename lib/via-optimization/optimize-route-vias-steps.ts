@@ -38,9 +38,8 @@ export function* optimizeRouteViasSteps<T extends Trace>(
   const initialVias = countPhysicalVias(board, traces)
   let viaCount = initialVias
   // Allow one via pad diameter of extra planar copper per drill removed.
-  // Account across the board so shortening one route can fund another detour.
   const lengthPerVia = input.minViaPadDiameter ?? 0.3
-  let addedLength = 0
+  let lengthCredit = 0
   const spanLimits = { maxViasPerSpan, minTraceWidth: input.minTraceWidth }
   // Each first attempt consumes at least one iteration and one candidate.
   let pending = eligible
@@ -76,10 +75,12 @@ export function* optimizeRouteViasSteps<T extends Trace>(
       const proposal = traces.with(index, { ...trace, route })
       const proposedViaCount = countPhysicalVias(board, proposal)
       if (proposedViaCount >= viaCount) continue
-      const proposedLength = addedLength + length(route) - length(trace.route)
-      const allowance = (initialVias - proposedViaCount) * lengthPerVia
-      if (proposedLength > allowance + JOIN_TOLERANCE_MM) continue
-      addedLength = proposedLength
+      const addedLength = length(route) - length(trace.route)
+      const allowance =
+        lengthCredit + (viaCount - proposedViaCount) * lengthPerVia
+      if (addedLength > allowance + JOIN_TOLERANCE_MM) continue
+      if (options.lengthBudget !== "span")
+        lengthCredit = allowance - addedLength
       traces[index] = proposal[index]
       fixed = fixedCopper({ ...board, traces })
       viaCount = proposedViaCount
