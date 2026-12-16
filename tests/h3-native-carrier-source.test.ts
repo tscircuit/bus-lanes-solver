@@ -18,6 +18,7 @@ test("freshly route the unchanged real H3 eleven-signal byte and export its actu
   expect(report.validation?.connectivity.issues).toEqual([])
   expect(report.validation?.copperDrc.issues).toEqual([])
   expect(report.validation?.drillPadOverlaps).toEqual([])
+  expect(report.validation?.uniqueViaDrillCount).toBeLessThanOrEqual(12)
   expect(report.validation?.routeQuality.issues).toEqual([])
   expect(report.validation?.routeQuality.valid).toBe(true)
   expect(report.validation?.valid).toBe(true)

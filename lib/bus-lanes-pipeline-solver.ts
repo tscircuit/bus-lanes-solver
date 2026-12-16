@@ -38,6 +38,7 @@ import {
   type CompletedGeneratedSurfaceCarriers,
 } from "./finish-generated-surface-carriers"
 import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
+import { optimizePipelineVias } from "./optimize-pipeline-vias"
 import { tuneGeneratedPairEscapes } from "./tune-generated-pair-escapes"
 import { routeFreshSurfaceBuses } from "./route-fresh-surface-buses"
 import { rebalancePairEscapes } from "./rebalance-pair-escapes"
@@ -113,6 +114,9 @@ const PROTECTED_ROUTE_SEARCH_FACTOR = 4
 
 export interface BusLanesPipelineOptions extends SolverOptions {
   fanout?: "auto" | "none"
+  /** Reduce repeated layer changes after matched routing. Defaults to the
+   * pipeline's smoothTuning setting (on unless explicitly disabled). */
+  optimizeVias?: boolean
   /** Elapsed routing budget, checked at each cooperative solver step. Native
    * multi-group routing defaults to five minutes, including failed alternatives.
    * Pinned native cohorts receive this budget per occupied inner carrier. */
@@ -213,6 +217,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private plannedTraces?: Trace[]
   private nextRequestPlanning?: Generator<void, void>
   private envelopeOptimization?: Generator<void, void>
+  private viaOptimization?: Generator<void, Trace[]>
   /** Runs only after a complete accepted route exists. A budget interrupt or
    * exception restores that private snapshot, never mutable work-in-progress. */
   protected *optimizeEnvelope(): Generator<void, void> {
@@ -468,9 +473,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
   }
 
   private finishAccepted(early: boolean) {
+    const viaOptimization = this.viaOptimization
+    this.viaOptimization = undefined
     const optimization = this.envelopeOptimization
     this.envelopeOptimization = undefined
     try {
+      viaOptimization?.return(this.acceptedTraces ?? [])
       optimization?.return()
     } catch (error) {
       this.stats = { ...this.stats, optimizationCleanupError: String(error) }
@@ -492,6 +500,23 @@ export class BusLanesPipelineSolver extends BaseSolver {
     if (!early && this.input.pendingRoutingAccess?.[0]?.buses?.length) {
       this.nextRequestPlanning = this.planNextRequest()
       this.phase = "plan_next_request"
+      return
+    }
+    // Leave staged escape reservations and previously planned copper intact.
+    if (
+      !early &&
+      (this.options.optimizeVias ?? this.options.smoothTuning) &&
+      !this.options.hasLaterBusRequest &&
+      !this.input.pendingRoutingAccess?.length &&
+      !this.stats.reusedPlannedRoute &&
+      this.traces.some((t) => t.route.some((p) => p.route_type === "via"))
+    ) {
+      this.viaOptimization = optimizePipelineVias(
+        this.routingInput,
+        this.acceptedTraces,
+        this.options.singleCarrier?.fixedConnections,
+      )
+      this.phase = "optimize_vias"
       return
     }
     this.finishSolved()
@@ -518,6 +543,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       {
         ...this.options,
         reserveEscapeSites: false,
+        optimizeVias: false,
         maxRoutingTimeMs: Number.isFinite(this.routingDeadline)
           ? Math.max(1, this.routingDeadline - performance.now())
           : undefined,
@@ -1602,6 +1628,23 @@ export class BusLanesPipelineSolver extends BaseSolver {
     })
   }
   _step() {
+    if (this.viaOptimization) {
+      try {
+        if (performance.now() >= this.routingDeadline)
+          return this.finishAccepted(true)
+        const step = this.viaOptimization.next()
+        if (!step.done) return
+        if (performance.now() >= this.routingDeadline)
+          return this.finishAccepted(true)
+        this.traces = step.value
+      } catch (error) {
+        this.stats = { ...this.stats, viaOptimizationError: String(error) }
+        return this.finishAccepted(true)
+      }
+      this.viaOptimization = undefined
+      this.finishSolved()
+      return
+    }
     if (this.plannedTraces) {
       this.acceptedTraces = this.plannedTraces
       this.plannedTraces = undefined
