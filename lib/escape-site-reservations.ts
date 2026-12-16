@@ -119,6 +119,10 @@ function canPadHoldVia(
   return !simpleRouteJson.obstacles.some((obstacle) => {
     if (
       obstacle === pad ||
+      // A crossed reference reservation is cleared by the future via's
+      // antipad. A pour on the native pad layer still blocks the escape.
+      (obstacle.isCopperPour &&
+        !obstacle.layers.some((layer) => pad.layers.includes(layer))) ||
       (padNetId !== undefined &&
         getObstacleNetId(obstacle, connMap) === padNetId)
     )

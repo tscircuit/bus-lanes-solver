@@ -1,6 +1,8 @@
+import { isDrillablePad } from "./is-drillable-pad"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { length, simplify } from "./geometry"
+import { joinSignalEscapes } from "./join-signal-escapes"
 import { GridVisibilitySearch, type GridRoutingAccess } from "./grid-visibility"
 import {
   LengthSearchFrontier,
@@ -36,12 +38,29 @@ export class NativeCarrierRouter {
   private regions = new Map<string, Bounds>()
   private frontier = new LengthSearchFrontier()
   private conflicts = new CopperConflictIndex()
-  constructor(
-    readonly input: SimpleRouteJson,
-    readonly step: number,
-    readonly history: readonly Float32Array[],
-    readonly routingBounds: Bounds = input.bounds,
-  ) {
+  readonly input: SimpleRouteJson
+  readonly step: number
+  readonly history: readonly Float32Array[]
+  readonly routingBounds: Bounds
+  readonly reservedEscapes: Trace[]
+  constructor({
+    input,
+    step,
+    history,
+    routingBounds = input.bounds,
+    reservedEscapes = [],
+  }: {
+    input: SimpleRouteJson
+    step: number
+    history: readonly Float32Array[]
+    routingBounds?: Bounds
+    reservedEscapes?: Trace[]
+  }) {
+    this.input = input
+    this.step = step
+    this.history = history
+    this.routingBounds = routingBounds
+    this.reservedEscapes = reservedEscapes
     if (
       !Object.values(routingBounds).every(Number.isFinite) ||
       routingBounds.minX < input.bounds.minX ||
@@ -92,18 +111,37 @@ export class NativeCarrierRouter {
       throw Error(`Missing native package ownership for ${c.name}`)
     return this.regions.get(candidates[0].componentId!)!
   }
-  private grid(
-    c: Connection,
-    layer: string,
-    width: number,
-    soft = [] as ReturnType<typeof fixedCopper>,
-  ) {
+  private grid({
+    c,
+    layer,
+    width,
+    soft = [],
+    forVia = false,
+  }: {
+    c: Connection
+    layer: string
+    width: number
+    soft?: ReturnType<typeof fixedCopper>
+    forVia?: boolean
+  }) {
     const connection = {
       ...c,
       pointsToConnect: c.pointsToConnect.map((p) => ({ ...p, layer })),
     }
     const search = new GridVisibilitySearch(
-      new VectorScene(this.input, connection, width, this.fixed),
+      new VectorScene(
+        this.input,
+        connection,
+        width,
+        forVia
+          ? this.fixed.filter(
+              (copper) =>
+                !copper.pourLayers ||
+                copper.pourLayers.includes("top") ||
+                copper.pourLayers.includes(this.carrier),
+            )
+          : this.fixed,
+      ),
       connection.pointsToConnect[0],
       connection.pointsToConnect[1],
       soft,
@@ -119,7 +157,13 @@ export class NativeCarrierRouter {
     const key = `${c.name}:${layer}:${width}`
     const old = this.cached.get(key)
     if (old) return old
-    const grid = this.grid(c, layer, width)
+    const grid = this.grid({
+      c: c,
+      layer: layer,
+      width: width,
+      soft: [],
+      forVia: true,
+    })
     this.cached.set(key, grid)
     if (this.cached.size > 30)
       this.cached.delete(this.cached.keys().next().value!)
@@ -129,6 +173,51 @@ export class NativeCarrierRouter {
     c: Connection,
     options: NativeCarrierSearchOptions = {},
   ): Generator<void, NativeCarrierCandidate | null> {
+    const escapes = this.reservedEscapes.filter(
+      (trace) => trace.connection_name === c.name,
+    )
+    if (escapes.length) {
+      const handoffs = c.pointsToConnect.map((point) => {
+        const escape = escapes.find(
+          (trace) =>
+            Math.hypot(trace.route[0].x - point.x, trace.route[0].y - point.y) <
+            1e-8,
+        )
+        if (!escape) throw Error(`Missing reserved native escape for ${c.name}`)
+        const handoff = escape.route.at(-1)!
+        if (handoff.route_type !== "wire" || handoff.layer !== this.carrier)
+          throw Error("Reserved native escape must end on its carrier")
+        return { x: handoff.x, y: handoff.y, layer: handoff.layer }
+      })
+      const connection = { ...c, pointsToConnect: handoffs }
+      const local = {
+        ...this.input,
+        connections: this.input.connections.map((item) =>
+          item.name === c.name ? connection : item,
+        ),
+        traces: [...(this.input.traces ?? []), ...this.reservedEscapes],
+      }
+      const router = new NativeCarrierRouter({
+        input: local,
+        step: this.step,
+        history: this.history,
+        routingBounds: this.routingBounds,
+      })
+      const result = yield* router.route(connection, {
+        ...options,
+        maxLength:
+          options.maxLength === undefined
+            ? undefined
+            : options.maxLength -
+              escapes.reduce(
+                (total, escape) => total + length(escape.route),
+                0,
+              ),
+      })
+      return result
+        ? { ...result, trace: joinSignalEscapes(result.trace, escapes) }
+        : null
+    }
     const input = this.input,
       bounds = this.routingBounds,
       step = this.step,
@@ -173,14 +262,15 @@ export class NativeCarrierRouter {
     )
     const soft = softGroups.flat(),
       grids = ["top", this.carrier].map((layer) =>
-        this.grid(c, layer, width, soft),
+        this.grid({ c: c, layer: layer, width: width, soft: soft }),
       )
     const physical = getCopperLayerNames(input.layerCount)
     const vias = physical.map((layer) => this.hardGrid(c, layer, diameter))
     const softVia = ["top", this.carrier].map((layer) =>
-      this.grid(c, layer, diameter, soft),
+      this.grid({ c: c, layer: layer, width: diameter, soft: soft }),
     )
-    const g = grids[0],
+    const startStage = c.pointsToConnect[0].layer === this.carrier ? 1 : 0
+    const g = grids[startStage],
       goalStage = c.pointsToConnect[1].layer === this.carrier ? 1 : 2
     const ends = new Map(
       (goalStage === 1 ? grids[1] : g).ends.map((a) => [
@@ -188,9 +278,11 @@ export class NativeCarrierRouter {
         a.path.toReversed(),
       ]),
     )
-    const sourceBox = this.packageRegion(c, 0),
+    const sourceBox = startStage === 1 ? bounds : this.packageRegion(c, 0),
       targetBox =
-        goalStage === 1 ? options.carrierRegion! : this.packageRegion(c, 1)
+        goalStage === 1
+          ? (options.carrierRegion ?? bounds)
+          : this.packageRegion(c, 1)
     const within = (p: Point, r: Bounds) =>
       p.x >= r.minX && p.x <= r.maxX && p.y >= r.minY && p.y <= r.maxY
     const target = c.pointsToConnect[1],
@@ -208,13 +300,23 @@ export class NativeCarrierRouter {
     frontier.clear()
     for (const a of g.starts)
       frontier.add(
-        a.id,
+        a.id + startStage * N,
         length(a.path) / step,
         Number.isFinite(cap) ? length(a.path) : 0,
-        heuristic(a.id),
+        heuristic(a.id + startStage * N),
         undefined,
         a.path,
       )
+    // Expanded package fields can overlap. Without retaining the first via,
+    // the cheapest staged path can enter and leave its carrier at one point.
+    // Such a zero-length carrier is not a manufactured two-via topology and
+    // gives the length tuner no segment on which to place a timing bank.
+    const firstViaCells = new WeakMap<LengthSearchLabel, number>()
+    const minimumViaSpacing = Math.max(
+      diameter,
+      (input.minViaHoleDiameter ?? 0.15) +
+        (input.minViaHoleEdgeToViaHoleEdgeClearance ?? 0.1),
+    )
     let goal: LengthSearchLabel | undefined,
       expanded = 0
     try {
@@ -293,12 +395,25 @@ export class NativeCarrierRouter {
             Math.hypot(a.x - options.forcedVia.x, a.y - options.forcedVia.y) <
               1e-8) &&
           c.pointsToConnect.every(
-            (p) => Math.hypot(a.x - p.x, a.y - p.y) >= 1e-5,
+            (point) =>
+              Math.hypot(a.x - point.x, a.y - point.y) >= 1e-5 ||
+              (input.allowViaInPad === true &&
+                isDrillablePad({ input, point, viaDiameter: diameter })),
           ) &&
           a.x >= bounds.minX + viaMargin &&
           a.x <= bounds.maxX - viaMargin &&
           a.y >= bounds.minY + viaMargin &&
           a.y <= bounds.maxY - viaMargin &&
+          terminalViasAreSeparated({
+            label,
+            point: a,
+            startStage,
+            goalStage,
+            cellCount: N,
+            firstViaCells,
+            grid: g,
+            minimumViaSpacing,
+          }) &&
           vias.every((v) => !v.isBlocked(cell)) &&
           holeClearsOwnPads(a)
         ) {
@@ -330,7 +445,7 @@ export class NativeCarrierRouter {
       const route: Trace["route"] = goal.rootPath!.map((p) => ({
         ...p,
         route_type: "wire",
-        layer: "top",
+        layer: startStage === 1 ? this.carrier : "top",
         width,
       }))
       for (let i = 1; i < ids.length; i++) {
@@ -436,4 +551,50 @@ export class NativeCarrierRouter {
       frontier.clear()
     }
   }
+}
+
+/** Search labels reference board-world grid points in mm (+X right, +Y up).
+ * Keep distinct terminal drill holes separated across the shared carrier. */
+function terminalViasAreSeparated({
+  label,
+  point,
+  startStage,
+  goalStage,
+  cellCount,
+  firstViaCells,
+  grid,
+  minimumViaSpacing,
+}: {
+  label: LengthSearchLabel
+  point: Point
+  startStage: number
+  goalStage: number
+  cellCount: number
+  firstViaCells: WeakMap<LengthSearchLabel, number>
+  grid: Pick<GridRoutingAccess, "point">
+  minimumViaSpacing: number
+}): boolean {
+  if (
+    startStage !== 0 ||
+    goalStage !== 2 ||
+    Math.floor(label.node / cellCount) !== 1
+  )
+    return true
+  let ancestor = label
+  const uncached: LengthSearchLabel[] = []
+  while (
+    !firstViaCells.has(ancestor) &&
+    ancestor.parent &&
+    Math.floor(ancestor.parent.node / cellCount) === 1
+  ) {
+    uncached.push(ancestor)
+    ancestor = ancestor.parent
+  }
+  const firstCell = firstViaCells.get(ancestor) ?? ancestor.node % cellCount
+  firstViaCells.set(ancestor, firstCell)
+  for (const visited of uncached) firstViaCells.set(visited, firstCell)
+  const first = grid.point(firstCell)
+  return (
+    Math.hypot(point.x - first.x, point.y - first.y) >= minimumViaSpacing - 1e-8
+  )
 }

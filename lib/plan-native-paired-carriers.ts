@@ -16,16 +16,35 @@ export interface NativePairedCarrierOptions {
   centerlines?: Point[][]
   /** Original package fields; temporary reservation vias must not enlarge uncoupled regions. */
   packageRegions?: ReturnType<typeof packageApproachRegions>
-  /** Retry original approaches when moving a via closes a tuning pocket. */
+  /** Omission retains CPU-side search; true explores both package fields. */
   balanceApproaches?: boolean
+  /** Explore the opposite geometric rail order without swapping net owners. */
+  reversePairRails?: boolean
   /** Round new pinned-cohort handoffs inward at exact package boundaries. */
   insetHandoffs?: boolean
   protectPairedTerminalVias?: boolean
   busTargetLength?: number
+  /** Full-copper targets for individual timing buses in a grouped request. */
+  busTargetLengths?: Record<string, number>
   routingBounds?: SimpleRouteJson["bounds"]
   gridStep?: number
   maxApproachPasses?: number
   maxExpansionsPerRoute?: number
+}
+
+/** Board-world mm, +X right/+Y up; sum the two straight via approaches. */
+function getApproachLengthThroughPoint({
+  viaPoint,
+  connection,
+}: {
+  viaPoint: Point
+  connection: Connection
+}): number {
+  const [source, target] = connection.pointsToConnect
+  return (
+    Math.hypot(viaPoint.x - source.x, viaPoint.y - source.y) +
+    Math.hypot(viaPoint.x - target.x, viaPoint.y - target.y)
+  )
 }
 
 function nativeClearance(input: SimpleRouteJson) {
@@ -185,9 +204,14 @@ export function* planNativePairedCarriers(
       const pair = pairs[i],
         name = pair.connectionNames[rail],
         c = native.connections.find((c) => c.name === name)!
+      // Keep the established order first; the grouped planner can try the
+      // opposite geometric order when that handoff blocks another pair.
+      const firstSide = options.reversePairRails ? 1 : -1
       const path = offsetPath(
         centers[i],
-        ((rail ? 1 : -1) * (native.minTraceWidth + (pair.traceGap ?? 0.1))) / 2,
+        ((rail ? -firstSide : firstSide) *
+          (native.minTraceWidth + (pair.traceGap ?? 0.1))) /
+          2,
       )
       trunks.push({
         type: "pcb_trace",
@@ -247,12 +271,12 @@ export function* planNativePairedCarriers(
       new Float32Array(projector.cellCount),
       new Float32Array(projector.cellCount),
     ],
-    router = new NativeCarrierRouter(
-      input,
-      step,
-      history,
-      options.routingBounds,
-    ),
+    router = new NativeCarrierRouter({
+      input: input,
+      step: step,
+      history: history,
+      routingBounds: options.routingBounds,
+    }),
     routed = new Map<string, Trace>(),
     index = new CopperConflictIndex()
   const copperCache = new WeakMap<Trace, ReturnType<typeof fixedCopper>>()
@@ -322,76 +346,111 @@ export function* planNativePairedCarriers(
     yield
   }
   if (!clear) return null
-  // Choose a manufactured CPU via whose actual owned approach balances the
+  // Choose a manufactured package via whose actual owned approach balances the
   // pair before residual package-only tuning. It never edits fixed power.
   for (const pair of pairs) {
     if (options.balanceApproaches === false) continue
-    const totals = pair.connectionNames.map(
-      (name) =>
-        length(routed.get(`${name}_0`)!.route) +
-        length(routed.get(`${name}_1`)!.route),
-    )
-    if (Math.abs(totals[0] - totals[1]) <= 0.1) continue
-    const short = totals[0] < totals[1] ? 0 : 1,
-      name = pair.connectionNames[short],
-      c = legs.find((c) => c.name === `${name}_0`)!,
-      old = routed.get(c.name)!
-    const desired = totals[1 - short] - length(routed.get(`${name}_1`)!.route),
-      point = c.pointsToConnect[0],
-      box = legRegions.get(c.name)!,
-      candidates: Point[] = []
-    const estimate = (p: Point) =>
-      Math.hypot(p.x - point.x, p.y - point.y) +
-      Math.hypot(p.x - c.pointsToConnect[1].x, p.y - c.pointsToConnect[1].y)
-    for (
-      let x = Math.ceil((box.minX - (options.routingBounds?.minX ?? 0)) / step);
-      x <= Math.floor((box.maxX - (options.routingBounds?.minX ?? 0)) / step);
-      x++
-    )
+    for (const side of options.balanceApproaches === true ? [0, 1] : [0]) {
+      const totals = pair.connectionNames.map(
+        (name) =>
+          length(routed.get(`${name}_${side}`)!.route) +
+          length(routed.get(`${name}_${1 - side}`)!.route),
+      )
+      if (Math.abs(totals[0] - totals[1]) <= 0.1) continue
+      const short = totals[0] < totals[1] ? 0 : 1,
+        name = pair.connectionNames[short],
+        c = legs.find((c) => c.name === `${name}_${side}`)!,
+        old = routed.get(c.name)!
+      const desired =
+          totals[1 - short] - length(routed.get(`${name}_${1 - side}`)!.route),
+        point = c.pointsToConnect[0],
+        box = legRegions.get(c.name)!,
+        candidates: Point[] = []
+      const candidateOrigin = {
+        x:
+          options.routingBounds?.minX ??
+          (Math.abs(
+            router.routingBounds.minX / step -
+              Math.round(router.routingBounds.minX / step),
+          ) < 1e-8
+            ? 0
+            : router.routingBounds.minX),
+        y:
+          options.routingBounds?.minY ??
+          (Math.abs(
+            router.routingBounds.minY / step -
+              Math.round(router.routingBounds.minY / step),
+          ) < 1e-8
+            ? 0
+            : router.routingBounds.minY),
+      }
+      const maximumY =
+        options.balanceApproaches === undefined
+          ? Math.min(box.maxY, point.y + 0.2)
+          : box.maxY
       for (
-        let y = Math.ceil(
-          (box.minY + 0.01 - (options.routingBounds?.minY ?? 0)) / step,
-        );
-        y <=
-        Math.floor(
-          (Math.min(box.maxY, point.y + 0.2) -
-            (options.routingBounds?.minY ?? 0)) /
-            step,
-        );
-        y++
-      ) {
-        const p = {
-            x: (options.routingBounds?.minX ?? 0) + x * step,
-            y: (options.routingBounds?.minY ?? 0) + y * step,
-          },
-          lower = estimate(p)
-        if (lower <= desired + 0.3 && lower >= desired - 0.7) candidates.push(p)
+        let x = Math.ceil((box.minX - candidateOrigin.x) / step);
+        x <= Math.floor((box.maxX - candidateOrigin.x) / step);
+        x++
+      )
+        for (
+          let y = Math.ceil((box.minY + 0.01 - candidateOrigin.y) / step);
+          y <= Math.floor((maximumY - candidateOrigin.y) / step);
+          y++
+        ) {
+          const p = {
+              x: candidateOrigin.x + x * step,
+              y: candidateOrigin.y + y * step,
+            },
+            lower = getApproachLengthThroughPoint({
+              viaPoint: p,
+              connection: c,
+            })
+          if (lower <= desired + 0.3 && lower >= desired - 0.7)
+            candidates.push(p)
+        }
+      candidates.sort(
+        (a, b) =>
+          Math.abs(
+            getApproachLengthThroughPoint({ viaPoint: a, connection: c }) -
+              desired,
+          ) -
+          Math.abs(
+            getApproachLengthThroughPoint({ viaPoint: b, connection: c }) -
+              desired,
+          ),
+      )
+      let best = old,
+        error =
+          options.balanceApproaches === undefined
+            ? Infinity
+            : Math.abs(length(old.route) - desired)
+      routed.delete(c.name)
+      for (const p of candidates.slice(0, 200)) {
+        const candidate = yield* router.route(c, {
+          softTraces: [...routed.values()],
+          softPenalty: 30,
+          strict: true,
+          forcedVia: p,
+          carrierRegion: box,
+          maxExpansions: options.maxExpansionsPerRoute,
+        })
+        if (!candidate) continue
+        const delta = Math.abs(length(candidate.trace.route) - desired)
+        if (delta < error) {
+          best = candidate.trace
+          error = delta
+        }
+        if (
+          delta <
+          (options.balanceApproaches === undefined
+            ? 0.09
+            : Math.min(0.09, pair.lengthTolerance / 2))
+        )
+          break
       }
-    candidates.sort(
-      (a, b) =>
-        Math.abs(estimate(a) - desired) - Math.abs(estimate(b) - desired),
-    )
-    let best = old,
-      error = Infinity
-    routed.delete(c.name)
-    for (const p of candidates.slice(0, 200)) {
-      const candidate = yield* router.route(c, {
-        softTraces: [...routed.values()],
-        softPenalty: 30,
-        strict: true,
-        forcedVia: p,
-        carrierRegion: box,
-        maxExpansions: options.maxExpansionsPerRoute,
-      })
-      if (!candidate) continue
-      const delta = Math.abs(length(candidate.trace.route) - desired)
-      if (delta < error) {
-        best = candidate.trace
-        error = delta
-      }
-      if (delta < 0.09) break
+      routed.set(c.name, best)
     }
-    routed.set(c.name, best)
   }
   const full: Trace[] = [],
     escapes: Trace[] = [],
@@ -422,30 +481,42 @@ export function* planNativePairedCarriers(
         ],
       }
       full.push(t)
-      const [first, last] = t.route.flatMap((p, i) =>
-          p.route_type === "via" ? [i] : [],
-        ),
-        route = t.route.slice(first + 1, last)
+      // The coupled carrier can meet zero, one or two pad-layer escapes.
+      // Find its actual contiguous wire run rather than assuming two vias.
+      let carrierStart = t.coupledSection![0]
+      let carrierEnd = t.coupledSection![1]
+      while (carrierStart > 0) {
+        const previous = t.route[carrierStart - 1]!
+        if (previous.route_type !== "wire" || previous.layer !== carrier) break
+        carrierStart--
+      }
+      while (carrierEnd + 1 < t.route.length) {
+        const next = t.route[carrierEnd + 1]!
+        if (next.route_type !== "wire" || next.layer !== carrier) break
+        carrierEnd++
+      }
+      const route = t.route.slice(carrierStart, carrierEnd + 1)
       carriers.push({
         ...t,
         route,
-        coupledSection: t.coupledSection!.map((i) => i - first - 1) as [
+        coupledSection: t.coupledSection!.map((i) => i - carrierStart) as [
           number,
           number,
         ],
       })
-      escapes.push(
-        {
+      if (carrierStart > 0)
+        escapes.push({
           ...t,
           pcb_trace_id: `generated_escape_${name}_0`,
-          route: t.route.slice(0, first + 2),
+          route: t.route.slice(0, carrierStart + 1),
           coupledSection: undefined,
-        },
-        {
+        })
+      if (carrierEnd + 1 < t.route.length)
+        escapes.push({
           ...t,
           pcb_trace_id: `generated_escape_${name}_1`,
           route: t.route
-            .slice(last - 1)
+            .slice(carrierEnd)
             .toReversed()
             .map((p) =>
               p.route_type === "via"
@@ -453,8 +524,7 @@ export function* planNativePairedCarriers(
                 : p,
             ),
           coupledSection: undefined,
-        },
-      )
+        })
       connections.push({
         ...c,
         pointsToConnect: [

@@ -80,7 +80,6 @@ test("native BGA preparation preserves actual later terminals and rules", (): vo
       traces: [],
       escapes: [],
     },
-    terminalRouting: "reserve_vias",
   })
   expect(prepared).not.toBeNull()
   const [routing] = prepared!.solver.getConstructorParams()

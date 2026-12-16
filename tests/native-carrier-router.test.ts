@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { NativeCarrierRouter } from "../lib/native-carrier-router"
@@ -38,10 +39,11 @@ function nativeInput(): SimpleRouteJson {
 }
 function route(input: SimpleRouteJson, maximum = Infinity) {
   const cells = 161 * 81
-  const router = new NativeCarrierRouter(input, 0.1, [
-      new Float32Array(cells),
-      new Float32Array(cells),
-    ]),
+  const router = new NativeCarrierRouter({
+      input: input,
+      step: 0.1,
+      history: [new Float32Array(cells), new Float32Array(cells)],
+    }),
     search = router.route(input.connections[0], {
       maxLength: maximum,
       maxExpansions: 200000,
@@ -61,10 +63,10 @@ test("native carrier uses two plated vias, retains pad ownership and obeys whole
   expect(routeAnglesAreConventional([trace])).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: [trace] },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces: [trace] }),
       clearance: 0.1,
-    } as unknown as Parameters<typeof validateRoutedCopperDrc>[0]).valid,
+    }).valid,
   ).toBe(true)
   expect(input).toEqual(before)
   expect(route(input, 11.9)).toBeNull()
@@ -115,12 +117,12 @@ test("a translated search window preserves native endpoints, obstacles and publi
   const before = structuredClone(input)
   const bounds = { minX: -7.35, maxX: 7.35, minY: -2.35, maxY: 2.35 }
   const cells = 148 * 48
-  const router = new NativeCarrierRouter(
-    input,
-    0.1,
-    [new Float32Array(cells), new Float32Array(cells)],
-    bounds,
-  )
+  const router = new NativeCarrierRouter({
+    input: input,
+    step: 0.1,
+    history: [new Float32Array(cells), new Float32Array(cells)],
+    routingBounds: bounds,
+  })
   const search = router.route(input.connections[0], { maxExpansions: 200000 })
   let result = search.next()
   while (!result.done) result = search.next()
@@ -129,17 +131,22 @@ test("a translated search window preserves native endpoints, obstacles and publi
   expect(trace.route.at(-1)).toMatchObject({ x: 6, y: 0, layer: "top" })
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: [trace] },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces: [trace] }),
       clearance: 0.1,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(input).toEqual(before)
   expect(
     () =>
-      new NativeCarrierRouter(input, 0.1, [], {
-        ...bounds,
-        maxX: 9,
+      new NativeCarrierRouter({
+        input: input,
+        step: 0.1,
+        history: [],
+        routingBounds: {
+          ...bounds,
+          maxX: 9,
+        },
       }),
   ).toThrow("inside the board bounds")
 })

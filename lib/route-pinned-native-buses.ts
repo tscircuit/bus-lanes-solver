@@ -1,37 +1,55 @@
+import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
+import { nativeGroupCenterlines } from "./native-group-centerlines"
+import { planNativePairedCarriers } from "./plan-native-paired-carriers"
 import {
   getCopperLayerNames,
   validateOriginalEndpointConnectivity,
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { NativeCarrierRouter } from "./native-carrier-router"
 import { cleanNativeCarrierSignal } from "./native-carrier-tuning"
 import { length } from "./geometry"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
 import { busLengthReports, pairLengthReports } from "./route-lengths"
 import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
-import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
 import { generatedTraceTerminalViasAreClear } from "./terminal-via-clearance"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
-import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
-import { planNativePairedCarriers } from "./plan-native-paired-carriers"
+import { initialSignalDogbones } from "./initial-signal-dogbones"
 import {
   matchNativeCarrierSignals,
   type NativeCarrierProgress,
 } from "./match-native-carrier-signals"
-import { nativeGroupCenterlines } from "./native-group-centerlines"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import type { NativeSingleCarrierOptions } from "./route-matched-native-single-carrier"
-import type { SimpleRouteJson, Trace } from "./types"
+import type {
+  Bus,
+  Connection,
+  ConnectionName,
+  SimpleRouteJson,
+  Trace,
+} from "./types"
 
-/** Fresh, disjoint timing groups pinned to individual inner carriers. Different
+/** Fresh, disjoint timing groups pinned to individual non-pad copper carriers. Different
  * groups may share a carrier or connect different axis-aligned package pairs.
  * Existing fanouts and overlapping timing groups retain their original path. */
 export function pinnedNativeBusesEligible(input: SimpleRouteJson) {
   // Anchored native windows currently model range skew only.
   if (input.buses?.some((bus) => bus.skewReference !== undefined)) return false
+  const owners = new Set(
+    input.connections.flatMap((connection) => [
+      ...getConnectionCopperOwners({ input, connection }),
+    ]),
+  )
   if (
-    input.outline?.length ||
-    input.traces?.length ||
+    input.traces?.some(
+      (trace) =>
+        !trace.route.length ||
+        (!trace.connection_name && !trace.source_trace_id) ||
+        [trace.connection_name, trace.source_trace_id].some(
+          (owner) => owner !== undefined && owners.has(owner),
+        ),
+    ) ||
     !input.connections.length ||
     !input.buses?.length ||
     input.allowedLayers?.some(
@@ -69,7 +87,7 @@ export function pinnedNativeBusesEligible(input: SimpleRouteJson) {
       const layer = effectiveCarrierLayers(input, members[0])
       if (
         layer.length !== 1 ||
-        !/^inner\d+$/.test(layer[0]) ||
+        (!/^inner\d+$/.test(layer[0]) && layer[0] !== "bottom") ||
         members.some(
           (c) => effectiveCarrierLayers(input, c).join() !== layer.join(),
         )
@@ -124,7 +142,7 @@ export function* routePinnedNativeBuses(
   const targets = new Map(
     input.connections.map((c) => [c.name, effectiveCarrierLayers(input, c)[0]]),
   )
-  const fanout = routeAlternateSignalDogbones(
+  const fanout = initialSignalDogbones(
     input,
     {
       targetLayers: targets,
@@ -138,7 +156,7 @@ export function* routePinnedNativeBuses(
       holeToHoleClearance: input.minViaHoleEdgeToViaHoleEdgeClearance,
       boardEdgeClearance: input.minBoardEdgeClearance,
     },
-    0,
+    options.fanoutAttempt ?? 0,
   )
   const reservations = fanout.traces as Trace[]
   const completed: Trace[] = []
@@ -187,8 +205,20 @@ export function* routePinnedNativeBuses(
       ...options,
       routingBounds: options.routingBounds ?? routingBounds,
       gridStep: options.gridStep ?? input.minTraceWidth / 2,
-      fixedConnections: input.connections,
+      fixedConnections: [
+        ...input.connections,
+        ...(options.fixedConnections ?? []),
+      ],
       balanceApproaches: options.balanceApproaches ?? false,
+      busTargetLength:
+        options.busTargetLengths?.[bus.busId] ??
+        options.busTargetLength ??
+        (pairs.length && Number.isFinite(bus.maxLength)
+          ? ((bus.minLength ?? 0) > 0
+              ? ((bus.minLength ?? 0) + bus.maxLength!) / 2
+              : bus.maxLength! - input.minTraceWidth / 2) -
+            Math.max(...pairs.map((pair) => pair.lengthTolerance))
+          : undefined),
       insetHandoffs: true,
       protectPairedTerminalVias: true,
       packageRegions,
@@ -200,64 +230,40 @@ export function* routePinnedNativeBuses(
     }
     return { bus, connections, pairs, config }
   })
-  const pairedByBus = new Map<string, Trace[]>()
-  const fixedExcept = (excluded: Set<string>) => {
-    const done = new Set(completed.map((t) => t.connection_name))
-    return [
-      ...completed.filter((t) => !excluded.has(t.connection_name!)),
-      ...reservations.filter(
-        (t) =>
-          !done.has(t.connection_name) && !excluded.has(t.connection_name!),
-      ),
-    ]
-  }
-  const localFor = (
-    group: (typeof groups)[number],
-    fixed: Trace[],
-  ): SimpleRouteJson => ({
-    ...input,
-    allowedLayers: [targets.get(group.connections[0].name)!],
-    connections: group.connections,
-    buses: [group.bus],
-    differentialPairs: group.pairs,
-    traces: fixed,
-  })
+  const pairedByBus = new Map<
+    NonNullable<SimpleRouteJson["buses"]>[number]["busId"],
+    Trace[]
+  >()
   // Every coupled backbone is reserved before ordinary lanes can close a later
   // package exit. A per-bus timing bank must not strand another bus's strobe.
-  for (const group of groups.filter((g) => g.pairs.length)) {
-    const pairNames = new Set(group.pairs.flatMap((p) => p.connectionNames))
-    const local = localFor(group, fixedExcept(pairNames))
-    const centers = nativeGroupCenterlines(local, packageRegions)
-    let paired: Trace[] | null = null
-    for (const [attempt, centerlines] of centers.entries()) {
-      progress?.({
-        stage: "pinned_bus_pair",
-        pass: attempt,
-        collisions: 0,
-        unfinished: group.pairs.flatMap((p) => p.connectionNames),
-        traces: completed,
-        groupName: group.bus.name ?? group.bus.busId,
-        completedConnections: completed.length,
-      })
-      paired = yield* planNativePairedCarriers(local, {
-        ...group.config,
-        centerlines,
-      })
-      if (
-        paired?.some((trace) => !joinedSignalGeometryIsValid({ input, trace }))
-      )
-        paired = null
-      if (paired) break
-    }
-    if (!paired) return null
-    pairedByBus.set(group.bus.busId, paired)
-    completed.push(...paired)
-  }
+  const coupledGroups = groups.filter((group) => group.pairs.length)
+  if (
+    !(yield* planCoupledNativeBusGroups({
+      input,
+      coupledGroups,
+      targets,
+      pairedByBus,
+      completed,
+      reservations,
+      packageRegions,
+      options,
+      progress,
+    }))
+  )
+    return null
   // Negotiate every ordinary lane sharing a carrier together. Freezing one
   // byte's timing bank before its neighbors can trap a later data/command bus.
   // Negotiate unanchored command cohorts before data escapes become fixed.
-  const carriers = [...new Set(targets.values())].sort(
-    (a, b) =>
+  const carriers = [...new Set(targets.values())].sort((a, b) => {
+    if (options.carrierOrder?.length) {
+      const firstIndex = options.carrierOrder.indexOf(a)
+      const secondIndex = options.carrierOrder.indexOf(b)
+      const priority =
+        (firstIndex < 0 ? options.carrierOrder.length : firstIndex) -
+        (secondIndex < 0 ? options.carrierOrder.length : secondIndex)
+      if (priority) return priority
+    }
+    return (
       Number(
         groups.some(
           (g) => targets.get(g.connections[0].name) === b && !g.pairs.length,
@@ -267,14 +273,20 @@ export function* routePinnedNativeBuses(
         groups.some(
           (g) => targets.get(g.connections[0].name) === a && !g.pairs.length,
         ),
-      ),
-  )
+      )
+    )
+  })
   for (const carrier of carriers) {
     const cohort = groups.filter(
       (g) => targets.get(g.connections[0].name) === carrier,
     )
     const names = new Set(cohort.flatMap((g) => g.bus.connectionNames))
-    const fixed = fixedExcept(names)
+    const fixed = getPinnedNativeFixedTraces({
+      input,
+      completed,
+      reservations,
+      excluded: names,
+    })
     const paired = cohort.flatMap((g) => pairedByBus.get(g.bus.busId) ?? [])
     const local: SimpleRouteJson = {
       ...input,
@@ -305,6 +317,11 @@ export function* routePinnedNativeBuses(
       minY: Math.min(...boxes.map((b) => b.minY)),
       maxY: Math.max(...boxes.map((b) => b.maxY)),
     }
+    const localEscapes = reservations.filter(
+      (trace) =>
+        names.has(trace.connection_name!) &&
+        !paired.some((pair) => pair.connection_name === trace.connection_name),
+    )
     const config = {
       ...cohort[0].config,
       adaptiveRepair: true,
@@ -325,7 +342,9 @@ export function* routePinnedNativeBuses(
         ],
       })
     const seed: Trace[] = []
-    const busTargetLengths: Record<string, number> = {}
+    const busTargetLengths: Record<string, number> = {
+      ...options.busTargetLengths,
+    }
     const clearTopologyFirst =
       unanchored.length > 0 &&
       cohort.every(
@@ -337,19 +356,27 @@ export function* routePinnedNativeBuses(
       // tuned shortest paths otherwise fill each other's only package exits.
       // These provisional paths remain internal. Original timing constraints
       // are restored for matching and checked again at full-board acceptance.
-      const clear = yield* matchNativeCarrierSignals(
+      let clear = yield* matchNativeCarrierSignals(
         { ...local, buses: [], differentialPairs: [] },
         paired,
         config,
         (state) => report({ ...state, stage: `pinned_clear_${state.stage}` }),
       )
+      if (!clear)
+        clear = yield* matchNativeCarrierSignals(
+          { ...local, buses: [], differentialPairs: [] },
+          paired,
+          { ...config, reservedEscapes: localEscapes },
+          (state) =>
+            report({ ...state, stage: `pinned_reserved_clear_${state.stage}` }),
+        )
       if (!clear) return null
       const pairedNames = new Set(paired.map((trace) => trace.connection_name))
       seed.push(
         ...clear.filter((trace) => !pairedNames.has(trace.connection_name)),
       )
       for (const group of unanchored)
-        busTargetLengths[group.bus.busId] = Math.max(
+        busTargetLengths[group.bus.busId] ??= Math.max(
           group.bus.minLength ?? 0,
           Math.ceil(
             Math.max(
@@ -366,12 +393,12 @@ export function* routePinnedNativeBuses(
         (Math.ceil((bounds.maxX - bounds.minX) / step) + 1) *
         (Math.ceil((bounds.maxY - bounds.minY) / step) + 1)
       const searchInput = { ...local, traces: [...fixed, ...paired] }
-      const router = new NativeCarrierRouter(
-        searchInput,
-        step,
-        [new Float32Array(cells), new Float32Array(cells)],
-        bounds,
-      )
+      const router = new NativeCarrierRouter({
+        input: searchInput,
+        step: step,
+        history: [new Float32Array(cells), new Float32Array(cells)],
+        routingBounds: bounds,
+      })
       for (const group of unanchored) {
         const lengths: number[] = []
         for (const c of group.connections) {
@@ -390,13 +417,13 @@ export function* routePinnedNativeBuses(
           seed.push(clean)
           lengths.push(length(clean.route))
         }
-        busTargetLengths[group.bus.busId] = Math.max(
+        busTargetLengths[group.bus.busId] ??= Math.max(
           group.bus.minLength ?? 0,
           Math.ceil(Math.max(...lengths) * 1.5),
         )
       }
     }
-    const result = yield* matchNativeCarrierSignals(
+    let result = yield* matchNativeCarrierSignals(
       local,
       paired,
       {
@@ -410,6 +437,26 @@ export function* routePinnedNativeBuses(
       report,
       seed,
     )
+    // Earlier cohorts may consume every grid-aligned replacement via while
+    // leaving the fanout solver's original sites intact. Retry those exact
+    // native handoffs; do not weaken timing, clearance or final acceptance.
+    if (!result)
+      result = yield* matchNativeCarrierSignals(
+        local,
+        paired,
+        {
+          ...config,
+          reservedEscapes: localEscapes,
+          preserveExistingRoutes:
+            options.preserveExistingRoutes ?? clearTopologyFirst,
+          busTargetLengths,
+          deferSearchLengthBound:
+            options.deferSearchLengthBound ?? !!unanchored.length,
+        },
+        (state) =>
+          report({ ...state, stage: `pinned_reserved_${state.stage}` }),
+        seed,
+      )
     if (!result) return null
     for (let i = completed.length - 1; i >= 0; i--)
       if (names.has(completed[i].connection_name!)) completed.splice(i, 1)
@@ -444,12 +491,144 @@ export function* routePinnedNativeBuses(
     } as never).valid
   )
     return null
+  const physicalInput = {
+    ...input,
+    connections: [...input.connections, ...(options.fixedConnections ?? [])],
+  }
   const drc = validateRoutedCopperDrc({
-    inputSrj: input,
-    routedSrj: { ...input, traces: completed },
+    inputSrj: physicalInput,
+    routedSrj: {
+      ...physicalInput,
+      traces: [...(input.traces ?? []), ...completed],
+    },
     clearance:
       input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075,
     allowBlindAndBuriedVias: false,
   } as never)
   return drc.valid ? completed : null
+}
+
+/** Keep supplied copper and uncompleted package escapes immutable. */
+function getPinnedNativeFixedTraces({
+  input,
+  completed,
+  reservations,
+  excluded,
+}: {
+  input: SimpleRouteJson
+  completed: Trace[]
+  reservations: Trace[]
+  excluded: ReadonlySet<ConnectionName>
+}): Trace[] {
+  const done = new Set(completed.map((trace) => trace.connection_name))
+  return [
+    ...(input.traces ?? []),
+    ...completed.filter((trace) => !excluded.has(trace.connection_name!)),
+    ...reservations.filter(
+      (trace) =>
+        !done.has(trace.connection_name) &&
+        !excluded.has(trace.connection_name!),
+    ),
+  ]
+}
+
+/** Reserve all paired backbones before ordinary lanes close later exits.
+ * Geometry is board-world mm (+X right, +Y up); backtracking releases only
+ * generated candidates, never supplied copper or reserved package escapes. */
+function* planCoupledNativeBusGroups(params: {
+  index?: number
+  input: SimpleRouteJson
+  coupledGroups: Array<{
+    bus: Bus
+    connections: Connection[]
+    pairs: NonNullable<SimpleRouteJson["differentialPairs"]>
+    config: NativeSingleCarrierOptions & { gridStep: number }
+  }>
+  targets: ReadonlyMap<ConnectionName, string>
+  pairedByBus: Map<Bus["busId"], Trace[]>
+  completed: Trace[]
+  reservations: Trace[]
+  packageRegions: ReturnType<typeof packageApproachRegions>
+  options: NativeSingleCarrierOptions
+  progress?: (state: NativeCarrierProgress) => void
+}): Generator<void, boolean> {
+  const {
+    index = 0,
+    input,
+    coupledGroups,
+    targets,
+    pairedByBus,
+    completed,
+    reservations,
+    packageRegions,
+    options,
+    progress,
+  } = params
+  if (index === coupledGroups.length) return true
+  const group = coupledGroups[index]
+  const pairNames = new Set(group.pairs.flatMap((p) => p.connectionNames))
+  const local: SimpleRouteJson = {
+    ...input,
+    allowedLayers: [targets.get(group.connections[0].name)!],
+    connections: group.connections,
+    buses: [group.bus],
+    differentialPairs: group.pairs,
+    traces: getPinnedNativeFixedTraces({
+      input,
+      completed,
+      reservations,
+      excluded: pairNames,
+    }),
+  }
+  const centers = nativeGroupCenterlines(local, {
+    packageRegions,
+    preferLateralDoglegs: true,
+    allowReversedRails: true,
+  })
+  let paired: Trace[] | null = null
+  for (const [attempt, centerlines] of centers.entries()) {
+    progress?.({
+      stage: "pinned_bus_pair",
+      pass: attempt,
+      collisions: 0,
+      unfinished: group.pairs.flatMap((p) => p.connectionNames),
+      traces: completed,
+      groupName: group.bus.name ?? group.bus.busId,
+      completedConnections: completed.length,
+    })
+    // A denser grid can choose a different via approach, not merely refine
+    // the previous one. Try the native trace-width grid before abandoning a
+    // corridor, while leaving ordinary carrier matching on its finer grid.
+    const gridSteps =
+      options.gridStep === undefined
+        ? [...new Set([group.config.gridStep, input.minTraceWidth])]
+        : [group.config.gridStep]
+    for (const gridStep of gridSteps) {
+      for (const reversePairRails of [false, true]) {
+        paired = yield* planNativePairedCarriers(local, {
+          ...group.config,
+          centerlines,
+          gridStep,
+          reversePairRails,
+        })
+        if (
+          paired?.some(
+            (trace) => !joinedSignalGeometryIsValid({ input, trace }),
+          )
+        )
+          paired = null
+        if (!paired) continue
+        pairedByBus.set(group.bus.busId, paired)
+        const start = completed.length
+        completed.push(...paired)
+        if (yield* planCoupledNativeBusGroups({ ...params, index: index + 1 }))
+          return true
+        // Only generated candidates are released. Supplied copper and every
+        // later package's reserved escape remain immutable during backtracking.
+        completed.splice(start)
+        pairedByBus.delete(group.bus.busId)
+      }
+    }
+  }
+  return false
 }

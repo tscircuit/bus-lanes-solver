@@ -181,11 +181,9 @@ function identifyCopperTerminal({
 export function prepareNativeBgaSignals({
   native,
   previous,
-  terminalRouting,
 }: {
   native: SimpleRouteJson
   previous: FlexibleSignalState
-  terminalRouting: "reserve_vias" | "start_on_pad"
 }): PreparedNativeBgaSignals | null {
   const completed = [...previous.retained, ...previous.traces]
   const fixed = completed.map((trace) =>
@@ -308,7 +306,6 @@ export function prepareNativeBgaSignals({
   if (!bga) return null
   const physical = getCopperLayerNames(native.layerCount)
   const solver = new BgaEscapeRoutingSolver({
-    terminalRouting,
     board: {
       bounds: native.bounds,
       layerCount: native.layerCount,

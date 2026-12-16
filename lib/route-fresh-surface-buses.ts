@@ -99,7 +99,6 @@ export function* routeFreshSurfaceBuses(
           native,
           previous: candidate.state,
           options,
-          terminalRouting: "reserve_vias",
         })
         if (bga)
           return {
