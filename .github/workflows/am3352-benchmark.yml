@@ -3,16 +3,6 @@ name: AM3352 benchmark
 on:
   pull_request:
   workflow_dispatch:
-    inputs:
-      base_sha:
-        description: Pinned baseline commit (blank uses the selected ref)
-        type: string
-        required: false
-        default: ""
-      gallery_only:
-        description: Fresh validated head routes for review snapshots (not paired acceptance)
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -36,7 +26,7 @@ jobs:
       - name: Pin base and head
         id: refs
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base_sha || github.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
@@ -96,7 +86,6 @@ jobs:
             )
           done
       - name: Fresh base and head solves with identical fixtures and budgets
-        if: ${{ !inputs.gallery_only }}
         env:
           SAMPLE: ${{ matrix.sample }}
           BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
@@ -107,35 +96,6 @@ jobs:
             --main base/lib/index.ts --pr head/lib/index.ts \
             --main-sha "$BASE_SHA" --pr-sha "$HEAD_SHA" --controller-sha "$BASE_SHA" \
             --output "results/$SAMPLE.json"
-      - name: Fresh validated head routes for review snapshots
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.gallery_only }}
-        env:
-          SAMPLE: ${{ matrix.sample }}
-          BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
-        run: |
-          bun --eval '
-            import { mkdir, writeFile } from "node:fs/promises";
-            import { resolve } from "node:path";
-            import { runBenchmarkProcess } from "./base/scripts/pr-benchmark/run-pair.ts";
-            const sample = process.env.SAMPLE;
-            const result = await runBenchmarkProcess([
-              resolve("base/scripts/benchmark.ts"), "--worker", sample,
-              "--timeout-seconds", "3600", "--solver", resolve("head/lib/index.ts"),
-              "--routes-directory", resolve("results/routes"),
-            ], resolve("base"), 3720000);
-            await mkdir("results", { recursive: true });
-            const { stdout, stderr, ...artifact } = result;
-            await writeFile(`results/${sample}.gallery.json`, JSON.stringify({
-              ...artifact, baseSha: process.env.BASE_SHA, headSha: process.env.HEAD_SHA,
-              controllerSha: process.env.BASE_SHA, purpose: "fresh head gallery; not paired acceptance",
-            }, null, 2));
-            await writeFile(`results/${sample}.stdout.log`, stdout);
-            await writeFile(`results/${sample}.stderr.log`, stderr);
-            if (result.error || result.timedOut || result.exitCode !== 0 ||
-                !result.report?.solved || !result.report.validation?.valid)
-              throw Error("Gallery requires a complete fresh solve with all native acceptance checks");
-          '
       - name: Retain fresh reports and logs even on failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -146,9 +106,9 @@ jobs:
           retention-days: 30
 
   acceptance:
-    name: ${{ inputs.gallery_only && 'Native gallery (paired acceptance not run)' || 'AM3352 benchmark (11/11)' }}
+    name: AM3352 benchmark (11/11)
     needs: [prepare, benchmark]
-    if: ${{ always() && !inputs.gallery_only }}
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -21,10 +21,7 @@ test("a translated native grid balances a laterally offset strobe without changi
   const { input, options } = JSON.parse(
     gunzipSync(
       readFileSync(
-        new URL(
-          "./fixtures/h616-native-handoff/input.json.gz",
-          import.meta.url,
-        ),
+        new URL("./fixtures/h616-native-handoff.json.gz", import.meta.url),
       ),
     ).toString(),
   ) as { input: SimpleRouteJson; options: NativeSingleCarrierOptions }
