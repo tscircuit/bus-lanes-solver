@@ -23,6 +23,8 @@ export function* optimizePipelineVias(
       maxIterations: 256,
       maxCandidates: 32,
       searchPadding: 2.5,
+      // Keep each routed signal compact even when another net got shorter.
+      lengthBudget: "span",
       validate: (traces) =>
         traces.every(
           (trace, i) =>

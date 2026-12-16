@@ -4,6 +4,8 @@ export interface RouteViaOptimizationOptions<T extends Trace = Trace> {
   /** Audit the input and final proposal. A failed final audit discards all edits. */
   validate: (traces: readonly T[]) => boolean
   protectedConnectionNames?: readonly string[]
+  /** Limit extra copper per replacement, or share savings across the board (default). */
+  lengthBudget?: "span" | "board"
   maxViasPerSpan?: number
   maxCandidates?: number
   /** Padding and grid pitch are in mm. The default pitch is half a trace width for small areas and one width otherwise. */
