@@ -60,7 +60,12 @@ export function* routeFreshSurfaceBuses(
   terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   options: SolverOptions,
 ): Generator<void, RepairedBusDogbones | null> {
-  const needsCoupledRouting = Boolean(native.differentialPairs?.length)
+  const hasMultiTerminalSignals = native.connections.some(
+    (connection) => connection.pointsToConnect.length > 2,
+  )
+  const needsCoupledRouting = native.differentialPairs?.some(
+    (pair) => pair.maxUncoupledLength !== undefined || hasMultiTerminalSignals,
+  )
   const needsBusMatching = native.buses?.some(
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
   )
