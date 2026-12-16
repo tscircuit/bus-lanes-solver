@@ -86,6 +86,7 @@ for (const { name, fixture, connections, inputVias, maxVias } of examples) {
     const optimized = optimizeRouteVias(board, {
       // Spend a larger, deterministic budget on the offline snapshots.
       maxIterations: 5_000,
+      gridStep: board.minTraceWidth / 2,
       maxCandidates: 512,
       searchPadding: 2.5,
       validate,

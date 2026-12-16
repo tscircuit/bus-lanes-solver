@@ -37,6 +37,8 @@ export interface RouteViaOptimizationOptions<T extends Trace = Trace> {
   maxCandidates?: number
   /** Optional search padding in mm around each original span. */
   searchPadding?: number
+  /** Requested spacing in mm for blocked spans. Defaults to one trace width. */
+  gridStep?: number
   /** Board-wide limit on span attempts plus grid search steps (default 512).
    * One step expands at most 500 frontier entries. Zero disables the search. */
   maxIterations?: number
@@ -180,6 +182,7 @@ function* solvePlanarSpan({
   end,
   fixed,
   bounds,
+  gridStep,
   budget,
 }: {
   input: Board
@@ -188,6 +191,7 @@ function* solvePlanarSpan({
   end: Wire
   fixed: Copper[]
   bounds: Board["bounds"]
+  gridStep?: number
   budget: SearchBudget
 }): Generator<void, Wire[] | undefined> {
   if (
@@ -221,7 +225,7 @@ function* solvePlanarSpan({
   const step = surfaceBridgeGridStep(
     bounds.maxX - bounds.minX,
     bounds.maxY - bounds.minY,
-    start.width / 2,
+    gridStep ?? start.width,
     TARGET_GRID_CELLS,
   )
   if (!Number.isFinite(step)) return undefined
@@ -264,6 +268,7 @@ function* replaceSpan({
   span,
   fixed,
   searchPadding,
+  gridStep,
   budget,
 }: {
   input: Board
@@ -272,6 +277,7 @@ function* replaceSpan({
   span: Replacement
   fixed: Copper[]
   searchPadding?: number
+  gridStep?: number
   budget: SearchBudget
 }): Generator<void, RoutePoint[] | undefined> {
   const start = trace.route[span.start]
@@ -331,6 +337,7 @@ function* replaceSpan({
       end: b,
       fixed,
       bounds,
+      gridStep,
       budget,
     })
 
@@ -421,6 +428,7 @@ export function* optimizeRouteViasSteps<T extends Trace>(
     maxCandidates = 512,
     maxIterations = 512,
     searchPadding,
+    gridStep,
   } = options
   if (!Number.isInteger(maxViasPerSpan) || maxViasPerSpan < 2)
     throw Error("maxViasPerSpan must be an integer of at least two")
@@ -433,6 +441,8 @@ export function* optimizeRouteViasSteps<T extends Trace>(
     (!Number.isFinite(searchPadding) || searchPadding < 0)
   )
     throw Error("searchPadding must be finite and nonnegative")
+  if (gridStep !== undefined && (!Number.isFinite(gridStep) || gridStep <= 0))
+    throw Error("gridStep must be finite and positive")
   if (!options.validate(copper))
     throw Error("Via optimization requires valid pre-routed copper")
 
@@ -518,6 +528,7 @@ export function* optimizeRouteViasSteps<T extends Trace>(
         span,
         fixed,
         searchPadding,
+        gridStep,
         budget,
       })
       if (!route || !validReplacement(trace, route, span)) continue

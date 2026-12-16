@@ -131,10 +131,17 @@ test("limits grid work independently of the number of candidate spans", () => {
     )
   }
 
-  // The top obstacle blocks the direct connector. One attempt and one
-  // grid step are insufficient to finish this detour.
+  expect(() => optimizeRouteVias(input, { validate, gridStep: 0 })).toThrow(
+    "gridStep",
+  )
+  // The top obstacle blocks the direct connector. On a half-width grid,
+  // one attempt and one grid step cannot finish the detour.
   for (const maxIterations of [0, 1, 2]) {
-    const search = optimizeRouteViasSteps(input, { validate, maxIterations })
+    const search = optimizeRouteViasSteps(input, {
+      validate,
+      maxIterations,
+      gridStep: input.minTraceWidth / 2,
+    })
     for (let i = 0; i < maxIterations; i++)
       expect(search.next().done).toBe(false)
     expect(search.next()).toEqual({ done: true, value: input.traces })
