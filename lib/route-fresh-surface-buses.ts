@@ -237,8 +237,16 @@ export function* routeFreshSurfaceSeeds(
       ?.filter(hasBusLengthConstraints)
       .flatMap((bus) => bus.connectionNames),
   )
-  for (const pair of native.differentialPairs ?? [])
+  const hasConstrainedBuses = timingNames.size > 0
+  for (const pair of native.differentialPairs ?? []) {
+    if (
+      hasConstrainedBuses &&
+      pair.maxUncoupledLength === undefined &&
+      pair.connectionNames.every((name) => !timingNames.has(name))
+    )
+      continue
     for (const name of pair.connectionNames) timingNames.add(name)
+  }
   const timing = scopeInput(native, timingNames)
   const timingPairs = new Set(
     timing.differentialPairs?.flatMap((pair) => pair.connectionNames),

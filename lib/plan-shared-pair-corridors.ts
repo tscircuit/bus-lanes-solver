@@ -2,7 +2,7 @@ import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
 import { signalDogboneOptions, ownedSignalEscapes } from "./repair-bus-dogbones"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
-import { maximumCarrierLength } from "./route-lengths"
+import { hasBusLengthConstraints, maximumCarrierLength } from "./route-lengths"
 import { reserveBusPackageExits } from "./reserve-bus-package-exits"
 import {
   pairHasUnroutedNativePads,
@@ -152,16 +152,22 @@ export function* planSharedPairCorridors(options: {
     const pair = pairs[index]
     const reserved = typeof variant === "number" && variant >= 100
     const sceneKey = JSON.stringify([index, layer, reserved])
+    const needsNativeAccess =
+      pair.maxUncoupledLength !== undefined ||
+      Boolean(nativeInput && !nativeInput.buses?.some(hasBusLengthConstraints))
     const nativeMembers = nativeInput?.connections.filter((connection) =>
       pair.connectionNames.includes(connection.name),
     )
     const useNative =
+      needsNativeAccess &&
       nativeInput &&
       pairHasUnroutedNativePads(nativeInput, pair) &&
       nativeMembers?.every((connection) =>
         connection.pointsToConnect.every((point) => point.layer === layer),
       )
-    const sceneConnections = nativeInput?.connections ?? input.connections
+    const sceneConnections = needsNativeAccess
+      ? (nativeInput?.connections ?? input.connections)
+      : input.connections
     let local = scenes.get(sceneKey) ?? {
       ...input,
       connections: sceneConnections.map((connection) => {
