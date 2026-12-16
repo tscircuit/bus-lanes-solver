@@ -108,6 +108,24 @@ export function offsetPath(path: Point[], offset: number): Point[] {
   })
 }
 
+/** Signed board-world mm along the direction toward the other package. */
+function getPackageApproachProjection({
+  point,
+  origin,
+  toward,
+  towardLength,
+}: {
+  point: Point
+  origin: Point
+  toward: Point
+  towardLength: number
+}): number {
+  return (
+    ((point.x - origin.x) * toward.x + (point.y - origin.y) * toward.y) /
+    towardLength
+  )
+}
+
 interface PairTopologyOptions {
   input: SimpleRouteJson
   pair: NonNullable<SimpleRouteJson["differentialPairs"]>[number]
@@ -303,6 +321,21 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
+    if (nativePairPads && boundedPackageHandoffs && ids.size === 1) {
+      // Local signal-pad approaches stay available on a large package or a
+      // connector with remote shield holes. Physical obstacles are unchanged.
+      const local = packageApproachRegions(
+        { ...input, obstacles: pads, traces: [] },
+        margin,
+      )[0]?.copper
+      if (local)
+        approaches.push(
+          { x: local.minX, y: p.y },
+          { x: local.maxX, y: p.y },
+          { x: p.x, y: local.minY },
+          { x: p.x, y: local.maxY },
+        )
+    }
     const frame = getPackagePadFrame(field, {
       minX: left + margin,
       maxX: right - margin,
@@ -427,9 +460,37 @@ export function* routeCoupledPairTopology({
     )
     // Fresh native pairs must stay coupled between packages, so rank the whole
     // connection length. Existing fanouts retain their local-escape preference.
+    const toward = {
+      x: centers[1 - end].x - centers[end].x,
+      y: centers[1 - end].y - centers[end].y,
+    }
+    const towardLength = Math.hypot(toward.x, toward.y)
+    const requiredLead = Math.max(
+      ...members.map((member) =>
+        getPackageApproachProjection({
+          point: member.pointsToConnect[end],
+          origin: centers[end],
+          toward,
+          towardLength,
+        }),
+      ),
+    )
     const cost = (point: Point) =>
       (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
-      distance(point, centers[1 - end])
+      distance(point, centers[1 - end]) +
+      (nativePairPads && boundedPackageHandoffs
+        ? 2 *
+          Math.max(
+            0,
+            requiredLead -
+              getPackageApproachProjection({
+                point,
+                origin: centers[end],
+                toward,
+                towardLength,
+              }),
+          )
+        : 0)
     handoffChoices[end].sort((a, b) => cost(a) - cost(b))
   }
   // Change both package approaches on each retry. A slow sweep of target
