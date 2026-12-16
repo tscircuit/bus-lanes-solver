@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { initialSignalDogbones } from "../lib/initial-signal-dogbones"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
@@ -93,10 +94,10 @@ test("a fixed carrier can mix a contained pad via with a normal remote escape", 
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: result.traces },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces: result.traces }),
       clearance: 0.1,
-    } as never).issues,
+    }).issues,
   ).toEqual([])
   expect(input).toEqual(original)
   const blocked = structuredClone(input)

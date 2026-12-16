@@ -32,6 +32,21 @@ export interface NativePairedCarrierOptions {
   maxExpansionsPerRoute?: number
 }
 
+/** Board-world mm, +X right/+Y up; sum the two straight via approaches. */
+function getApproachLengthThroughPoint({
+  viaPoint,
+  connection,
+}: {
+  viaPoint: Point
+  connection: Connection
+}): number {
+  const [source, target] = connection.pointsToConnect
+  return (
+    Math.hypot(viaPoint.x - source.x, viaPoint.y - source.y) +
+    Math.hypot(viaPoint.x - target.x, viaPoint.y - target.y)
+  )
+}
+
 function nativeClearance(input: SimpleRouteJson) {
   return (
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
@@ -256,12 +271,12 @@ export function* planNativePairedCarriers(
       new Float32Array(projector.cellCount),
       new Float32Array(projector.cellCount),
     ],
-    router = new NativeCarrierRouter(
-      input,
-      step,
-      history,
-      options.routingBounds,
-    ),
+    router = new NativeCarrierRouter({
+      input: input,
+      step: step,
+      history: history,
+      routingBounds: options.routingBounds,
+    }),
     routed = new Map<string, Trace>(),
     index = new CopperConflictIndex()
   const copperCache = new WeakMap<Trace, ReturnType<typeof fixedCopper>>()
@@ -351,9 +366,6 @@ export function* planNativePairedCarriers(
         point = c.pointsToConnect[0],
         box = legRegions.get(c.name)!,
         candidates: Point[] = []
-      const estimate = (p: Point) =>
-        Math.hypot(p.x - point.x, p.y - point.y) +
-        Math.hypot(p.x - c.pointsToConnect[1].x, p.y - c.pointsToConnect[1].y)
       const candidateOrigin = {
         x:
           options.routingBounds?.minX ??
@@ -390,13 +402,23 @@ export function* planNativePairedCarriers(
               x: candidateOrigin.x + x * step,
               y: candidateOrigin.y + y * step,
             },
-            lower = estimate(p)
+            lower = getApproachLengthThroughPoint({
+              viaPoint: p,
+              connection: c,
+            })
           if (lower <= desired + 0.3 && lower >= desired - 0.7)
             candidates.push(p)
         }
       candidates.sort(
         (a, b) =>
-          Math.abs(estimate(a) - desired) - Math.abs(estimate(b) - desired),
+          Math.abs(
+            getApproachLengthThroughPoint({ viaPoint: a, connection: c }) -
+              desired,
+          ) -
+          Math.abs(
+            getApproachLengthThroughPoint({ viaPoint: b, connection: c }) -
+              desired,
+          ),
       )
       let best = old,
         error =
@@ -540,15 +562,12 @@ export function* planNativePairedCarriers(
   } finally {
     if (!solver.solved && !solver.failed) solver.tryFinalAcceptance()
   }
-  const retryWithoutBalancing = function* (): Generator<void, Trace[] | null> {
-    if (options.balanceApproaches === false) return null
-    return yield* planNativePairedCarriers(
+  if (!solver.solved)
+    return yield* retryPairedCarriersWithoutBalancing({
       native,
-      { ...options, balanceApproaches: false },
+      options,
       progress,
-    )
-  }
-  if (!solver.solved) return yield* retryWithoutBalancing()
+    })
   const total = solver.traces.map((t) =>
     length(
       joinSignalEscapes(
@@ -596,7 +615,12 @@ export function* planNativePairedCarriers(
   } finally {
     if (!matcher.solved && !matcher.failed) matcher.tryFinalAcceptance()
   }
-  if (!matcher.solved) return yield* retryWithoutBalancing()
+  if (!matcher.solved)
+    return yield* retryPairedCarriersWithoutBalancing({
+      native,
+      options,
+      progress,
+    })
   const joined = matcher.traces.map((t) =>
     joinSignalEscapes(
       t,
@@ -609,4 +633,21 @@ export function* planNativePairedCarriers(
   )
     return null
   return joined
+}
+
+function* retryPairedCarriersWithoutBalancing({
+  native,
+  options,
+  progress,
+}: {
+  native: SimpleRouteJson
+  options: NativePairedCarrierOptions
+  progress?: (stage: string) => void
+}): Generator<void, Trace[] | null> {
+  if (options.balanceApproaches === false) return null
+  return yield* planNativePairedCarriers(
+    native,
+    { ...options, balanceApproaches: false },
+    progress,
+  )
 }

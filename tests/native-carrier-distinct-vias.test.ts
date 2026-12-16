@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import "bun-match-svg"
 import { expect, test } from "bun:test"
 import { getSvgFromGraphicsObject } from "graphics-debug"
@@ -40,10 +41,11 @@ test("overlapping package fields keep distinct manufactured carrier vias", async
     })),
   }
   const before = structuredClone(input)
-  const router = new NativeCarrierRouter(input, 0.1, [
-    new Float32Array(61 * 41),
-    new Float32Array(61 * 41),
-  ])
+  const router = new NativeCarrierRouter({
+    input: input,
+    step: 0.1,
+    history: [new Float32Array(61 * 41), new Float32Array(61 * 41)],
+  })
   const work = router.route(input.connections[0], { maxExpansions: 10000 })
   let result = work.next()
   while (!result.done) result = work.next()
@@ -56,17 +58,17 @@ test("overlapping package fields keep distinct manufactured carrier vias", async
   const routed = { ...input, traces: [trace] }
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: input,
-      routedSrj: routed,
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routed),
+    }).valid,
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: routed,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routed),
       clearance: 0.1,
       allowBlindAndBuriedVias: false,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(input).toEqual(before)
   await expect(

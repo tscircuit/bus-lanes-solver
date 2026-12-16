@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { NativeCarrierRouter } from "../lib/native-carrier-router"
@@ -38,21 +39,22 @@ test("a native lane can extend its timing window without discarding an existing 
     })),
   }
   const before = structuredClone(input)
-  const router = new NativeCarrierRouter(input, 0.1, [
-    new Float32Array(161 * 81),
-    new Float32Array(161 * 81),
-  ])
+  const router = new NativeCarrierRouter({
+    input: input,
+    step: 0.1,
+    history: [new Float32Array(161 * 81), new Float32Array(161 * 81)],
+  })
   const search = router.route(input.connections[0])
   let result = search.next()
   while (!result.done) result = search.next()
-  const first = tuneNativeCarrierSignal(
-    input,
-    input.connections[0],
-    result.value!.trace,
-    14,
-    14.1,
-    [],
-  )!
+  const first = tuneNativeCarrierSignal({
+    native: input,
+    connection: input.connections[0],
+    raw: result.value!.trace,
+    minimum: 14,
+    maximum: 14.1,
+    soft: [],
+  })!
   expect(first).not.toBeNull()
   expect(first.curvedSegments!.length).toBeGreaterThan(0)
   const firstCopy = structuredClone(first)
@@ -81,10 +83,10 @@ test("a native lane can extend its timing window without discarding an existing 
   expect(joinedSignalGeometryIsValid({ input, trace: extended })).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: [extended] },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces: [extended] }),
       clearance: 0.1,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(extended.route.filter((p) => p.route_type === "via")).toEqual(
     first.route.filter((p) => p.route_type === "via"),

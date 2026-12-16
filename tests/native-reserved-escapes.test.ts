@@ -1,3 +1,5 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
+import type { GraphicsObject } from "graphics-debug"
 import "bun-match-svg"
 import { expect, test } from "bun:test"
 import { getSvgFromGraphicsObject } from "graphics-debug"
@@ -8,6 +10,50 @@ import {
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import type { SimpleRouteJson, Trace } from "../lib/types"
+
+function routeReservedEscapes({
+  input,
+  reservedEscapes,
+}: {
+  input: SimpleRouteJson
+  reservedEscapes?: Trace[]
+}): Trace[] | null {
+  const work = matchNativeCarrierSignals(input, [], {
+    reservedEscapes,
+    gridStep: 0.1,
+    fineGridStep: 0.1,
+    maxPasses: 2,
+    maxLocalPasses: 2,
+    maxExpansionsPerRoute: 100000,
+  })
+  let state = work.next(),
+    steps = 0
+  try {
+    while (!state.done && steps++ < 10000) state = work.next()
+    expect(state.done).toBe(true)
+    return state.value as Trace[] | null
+  } finally {
+    if (!state.done) work.return(null)
+  }
+}
+
+function appendNativeLayerRun({
+  lines,
+  points,
+  layer,
+}: {
+  lines: NonNullable<GraphicsObject["lines"]>
+  points: Array<{ x: number; y: number }>
+  layer: string
+}): Array<{ x: number; y: number }> {
+  if (points.length > 1)
+    lines.push({
+      points,
+      strokeColor: layer === "top" ? "#e90" : "#45d",
+      strokeWidth: 0.1,
+    })
+  return []
+}
 
 test("native matching preserves legal reserved fanouts between coarse grid nodes", async () => {
   const input: SimpleRouteJson = {
@@ -78,27 +124,12 @@ test("native matching preserves legal reserved fanouts between coarse grid nodes
       connectedTo: ["OTHER"],
     })
   const before = structuredClone({ input, native })
-  const solve = (reservedEscapes?: Trace[]) => {
-    const work = matchNativeCarrierSignals(input, [], {
-      reservedEscapes,
-      gridStep: 0.1,
-      fineGridStep: 0.1,
-      maxPasses: 2,
-      maxLocalPasses: 2,
-      maxExpansionsPerRoute: 100000,
-    })
-    let state = work.next(),
-      steps = 0
-    try {
-      while (!state.done && steps++ < 10000) state = work.next()
-      expect(state.done).toBe(true)
-      return state.value as Trace[] | null
-    } finally {
-      if (!state.done) work.return(null)
-    }
-  }
-  expect(solve()).toBeNull()
-  const traces = solve(native.traces as Trace[])!
+
+  expect(routeReservedEscapes({ input })).toBeNull()
+  const traces = routeReservedEscapes({
+    input,
+    reservedEscapes: native.traces as Trace[],
+  })!
   expect(traces).toHaveLength(1)
   expect(
     traces[0].route
@@ -107,17 +138,17 @@ test("native matching preserves legal reserved fanouts between coarse grid nodes
   ).toEqual(vias.map((p) => ({ x: p.x, y: p.y })))
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: input,
-      routedSrj: { ...input, traces },
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces }),
+    }).valid,
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces }),
       clearance: 0.1,
       allowBlindAndBuriedVias: false,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect({ input, native }).toEqual(before)
   await expect(
@@ -137,27 +168,19 @@ test("native matching preserves legal reserved fanouts between coarse grid nodes
         }> = []
         let points: Array<{ x: number; y: number }> = [],
           layer = ""
-        const flush = () => {
-          if (points.length > 1)
-            lines.push({
-              points,
-              strokeColor: layer === "top" ? "#e90" : "#45d",
-              strokeWidth: 0.1,
-            })
-          points = []
-        }
+
         for (const p of t.route) {
           if (p.route_type !== "wire") {
-            flush()
+            points = appendNativeLayerRun({ lines, points, layer })
             continue
           }
           if (layer !== p.layer) {
-            flush()
+            points = appendNativeLayerRun({ lines, points, layer })
             layer = p.layer
           }
           points.push(p)
         }
-        flush()
+        points = appendNativeLayerRun({ lines, points, layer })
         return lines
       }),
     }),

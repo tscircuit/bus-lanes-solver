@@ -9,12 +9,13 @@ import type { Point, SimpleRouteJson } from "./types"
  */
 export function nativeGroupCenterlines(
   input: SimpleRouteJson,
-  packageRegions?: ReturnType<typeof packageApproachRegions>,
   options: {
+    packageRegions?: ReturnType<typeof packageApproachRegions>
     preferLateralDoglegs?: boolean
     allowReversedRails?: boolean
   } = {},
 ) {
+  const { packageRegions } = options
   const pair = input.differentialPairs![0]
   const connections = pair.connectionNames.map(
     (name) => input.connections.find((c) => c.name === name)!,

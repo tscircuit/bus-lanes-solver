@@ -207,13 +207,13 @@ export function* matchNativeCarrierSignals(
         new Float32Array(projector.cellCount),
         new Float32Array(projector.cellCount),
       ],
-      router = new NativeCarrierRouter(
-        local,
-        step,
-        history,
-        options.routingBounds,
-        options.reservedEscapes,
-      )
+      router = new NativeCarrierRouter({
+        input: local,
+        step: step,
+        history: history,
+        routingBounds: options.routingBounds,
+        reservedEscapes: options.reservedEscapes,
+      })
     const routed = new Map(
       seed
         .filter((t) => !frozenNames.has(t.connection_name))
@@ -262,17 +262,17 @@ export function* matchNativeCarrierSignals(
           )
             candidate = old
           else if (measured < (minimums.get(c.name) ?? 0)) {
-            const extended = tuneNativeCarrierSignal(
-              { ...local, traces: [...local.traces!, ...others] },
-              c,
-              old,
-              minimums.get(c.name)!,
-              maximum,
-              [],
-              undefined,
-              options.maxTuningCandidates,
-              true,
-            )
+            const extended = tuneNativeCarrierSignal({
+              native: { ...local, traces: [...local.traces!, ...others] },
+              connection: c,
+              raw: old,
+              minimum: minimums.get(c.name)!,
+              maximum: maximum,
+              soft: [],
+              bankCost: undefined,
+              maxCandidates: options.maxTuningCandidates,
+              preserveExistingBanks: true,
+            })
             if (extended && clearsOthers(extended)) candidate = extended
           }
         }
@@ -294,16 +294,16 @@ export function* matchNativeCarrierSignals(
           if (strict) {
             const hard = { ...local, traces: [...local.traces!, ...others] }
             const t = minimums.has(c.name)
-              ? tuneNativeCarrierSignal(
-                  hard,
-                  c,
-                  strict.trace,
-                  minimums.get(c.name)!,
-                  maximum,
-                  [],
-                  undefined,
-                  options.maxTuningCandidates,
-                )
+              ? tuneNativeCarrierSignal({
+                  native: hard,
+                  connection: c,
+                  raw: strict.trace,
+                  minimum: minimums.get(c.name)!,
+                  maximum: maximum,
+                  soft: [],
+                  bankCost: undefined,
+                  maxCandidates: options.maxTuningCandidates,
+                })
               : cleanNativeCarrierSignal(hard, c, strict.trace, [], true)
             if (
               t &&
@@ -353,18 +353,18 @@ export function* matchNativeCarrierSignals(
               maximum = maximums.get(c.name) ?? Infinity
             }
             candidate = minimums.has(c.name)
-              ? tuneNativeCarrierSignal(
-                  local,
-                  c,
-                  raw.trace,
-                  minimums.get(c.name)!,
-                  maximum,
-                  others,
-                  raw.bankCost,
-                  options.maxTuningCandidates,
-                  false,
-                  options.maxScoredTuningCandidates,
-                )
+              ? tuneNativeCarrierSignal({
+                  native: local,
+                  connection: c,
+                  raw: raw.trace,
+                  minimum: minimums.get(c.name)!,
+                  maximum: maximum,
+                  soft: others,
+                  bankCost: raw.bankCost,
+                  maxCandidates: options.maxTuningCandidates,
+                  preserveExistingBanks: false,
+                  maxScoredCandidates: options.maxScoredTuningCandidates,
+                })
               : cleanNativeCarrierSignal(local, c, raw.trace, others, true)
             if (
               options.adaptiveRepair &&
@@ -374,18 +374,18 @@ export function* matchNativeCarrierSignals(
               length(old.route) < minimums.get(c.name)! - 1e-8 &&
               geometryValid(old)
             )
-              candidate = tuneNativeCarrierSignal(
-                local,
-                c,
-                old,
-                minimums.get(c.name)!,
-                maximum,
-                others,
-                raw.bankCost,
-                options.maxTuningCandidates,
-                true,
-                options.maxScoredTuningCandidates,
-              )
+              candidate = tuneNativeCarrierSignal({
+                native: local,
+                connection: c,
+                raw: old,
+                minimum: minimums.get(c.name)!,
+                maximum: maximum,
+                soft: others,
+                bankCost: raw.bankCost,
+                maxCandidates: options.maxTuningCandidates,
+                preserveExistingBanks: true,
+                maxScoredCandidates: options.maxScoredTuningCandidates,
+              })
             // A hard-clear shortest path can have no room for its timing bank.
             // Retrying it unchanged cannot improve the state: charge its carrier
             // corridor so the next search explores a different tunable topology.
@@ -533,17 +533,17 @@ export function* matchNativeCarrierSignals(
       const old = prepared.get(c.name)!
       if (!minimums.has(c.name) || deficit(c.name) <= 1e-7) continue
       const others = [...prepared.values()].filter((trace) => trace !== old)
-      const tuned = tuneNativeCarrierSignal(
-        { ...input, traces: [...input.traces!, ...others] },
-        c,
-        old,
-        minimums.get(c.name)!,
-        maximums.get(c.name)!,
-        [],
-        undefined,
-        options.maxTuningCandidates,
-        true,
-      )
+      const tuned = tuneNativeCarrierSignal({
+        native: { ...input, traces: [...input.traces!, ...others] },
+        connection: c,
+        raw: old,
+        minimum: minimums.get(c.name)!,
+        maximum: maximums.get(c.name)!,
+        soft: [],
+        bankCost: undefined,
+        maxCandidates: options.maxTuningCandidates,
+        preserveExistingBanks: true,
+      })
       if (
         tuned &&
         joinedSignalGeometryIsValid({ input: original, trace: tuned }) &&

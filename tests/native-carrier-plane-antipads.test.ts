@@ -1,13 +1,28 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import {
   validateOriginalEndpointConnectivity,
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import { NativeCarrierRouter } from "../lib/native-carrier-router"
-import type { SimpleRouteJson } from "../lib/types"
+import type { SimpleRouteJson, Trace } from "../lib/types"
 
 // A through via may cross a reserved reference pour through an antipad. Its
 // two wire layers and real copper on all crossed layers must remain protected.
+function routeNativeCarrier(problem: SimpleRouteJson): Trace | null {
+  const router = new NativeCarrierRouter({
+    input: problem,
+    step: 0.1,
+    history: [new Float32Array(81 * 41), new Float32Array(81 * 41)],
+  })
+  const search = router.route(problem.connections[0], {
+    maxExpansions: 50000,
+  })
+  let result = search.next()
+  while (!result.done) result = search.next()
+  return result.value?.trace ?? null
+}
+
 test("native carrier crosses reference pours without crossing terminal pours or physical copper", () => {
   const input: SimpleRouteJson = {
     layerCount: 8,
@@ -49,34 +64,23 @@ test("native carrier crosses reference pours without crossing terminal pours or 
       })),
     ],
   }
-  const solve = (problem: SimpleRouteJson) => {
-    const router = new NativeCarrierRouter(problem, 0.1, [
-      new Float32Array(81 * 41),
-      new Float32Array(81 * 41),
-    ])
-    const search = router.route(problem.connections[0], {
-      maxExpansions: 50000,
-    })
-    let result = search.next()
-    while (!result.done) result = search.next()
-    return result.value?.trace ?? null
-  }
+
   const original = structuredClone(input)
-  const trace = solve(input)
+  const trace = routeNativeCarrier(input)
   expect(trace).not.toBeNull()
   const routedSrj = { ...input, traces: [trace!] }
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: input,
-      routedSrj,
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routedSrj),
+    }).valid,
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routedSrj),
       clearance: 0.1,
-    } as never).issues,
+    }).issues,
   ).toEqual([])
   expect(input).toEqual(original)
   for (const layer of ["top", "inner2", "bottom"]) {
@@ -89,7 +93,7 @@ test("native carrier crosses reference pours without crossing terminal pours or 
       height: 4,
       layers: [layer],
       connectedTo: ["OTHER"],
-    } as SimpleRouteJson["obstacles"][number])
-    expect(solve(blocked)).toBeNull()
+    })
+    expect(routeNativeCarrier(blocked)).toBeNull()
   }
 })

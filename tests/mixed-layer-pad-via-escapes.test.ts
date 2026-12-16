@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import "bun-match-svg"
 import { expect, test } from "bun:test"
 import { getSvgFromGraphicsObject } from "graphics-debug"
@@ -111,17 +112,23 @@ test("a terminal already on the carrier keeps its pad and needs no same-layer vi
   )
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: input,
-      routedSrj: { ...input, traces: [...input.traces!, ...result.traces] },
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({
+        ...input,
+        traces: [...input.traces!, ...result.traces],
+      }),
+    }).valid,
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: [...input.traces!, ...result.traces] },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({
+        ...input,
+        traces: [...input.traces!, ...result.traces],
+      }),
       clearance: 0.1,
       allowBlindAndBuriedVias: false,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(input).toEqual(before)
   await expect(

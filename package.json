@@ -24,6 +24,7 @@
     "@flatten-js/core": "1.6.2",
     "@tscircuit/alphabet": "0.0.25",
     "@tscircuit/am3352-fanout-generator": "github:tscircuit/fanout-solver#e202cef0a97f59bb9a72357e8eeb5e9f1349529e",
+    "@tscircuit/capacity-autorouter": "0.0.718",
     "@tscircuit/checks": "0.0.264",
     "@tscircuit/circuit-json-util": "0.0.119",
     "@tscircuit/dogbone-solver": "https://jscdn.tscircuit.com/@tscircuit/dogbone-solver/0.0.5.tgz",

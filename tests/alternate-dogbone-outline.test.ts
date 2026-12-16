@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { routeAlternateSignalDogbones } from "../lib/alternate-signal-dogbones"
@@ -69,11 +70,11 @@ test("every dogbone quadrant rotates a concave outline with its copper", () => {
       expect(traceStaysInsideOutline(input, trace as Trace)).toBe(true)
     expect(
       validateRoutedCopperDrc({
-        inputSrj: input,
-        routedSrj: { ...input, traces: routed.traces },
+        inputSrj: getFanoutValidationSrj(input),
+        routedSrj: getFanoutValidationSrj({ ...input, traces: routed.traces }),
         clearance: 0.1,
         allowBlindAndBuriedVias: false,
-      } as never).valid,
+      }).valid,
     ).toBe(true)
   }
   expect(input).toEqual(before)

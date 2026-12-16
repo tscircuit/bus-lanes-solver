@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { initialSignalDogbones } from "../lib/initial-signal-dogbones"
 import { matchNativeCarrierSignals } from "../lib/match-native-carrier-signals"
@@ -96,17 +97,17 @@ test("reserved contained pad vias can retain zero planar TOP escape length", () 
     expect(traces).toHaveLength(1)
     expect(
       validateOriginalEndpointConnectivity({
-        inputSrj: input,
-        routedSrj: { ...input, traces },
-      } as never).valid,
+        inputSrj: getFanoutValidationSrj(input),
+        routedSrj: getFanoutValidationSrj({ ...input, traces }),
+      }).valid,
     ).toBe(true)
     expect(
       validateRoutedCopperDrc({
-        inputSrj: input,
-        routedSrj: { ...input, traces },
+        inputSrj: getFanoutValidationSrj(input),
+        routedSrj: getFanoutValidationSrj({ ...input, traces }),
         clearance: 0.1,
         allowBlindAndBuriedVias: false,
-      } as never).valid,
+      }).valid,
     ).toBe(true)
     expect(input).toEqual(before)
   } finally {

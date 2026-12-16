@@ -1,7 +1,24 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { NativeCarrierRouter } from "../lib/native-carrier-router"
-import type { SimpleRouteJson } from "../lib/types"
+import type { SimpleRouteJson, Trace } from "../lib/types"
+
+function routeNativeCarrier(problem: SimpleRouteJson): Trace | null {
+  const router = new NativeCarrierRouter({
+    input: problem,
+    step: 0.1,
+    history: [new Float32Array(81 * 41), new Float32Array(81 * 41)],
+  })
+  const search = router.route(problem.connections[0], {
+    forcedVia: { x: -2, y: 0 },
+    carrierRegion: problem.bounds,
+    maxExpansions: 10000,
+  })
+  let result = search.next()
+  while (!result.done) result = search.next()
+  return result.value?.trace ?? null
+}
 
 test("native carrier honors a permitted, contained terminal via and keeps physical clearance", () => {
   const input: SimpleRouteJson = {
@@ -33,33 +50,20 @@ test("native carrier honors a permitted, contained terminal via and keeps physic
       connectedTo: ["DATA"],
     })),
   }
-  const solve = (problem: SimpleRouteJson) => {
-    const router = new NativeCarrierRouter(problem, 0.1, [
-      new Float32Array(81 * 41),
-      new Float32Array(81 * 41),
-    ])
-    const search = router.route(problem.connections[0], {
-      forcedVia: { x: -2, y: 0 },
-      carrierRegion: problem.bounds,
-      maxExpansions: 10000,
-    })
-    let result = search.next()
-    while (!result.done) result = search.next()
-    return result.value?.trace ?? null
-  }
-  const trace = solve(input)
+
+  const trace = routeNativeCarrier(input)
   expect(trace).not.toBeNull()
   expect(
     trace!.route.some((p) => p.route_type === "via" && p.x === -2 && p.y === 0),
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: [trace!] },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces: [trace!] }),
       clearance: 0.1,
-    } as never).issues,
+    }).issues,
   ).toEqual([])
-  expect(solve({ ...input, allowViaInPad: false })).toBeNull()
+  expect(routeNativeCarrier({ ...input, allowViaInPad: false })).toBeNull()
   const blocked = structuredClone(input)
   blocked.obstacles.push({
     type: "rect",
@@ -70,5 +74,5 @@ test("native carrier honors a permitted, contained terminal via and keeps physic
     layers: ["bottom"],
     connectedTo: ["OTHER"],
   })
-  expect(solve(blocked)).toBeNull()
+  expect(routeNativeCarrier(blocked)).toBeNull()
 })

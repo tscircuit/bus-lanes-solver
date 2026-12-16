@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { gunzipSync } from "node:zlib"
@@ -51,10 +52,9 @@ test("a translated native grid balances a laterally offset strobe without changi
     return yield* nativeRoute.call(this, connection, searchOptions)
   }
   try {
-    for (const [index, centerlines] of nativeGroupCenterlines(
-      input,
-      options.packageRegions,
-    ).entries()) {
+    for (const [index, centerlines] of nativeGroupCenterlines(input, {
+      packageRegions: options.packageRegions,
+    }).entries()) {
       const search = routeMatchedNativeSingleCarrier(input, {
         ...options,
         centerlines,
@@ -83,18 +83,21 @@ test("a translated native grid balances a laterally offset strobe without changi
   const routed = { ...input, traces: [...input.traces!, ...traces!] }
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: input,
-      routedSrj: routed,
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routed),
+    }).valid,
   ).toBe(true)
   const physical = { ...input, connections: options.fixedConnections! }
   expect(
     validateRoutedCopperDrc({
-      inputSrj: physical,
-      routedSrj: { ...routed, connections: physical.connections },
+      inputSrj: getFanoutValidationSrj(physical),
+      routedSrj: getFanoutValidationSrj({
+        ...routed,
+        connections: physical.connections,
+      }),
       clearance: 0.1,
       allowBlindAndBuriedVias: false,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(
     busLengthReports(input, traces!).every(

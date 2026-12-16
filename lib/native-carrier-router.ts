@@ -1,3 +1,4 @@
+import { terminalViasAreSeparated } from "./terminal-vias-are-separated"
 import { isDrillablePad } from "./is-drillable-pad"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { CopperConflictIndex } from "./copper-conflict-index"
@@ -38,13 +39,29 @@ export class NativeCarrierRouter {
   private regions = new Map<string, Bounds>()
   private frontier = new LengthSearchFrontier()
   private conflicts = new CopperConflictIndex()
-  constructor(
-    readonly input: SimpleRouteJson,
-    readonly step: number,
-    readonly history: readonly Float32Array[],
-    readonly routingBounds: Bounds = input.bounds,
-    readonly reservedEscapes: Trace[] = [],
-  ) {
+  readonly input: SimpleRouteJson
+  readonly step: number
+  readonly history: readonly Float32Array[]
+  readonly routingBounds: Bounds
+  readonly reservedEscapes: Trace[]
+  constructor({
+    input,
+    step,
+    history,
+    routingBounds = input.bounds,
+    reservedEscapes = [],
+  }: {
+    input: SimpleRouteJson
+    step: number
+    history: readonly Float32Array[]
+    routingBounds?: Bounds
+    reservedEscapes?: Trace[]
+  }) {
+    this.input = input
+    this.step = step
+    this.history = history
+    this.routingBounds = routingBounds
+    this.reservedEscapes = reservedEscapes
     if (
       !Object.values(routingBounds).every(Number.isFinite) ||
       routingBounds.minX < input.bounds.minX ||
@@ -95,13 +112,19 @@ export class NativeCarrierRouter {
       throw Error(`Missing native package ownership for ${c.name}`)
     return this.regions.get(candidates[0].componentId!)!
   }
-  private grid(
-    c: Connection,
-    layer: string,
-    width: number,
-    soft = [] as ReturnType<typeof fixedCopper>,
+  private grid({
+    c,
+    layer,
+    width,
+    soft = [],
     forVia = false,
-  ) {
+  }: {
+    c: Connection
+    layer: string
+    width: number
+    soft?: ReturnType<typeof fixedCopper>
+    forVia?: boolean
+  }) {
     const connection = {
       ...c,
       pointsToConnect: c.pointsToConnect.map((p) => ({ ...p, layer })),
@@ -135,7 +158,13 @@ export class NativeCarrierRouter {
     const key = `${c.name}:${layer}:${width}`
     const old = this.cached.get(key)
     if (old) return old
-    const grid = this.grid(c, layer, width, [], true)
+    const grid = this.grid({
+      c: c,
+      layer: layer,
+      width: width,
+      soft: [],
+      forVia: true,
+    })
     this.cached.set(key, grid)
     if (this.cached.size > 30)
       this.cached.delete(this.cached.keys().next().value!)
@@ -169,12 +198,12 @@ export class NativeCarrierRouter {
         ),
         traces: [...(this.input.traces ?? []), ...this.reservedEscapes],
       }
-      const router = new NativeCarrierRouter(
-        local,
-        this.step,
-        this.history,
-        this.routingBounds,
-      )
+      const router = new NativeCarrierRouter({
+        input: local,
+        step: this.step,
+        history: this.history,
+        routingBounds: this.routingBounds,
+      })
       const result = yield* router.route(connection, {
         ...options,
         maxLength:
@@ -234,12 +263,12 @@ export class NativeCarrierRouter {
     )
     const soft = softGroups.flat(),
       grids = ["top", this.carrier].map((layer) =>
-        this.grid(c, layer, width, soft),
+        this.grid({ c: c, layer: layer, width: width, soft: soft }),
       )
     const physical = getCopperLayerNames(input.layerCount)
     const vias = physical.map((layer) => this.hardGrid(c, layer, diameter))
     const softVia = ["top", this.carrier].map((layer) =>
-      this.grid(c, layer, diameter, soft),
+      this.grid({ c: c, layer: layer, width: diameter, soft: soft }),
     )
     const startStage = c.pointsToConnect[0].layer === this.carrier ? 1 : 0
     const g = grids[startStage],
@@ -289,35 +318,6 @@ export class NativeCarrierRouter {
       (input.minViaHoleDiameter ?? 0.15) +
         (input.minViaHoleEdgeToViaHoleEdgeClearance ?? 0.1),
     )
-    const terminalViasAreSeparated = (
-      label: LengthSearchLabel,
-      point: Point,
-    ) => {
-      if (
-        startStage !== 0 ||
-        goalStage !== 2 ||
-        Math.floor(label.node / N) !== 1
-      )
-        return true
-      let ancestor = label
-      const uncached: LengthSearchLabel[] = []
-      while (
-        !firstViaCells.has(ancestor) &&
-        ancestor.parent &&
-        Math.floor(ancestor.parent.node / N) === 1
-      ) {
-        uncached.push(ancestor)
-        ancestor = ancestor.parent
-      }
-      const firstCell = firstViaCells.get(ancestor) ?? ancestor.node % N
-      firstViaCells.set(ancestor, firstCell)
-      for (const visited of uncached) firstViaCells.set(visited, firstCell)
-      const first = g.point(firstCell)
-      return (
-        Math.hypot(point.x - first.x, point.y - first.y) >=
-        minimumViaSpacing - 1e-8
-      )
-    }
     let goal: LengthSearchLabel | undefined,
       expanded = 0
     try {
@@ -405,7 +405,16 @@ export class NativeCarrierRouter {
           a.x <= bounds.maxX - viaMargin &&
           a.y >= bounds.minY + viaMargin &&
           a.y <= bounds.maxY - viaMargin &&
-          terminalViasAreSeparated(label, a) &&
+          terminalViasAreSeparated({
+            label,
+            point: a,
+            startStage,
+            goalStage,
+            cellCount: N,
+            firstViaCells,
+            grid: g,
+            minimumViaSpacing,
+          }) &&
           vias.every((v) => !v.isBlocked(cell)) &&
           holeClearsOwnPads(a)
         ) {

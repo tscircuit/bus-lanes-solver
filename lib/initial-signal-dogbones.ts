@@ -1,4 +1,5 @@
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
+import { getFanoutValidationSrj } from "./get-fanout-validation-srj"
 import { isDrillablePad } from "./is-drillable-pad"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
@@ -130,11 +131,15 @@ function withViaInPadEscapes(params: {
  * jointly match the remaining pad escapes with those new barrels fixed.
  * A connection may need a pad via at one package and a dogbone at the other.
  */
-function routePadCenterAndDogboneEscapes(
-  input: SimpleRouteJson,
-  options: Options,
-  attempt: number,
-): Dogbones | null {
+function routePadCenterAndDogboneEscapes({
+  input,
+  options,
+  attempt,
+}: {
+  input: SimpleRouteJson
+  options: Options
+  attempt: number
+}): Dogbones | null {
   if (
     input.allowViaInPad !== true ||
     input.connections.some((connection) =>
@@ -248,10 +253,13 @@ function routePadCenterAndDogboneEscapes(
   }
   const traces = escapes.flat().filter(Boolean)
   const drc = validateRoutedCopperDrc({
-    inputSrj: input,
-    routedSrj: { ...input, traces: [...(input.traces ?? []), ...traces] },
+    inputSrj: getFanoutValidationSrj(input),
+    routedSrj: getFanoutValidationSrj({
+      ...input,
+      traces: [...(input.traces ?? []), ...traces],
+    }),
     clearance: options.clearance,
-  } as never)
+  })
   if (!drc.valid) return null
   return { connections, traces: traces as Dogbones["traces"] }
 }
@@ -470,7 +478,7 @@ export function initialSignalDogbones(
     }
     // Preserve usable normal fanouts before trying the broad all-pad fallback.
     // Moving every legal endpoint via can consume a later pair's only approach.
-    const mixed = routePadCenterAndDogboneEscapes(input, options, attempt)
+    const mixed = routePadCenterAndDogboneEscapes({ input, options, attempt })
     if (mixed) return mixed
     throw contextualError(
       error,

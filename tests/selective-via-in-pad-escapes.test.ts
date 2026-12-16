@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { initialSignalDogbones } from "../lib/initial-signal-dogbones"
@@ -84,10 +85,10 @@ test("normal fanouts stay available when only one connection needs pad vias", ()
   ).toHaveLength(2)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: { ...input, traces: result.traces },
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj({ ...input, traces: result.traces }),
       clearance: 0.1,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(input).toEqual(before)
 })

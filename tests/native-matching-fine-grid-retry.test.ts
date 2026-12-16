@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import { expect, test } from "bun:test"
 import { matchNativeCarrierSignals } from "../lib/match-native-carrier-signals"
 import {
@@ -74,17 +75,17 @@ test("native matching retries its finer grid when coarse nodes miss legal throug
     }
     expect(
       validateOriginalEndpointConnectivity({
-        inputSrj: input,
-        routedSrj: { ...input, traces },
-      } as never).valid,
+        inputSrj: getFanoutValidationSrj(input),
+        routedSrj: getFanoutValidationSrj({ ...input, traces }),
+      }).valid,
     ).toBe(true)
     expect(
       validateRoutedCopperDrc({
-        inputSrj: input,
-        routedSrj: { ...input, traces },
+        inputSrj: getFanoutValidationSrj(input),
+        routedSrj: getFanoutValidationSrj({ ...input, traces }),
         clearance: 0.1,
         allowBlindAndBuriedVias: false,
-      } as never).valid,
+      }).valid,
     ).toBe(true)
     expect(input).toEqual(before)
   } finally {

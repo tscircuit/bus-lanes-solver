@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import "bun-match-svg"
 import { expect, test } from "bun:test"
 import { getSvgFromGraphicsObject } from "graphics-debug"
@@ -119,17 +120,17 @@ test("SMT pair handoffs stay local beside remote plated connector shields", asyn
   const routed = { ...input, traces }
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: input,
-      routedSrj: routed,
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routed),
+    }).valid,
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: input,
-      routedSrj: routed,
+      inputSrj: getFanoutValidationSrj(input),
+      routedSrj: getFanoutValidationSrj(routed),
       clearance: 0.1,
       allowBlindAndBuriedVias: false,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect(pairLengthReports(input, traces)[0].matched).toBe(true)
   expect(pairCouplingReports(input, traces)[0].matched).toBe(true)

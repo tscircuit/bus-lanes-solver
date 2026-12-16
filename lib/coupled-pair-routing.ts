@@ -108,6 +108,24 @@ export function offsetPath(path: Point[], offset: number): Point[] {
   })
 }
 
+/** Signed board-world mm along the direction toward the other package. */
+function getPackageApproachProjection({
+  point,
+  origin,
+  toward,
+  towardLength,
+}: {
+  point: Point
+  origin: Point
+  toward: Point
+  towardLength: number
+}): number {
+  return (
+    ((point.x - origin.x) * toward.x + (point.y - origin.y) * toward.y) /
+    towardLength
+  )
+}
+
 interface PairTopologyOptions {
   input: SimpleRouteJson
   pair: NonNullable<SimpleRouteJson["differentialPairs"]>[number]
@@ -447,18 +465,31 @@ export function* routeCoupledPairTopology({
       y: centers[1 - end].y - centers[end].y,
     }
     const towardLength = Math.hypot(toward.x, toward.y)
-    const project = (point: Point) =>
-      ((point.x - centers[end].x) * toward.x +
-        (point.y - centers[end].y) * toward.y) /
-      towardLength
     const requiredLead = Math.max(
-      ...members.map((member) => project(member.pointsToConnect[end])),
+      ...members.map((member) =>
+        getPackageApproachProjection({
+          point: member.pointsToConnect[end],
+          origin: centers[end],
+          toward,
+          towardLength,
+        }),
+      ),
     )
     const cost = (point: Point) =>
       (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
       distance(point, centers[1 - end]) +
       (boundedPackageHandoffs
-        ? 2 * Math.max(0, requiredLead - project(point))
+        ? 2 *
+          Math.max(
+            0,
+            requiredLead -
+              getPackageApproachProjection({
+                point,
+                origin: centers[end],
+                toward,
+                towardLength,
+              }),
+          )
         : 0)
     handoffChoices[end].sort((a, b) => cost(a) - cost(b))
   }

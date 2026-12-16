@@ -1,3 +1,4 @@
+import { getFanoutValidationSrj } from "../lib/get-fanout-validation-srj"
 import "bun-match-svg"
 import { expect, test } from "bun:test"
 import { getSvgFromGraphicsObject } from "graphics-debug"
@@ -9,6 +10,16 @@ import {
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import type { SimpleRouteJson, Trace } from "../lib/types"
+function getTuningBankScore({
+  scene,
+  trace,
+}: {
+  scene: VectorScene
+  trace: Trace
+}): number {
+  return Number(!scene.pathVisible(trace.route))
+}
+
 test("a scored native timing bank can search past wide banks to a clear endpoint pocket", async () => {
   const input: SimpleRouteJson = {
     layerCount: 4,
@@ -54,18 +65,17 @@ test("a scored native timing bank can search past wide banks to a clear endpoint
   }
   const before = structuredClone({ input, trace })
   const scene = new VectorScene(
-      occupied,
-      input.connections[0],
-      0.1,
-      fixedCopper(occupied),
-    ),
-    score = (t: Trace) => (scene.pathVisible(t.route) ? 0 : 1)
+    occupied,
+    input.connections[0],
+    0.1,
+    fixedCopper(occupied),
+  )
   const options = {
     maxCandidates: 65536,
     maxScoredCandidates: 128,
     packMeanders: true,
     alignPeriods: true,
-    candidateScore: score,
+    candidateScore: (trace: Trace) => getTuningBankScore({ scene, trace }),
   }
   const limited = tuneSmoothLengths(
     input,
@@ -73,25 +83,25 @@ test("a scored native timing bank can search past wide banks to a clear endpoint
     new Map([["D", 32]]),
     options,
   )
-  expect(score(limited[0])).toBe(1)
+  expect(getTuningBankScore({ scene, trace: limited[0] })).toBe(1)
   const expanded = tuneSmoothLengths(input, [trace], new Map([["D", 32]]), {
     ...options,
     maxScoredCandidates: 2048,
   })
-  expect(score(expanded[0])).toBe(0)
+  expect(getTuningBankScore({ scene, trace: expanded[0] })).toBe(0)
   expect(length(expanded[0].route)).toBeCloseTo(32, 6)
   expect(
     validateOriginalEndpointConnectivity({
-      inputSrj: occupied,
-      routedSrj: { ...occupied, traces: expanded },
-    } as never).valid,
+      inputSrj: getFanoutValidationSrj(occupied),
+      routedSrj: getFanoutValidationSrj({ ...occupied, traces: expanded }),
+    }).valid,
   ).toBe(true)
   expect(
     validateRoutedCopperDrc({
-      inputSrj: occupied,
-      routedSrj: { ...occupied, traces: expanded },
+      inputSrj: getFanoutValidationSrj(occupied),
+      routedSrj: getFanoutValidationSrj({ ...occupied, traces: expanded }),
       clearance: 0.1,
-    } as never).valid,
+    }).valid,
   ).toBe(true)
   expect({ input, trace }).toEqual(before)
   await expect(
