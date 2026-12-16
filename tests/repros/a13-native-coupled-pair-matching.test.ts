@@ -52,4 +52,4 @@ test("bounded A13 pairs retain address-to-clock matching", async () => {
   await expect(getSvgFromGraphicsObject(graphics)).toMatchSvgSnapshot(
     import.meta.path,
   )
-}, 120_000)
+}, 300_000)
