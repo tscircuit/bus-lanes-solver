@@ -7,6 +7,7 @@ import {
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import { optimizeRouteVias, type SimpleRouteJson, type Trace } from "../lib"
+import { length } from "../lib/geometry"
 import { routeAnglesAreConventional } from "../lib/route-angle-validation"
 import { nativeValidationSrj } from "./fixtures/expect-completed-routing"
 import { routeSnapshotSvg } from "./fixtures/via-optimization/route-snapshot-svg"
@@ -35,7 +36,7 @@ const examples = [
     fixture: "zynq-7020-full",
     connections: 45,
     inputVias: 212,
-    maxVias: 174,
+    maxVias: 168,
   },
 ]
 
@@ -106,6 +107,11 @@ for (const { name, fixture, connections, inputVias, maxVias } of examples) {
     expect([...after].every((site) => before.has(site))).toBe(true)
     expect(after.size).toBeLessThan(before.size)
     expect(after.size).toBeLessThanOrEqual(maxVias)
+    const planarLength = (traces: Trace[]) =>
+      traces.reduce((sum, trace) => sum + length(trace.route), 0)
+    expect(planarLength(optimized)).toBeLessThanOrEqual(
+      planarLength(board.traces),
+    )
     await expect(
       routeSnapshotSvg({
         name,

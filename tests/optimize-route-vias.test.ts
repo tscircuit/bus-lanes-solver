@@ -98,6 +98,19 @@ test("rejects a sharp join and can still replace a wider span", () => {
   expect(rerouted.route).toEqual([trace.route[0], trace.route.at(-1)!])
 })
 
+test("keeps the vias when a legal bypass adds too much copper", () => {
+  const input = testRoute("top")
+  const bypass = () =>
+    optimizeRouteVias(input, { validate: validator(input), maxCandidates: 1 })
+
+  // A 4 mm obstacle leaves space to route around it, but the bypass
+  // would cost more than the four saved 0.3 mm pad diameters.
+  input.obstacles[0].height = 4
+  expect(bypass()).toEqual(input.traces)
+  input.obstacles[0].height = 0.8
+  expect(bypass()[0].route.some((p) => p.route_type === "via")).toBe(false)
+})
+
 // The top-layer detour needs more than 0.5 mm on either side.
 test.each([
   { padding: 0.5, boardHalfHeight: 3, vias: 2 },
