@@ -120,12 +120,35 @@ function addTraceCopper({
             toNode: node,
             lengthMm: 0,
           })
+        const previous = trace.route[index - 1]
+        if (
+          previous?.route_type === "wire" &&
+          span.includes(previous.layer) &&
+          distance(previous, point) >= 1e-8
+        ) {
+          segments.push([previous, { ...previous, x: point.x, y: point.y }])
+        }
         continue
       }
       getOrAddCopperNode(graph, point)
       const previous = trace.route[index - 1]
-      if (previous?.route_type === "wire" && previous.layer === point.layer)
+      if (previous?.route_type === "wire" && previous.layer === point.layer) {
         segments.push([previous, point])
+      } else if (
+        previous?.route_type === "via" &&
+        distance(previous, point) >= 1e-8
+      ) {
+        const viaLayers = getRouteViaSpanLayers({
+          fromLayer: previous.from_layer,
+          toLayer: previous.to_layer,
+          layers: previous.layers,
+          layerNames: physicalLayers,
+          allowBlindAndBuriedVias: input.allowBlindAndBuriedVias ?? false,
+        })
+        if (viaLayers.includes(point.layer)) {
+          segments.push([{ ...point, x: previous.x, y: previous.y }, point])
+        }
+      }
     }
   }
   return segments
@@ -218,7 +241,23 @@ export function measureSignalPath({
   const graph: CopperGraph = { points: [], links: [] }
   const segments = addTraceCopper({ input, traces, connectionName, graph })
   const start = getOrAddCopperNode(graph, from)
+  for (const layer of from.layers ?? []) {
+    connectCopper({
+      graph,
+      fromNode: start,
+      toNode: getOrAddCopperNode(graph, { ...from, layer }),
+      lengthMm: 0,
+    })
+  }
   const end = getOrAddCopperNode(graph, to)
+  for (const layer of to.layers ?? []) {
+    connectCopper({
+      graph,
+      fromNode: end,
+      toNode: getOrAddCopperNode(graph, { ...to, layer }),
+      lengthMm: 0,
+    })
+  }
   connectWireCopper(graph, segments)
   return shortestCopperPathLength({ graph, start, end })
 }
