@@ -9,9 +9,9 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The slowest single file (tests/repros/mt8395-core-full-routing.test.ts)
-    # takes ~13.5 min on its own; leave headroom for install and variance.
-    timeout-minutes: 30
+    # The full MT8395 solve has a 30-minute budget and a 31-minute test limit.
+    # Leave room for the rest of its shard, installation and cleanup.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

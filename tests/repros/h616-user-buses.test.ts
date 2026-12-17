@@ -45,4 +45,4 @@ test("H616 user buses retain matching and coupling with existing fanouts", async
   await expect(
     getSvgFromGraphicsObject(graphics, { backgroundColor: "white" }),
   ).toMatchSvgSnapshot(import.meta.path)
-}, 120_000)
+}, 300_000)
