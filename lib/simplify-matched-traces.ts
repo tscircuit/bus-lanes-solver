@@ -1,5 +1,6 @@
 import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis"
 import type { CircuitJson } from "circuit-json"
+import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { distance, length, simplify } from "./geometry"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -64,8 +65,10 @@ export function simplifyMatchedTraces(
   const fixed = fixedCopper(input)
   const routedNames = new Set(
     result
-      .filter((trace) =>
-        trace.route.every((point) => point.route_type === "wire"),
+      .filter(
+        (trace) =>
+          trace.coupledSection &&
+          trace.route.every((point) => point.route_type === "wire"),
       )
       .map((trace) => trace.connection_name),
   )
@@ -88,14 +91,16 @@ export function simplifyMatchedTraces(
       ),
     ),
   )
-  for (const trace of result) {
-    if (
-      trace.coupledSection &&
-      !pairsToSimplify.some((pair) =>
-        pair.connectionNames.includes(trace.connection_name!),
-      )
-    )
-      continue
+  const pairedNames = new Set(
+    pairsToSimplify.flatMap((pair) => pair.connectionNames),
+  )
+  const ordinaryTraces = result.filter((trace) => !trace.coupledSection)
+  const pairedTraces = result.filter((trace) =>
+    pairedNames.has(trace.connection_name!),
+  )
+  const changedPairConnectionNames = new Set<Trace["connection_name"]>()
+  for (const trace of [...ordinaryTraces, ...pairedTraces]) {
+    const originalRoute = trace.route
     const connection = input.connections.find(
       (c) => c.name === trace.connection_name,
     )!
@@ -179,17 +184,28 @@ export function simplifyMatchedTraces(
       }
       if (!changed) break
     }
+    if (trace.coupledSection && trace.route !== originalRoute)
+      changedPairConnectionNames.add(trace.connection_name)
   }
-  // Commit a pair's approach cleanup together, retaining its coupling contract.
-  for (const report of pairCouplingReports(
-    { ...input, differentialPairs: pairsToSimplify },
-    result,
-  )) {
-    if (report.matched) continue
-    for (const name of report.connectionNames) {
-      const index = result.findIndex((trace) => trace.connection_name === name)
-      result[index] = structuredClone(traces[index]!)
-    }
+  const affectedPairs = pairsToSimplify.filter((pair) =>
+    pair.connectionNames.some((name) => changedPairConnectionNames.has(name)),
+  )
+  if (!affectedPairs.length) return result
+
+  // Paired edits share a scene. Restore them together if any edit breaks
+  // coupling outside the package fanouts or exceeds the uncoupled-length limit.
+  const pairInput = { ...input, differentialPairs: affectedPairs }
+  if (
+    exteriorPairSpacingReports(pairInput, result).some(
+      (pair) => !pair.matched,
+    ) ||
+    pairCouplingReports(pairInput, result).some((pair) => !pair.matched)
+  ) {
+    return result.map((trace, index) => {
+      if (pairedNames.has(trace.connection_name!))
+        return structuredClone(traces[index]!)
+      return trace
+    })
   }
   return result
 }
