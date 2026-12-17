@@ -297,11 +297,30 @@ function getPackageEscapeDemands(
     )
     // A termination or test point on a lane's net is routed after the lane
     // and joins it at one of these pads.
-    const tappedTerminalPads = terminalPads.filter((pad) =>
-      getNetPads(pad, escapeReservationContext).some(
-        (netPad) => !isRequestTerminalPad(netPad, escapeReservationContext),
-      ),
-    )
+    const tappedTerminalPads = terminalPads.filter((pad) => {
+      const padNet = getObstacleNetId(pad, escapeReservationContext.connMap)
+      const escaped = (simpleRouteJson.traces ?? []).some(
+        (trace) =>
+          padNet !== undefined &&
+          [trace.connection_name, trace.source_trace_id].some(
+            (id) =>
+              id &&
+              escapeReservationContext.connMap.getNetConnectedToId(id) ===
+                padNet,
+          ) &&
+          trace.route.some((point) => isSamePosition(point, pad.center)) &&
+          trace.route.some(
+            (point) =>
+              point.route_type === "via" || !isSamePosition(point, pad.center),
+          ),
+      )
+      return (
+        !escaped &&
+        getNetPads(pad, escapeReservationContext).some(
+          (netPad) => !isRequestTerminalPad(netPad, escapeReservationContext),
+        )
+      )
+    })
     if (pendingPads.length > 0 || tappedTerminalPads.length > 0)
       demands.push({
         componentId,
