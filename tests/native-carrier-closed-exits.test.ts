@@ -10,7 +10,31 @@ import { getObstacleGraphics } from "../lib/get-obstacle-graphics"
 import { joinedSignalGeometryIsValid } from "../lib/joined-signal-geometry"
 import { matchNativeCarrierSignals } from "../lib/match-native-carrier-signals"
 import { busLengthReports } from "../lib/route-lengths"
-import type { SimpleRouteJson } from "../lib/types"
+import { pairCouplingReports } from "../lib/pair-coupling"
+import type { SimpleRouteJson, Trace, Wire, Via } from "../lib/types"
+
+const wire = (x: number, y: number, layer = "inner1"): Wire => ({
+  route_type: "wire",
+  x,
+  y,
+  layer,
+  width: 0.106,
+})
+const via = (
+  x: number,
+  y: number,
+  from_layer: string,
+  to_layer: string,
+): Via => ({
+  route_type: "via",
+  x,
+  y,
+  from_layer,
+  to_layer,
+  layers: ["top", "inner1", "inner2", "bottom"],
+  via_diameter: 0.3,
+  via_hole_diameter: 0.1,
+})
 
 test("native timing banks recover package exits blocked by neighboring copper", async () => {
   const pads = Array.from({ length: 6 }, (_, index) => ({
@@ -21,19 +45,36 @@ test("native timing banks recover package exits blocked by neighboring copper", 
   const input: SimpleRouteJson = {
     layerCount: 4,
     allowedLayers: ["inner1"],
-    minTraceWidth: 0.1,
+    minTraceWidth: 0.106,
     minTraceToPadEdgeClearance: 0.1,
     minViaPadDiameter: 0.3,
     minViaHoleDiameter: 0.1,
     allowViaInPad: false,
-    bounds: { minX: -8, maxX: 8, minY: -3, maxY: 3 },
-    connections: pads.map((pad) => ({
-      name: pad.name,
-      pointsToConnect: [
-        { x: -5 + pad.x, y: pad.y, layer: "top" },
-        { x: 5 + pad.x, y: pad.y, layer: "top" },
-      ],
-    })),
+    bounds: { minX: -9, maxX: 9, minY: -10, maxY: 10 },
+    connections: [
+      ...pads.map((pad) => ({
+        name: pad.name,
+        pointsToConnect: [
+          { x: -5 + pad.x, y: pad.y, layer: "top" },
+          { x: 5 + pad.x, y: pad.y, layer: "top" },
+        ],
+      })),
+      ...[1, -1].map((side, index) => ({
+        name: index ? "N" : "P",
+        pointsToConnect: [
+          { x: -6, y: 2.4 + side * 0.3, layer: "top" },
+          { x: 6, y: 2.4 + side * 0.3, layer: "top" },
+        ],
+      })),
+    ],
+    differentialPairs: [
+      {
+        connectionNames: ["P", "N"],
+        traceGap: 0.2122,
+        lengthTolerance: 0.1,
+        maxUncoupledLength: 2,
+      },
+    ],
     obstacles: [
       ...[-5, 5].flatMap((x, side) =>
         pads.map((pad) => ({
@@ -45,6 +86,18 @@ test("native timing banks recover package exits blocked by neighboring copper", 
           height: 0.4,
           layers: ["top"],
           connectedTo: [pad.name],
+        })),
+      ),
+      ...[-6, 6].flatMap((x, index) =>
+        [1, -1].map((side, pinIndex) => ({
+          type: "rect",
+          shape: "circle" as const,
+          componentId: `package_${index}`,
+          center: { x, y: 2.4 + side * 0.3 },
+          width: 0.2,
+          height: 0.2,
+          layers: ["top"],
+          connectedTo: [pinIndex ? "N" : "P"],
         })),
       ),
       ...[-1, 1].map((side) => ({
@@ -66,11 +119,31 @@ test("native timing banks recover package exits blocked by neighboring copper", 
       },
     ],
   }
-  const before = structuredClone(input)
-  const matching = matchNativeCarrierSignals(input, [], {
+  const paired = [1, -1].map<Trace>((side, index) => ({
+    type: "pcb_trace",
+    pcb_trace_id: index ? "N" : "P",
+    connection_name: index ? "N" : "P",
+    coupledSection: [4, 5],
+    route: [
+      wire(-6, 2.4 + side * 0.3, "top"),
+      wire(-5.7, 2.4 + side * 0.3, "top"),
+      via(-5.7, 2.4 + side * 0.3, "top", "inner1"),
+      wire(-5.7, 2.4 + side * 0.3),
+      wire(-5.5591, 2.4 + side * 0.1591),
+      wire(5.5591, 2.4 + side * 0.1591),
+      wire(5.7, 2.4 + side * 0.3),
+      via(5.7, 2.4 + side * 0.3, "inner1", "top"),
+      wire(5.7, 2.4 + side * 0.3, "top"),
+      wire(6, 2.4 + side * 0.3, "top"),
+    ],
+  }))
+  const before = structuredClone({ input, paired })
+  const matching = matchNativeCarrierSignals(input, paired, {
     adaptiveRepair: true,
-    gridStep: 0.1,
-    fineGridStep: 0.05,
+    gridStep: 0.053,
+    fineGridStep: 0.0265,
+    // The caller's search box also covers a wider-gap cohort.
+    routingBounds: { minX: -9, maxX: 9, minY: -6.856, maxY: 9.131 },
     maxPasses: 1,
     maxLocalPasses: 1,
     maxExpansionsPerRoute: 50000,
@@ -81,7 +154,11 @@ test("native timing banks recover package exits blocked by neighboring copper", 
   while (!result.done) result = matching.next()
   expect(result.value).not.toBeNull()
   const traces = result.value!
-  expect(traces).toHaveLength(6)
+  expect(traces).toHaveLength(8)
+  expect(traces.slice(0, 2)).toEqual(paired)
+  expect(
+    pairCouplingReports(input, traces).every((report) => report.matched),
+  ).toBe(true)
   const routed = { ...input, traces }
   const validation = {
     inputSrj: getFanoutValidationSrj(input),
@@ -89,7 +166,7 @@ test("native timing banks recover package exits blocked by neighboring copper", 
   }
   expect(
     validateOriginalEndpointConnectivity(validation).connectedConnectionCount,
-  ).toBe(6)
+  ).toBe(8)
   expect(validateRoutedCopperDrc({ ...validation, clearance: 0.1 }).valid).toBe(
     true,
   )
@@ -99,18 +176,21 @@ test("native timing banks recover package exits blocked by neighboring copper", 
   expect(busLengthReports(input, traces)).toMatchObject([
     { aboveMinimumLength: true, withinLengthLimit: true, matched: true },
   ])
-  expect(input).toEqual(before)
+  expect({ input, paired }).toEqual(before)
   const obstacles = getObstacleGraphics(input.obstacles)
   await expect(
     getSvgFromGraphicsObject({
       texts: [
         {
           x: -6,
-          y: 2.5,
+          y:
+            Math.max(
+              ...traces.flatMap((trace) => trace.route.map((point) => point.y)),
+            ) + 0.6,
           color: "#111827",
           fontSize: 0.23,
           anchorSide: "bottom_left",
-          text: "6/6 native carriers, 20–20.4 mm; connectivity and DRC passed",
+          text: "8/8 connected; 6 banks matched, paired copper preserved; DRC passed",
         },
       ],
       rects: obstacles.rects,
