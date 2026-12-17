@@ -1,3 +1,5 @@
+import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis"
+import type { CircuitJson } from "circuit-json"
 import { distance, length, simplify } from "./geometry"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -70,10 +72,26 @@ export function simplifyMatchedTraces(
   const completePairs = (input.differentialPairs ?? []).filter((pair) =>
     pair.connectionNames.every((name) => routedNames.has(name)),
   )
+  const staircaseIds = new Set(
+    completePairs.length
+      ? analyzePcbStyle(traces as CircuitJson, {
+          issueTypes: ["PcbTraceStaircase"],
+        }).issues.map((issue) => issue.pcbTraceId)
+      : [],
+  )
+  const pairsToSimplify = completePairs.filter((pair) =>
+    pair.connectionNames.some((name) =>
+      traces.some(
+        (trace) =>
+          trace.connection_name === name &&
+          staircaseIds.has(trace.pcb_trace_id),
+      ),
+    ),
+  )
   for (const trace of result) {
     if (
       trace.coupledSection &&
-      !completePairs.some((pair) =>
+      !pairsToSimplify.some((pair) =>
         pair.connectionNames.includes(trace.connection_name!),
       )
     )
@@ -164,7 +182,7 @@ export function simplifyMatchedTraces(
   }
   // Commit a pair's approach cleanup together, retaining its coupling contract.
   for (const report of pairCouplingReports(
-    { ...input, differentialPairs: completePairs },
+    { ...input, differentialPairs: pairsToSimplify },
     result,
   )) {
     if (report.matched) continue

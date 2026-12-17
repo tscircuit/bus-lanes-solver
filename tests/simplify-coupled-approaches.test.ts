@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis"
+import type { CircuitJson } from "circuit-json"
 import { length } from "../lib/geometry"
 import { pairCouplingReports } from "../lib/pair-coupling"
 import { simplifyMatchedTraces } from "../lib/simplify-matched-traces"
@@ -61,6 +63,11 @@ test("simplifies both pair approaches without changing matched lengths or the sh
       },
     ],
   }
+  expect(
+    analyzePcbStyle(traces as CircuitJson, {
+      issueTypes: ["PcbTraceStaircase"],
+    }).issues.length,
+  ).toBeGreaterThan(0)
   const original = structuredClone(traces)
   const originalInput = structuredClone(input)
   const refined = simplifyMatchedTraces(input, traces)
@@ -83,6 +90,34 @@ test("simplifies both pair approaches without changing matched lengths or the sh
     )
   }
   expect(simplifyMatchedTraces(input, [traces[0]!])).toEqual([original[0]!])
+  expect(
+    analyzePcbStyle(refined as CircuitJson, {
+      issueTypes: ["PcbTraceStaircase"],
+    }).issues,
+  ).toEqual([])
+  const cleanPair: typeof traces = traces.map((trace) => ({
+    ...trace,
+    route: [
+      ...trace.route.slice(0, 6),
+      { ...trace.route[5]!, x: 2 },
+      { ...trace.route[5]!, x: 3 },
+    ],
+    coupledSection: [5, 7],
+    curvedSegments: [],
+  }))
+  const cleanInput: SimpleRouteJson = {
+    ...input,
+    connections: cleanPair.map((trace) => ({
+      name: trace.connection_name!,
+      pointsToConnect: [trace.route[0]!, trace.route.at(-1)!],
+    })),
+  }
+  expect(
+    analyzePcbStyle(cleanPair as CircuitJson, {
+      issueTypes: ["PcbTraceStaircase"],
+    }).issues,
+  ).toEqual([])
+  expect(simplifyMatchedTraces(cleanInput, cleanPair)).toEqual(cleanPair)
   const throughViaPair: Trace[] = traces.map((trace) => ({
     ...trace,
     route: [
