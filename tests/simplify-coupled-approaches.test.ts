@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis"
 import type { CircuitJson } from "circuit-json"
+import { exteriorPairSpacingReports } from "../lib/exterior-pair-spacing"
 import { length } from "../lib/geometry"
 import { pairCouplingReports } from "../lib/pair-coupling"
 import { simplifyMatchedTraces } from "../lib/simplify-matched-traces"
@@ -140,6 +141,38 @@ test("simplifies both pair approaches without changing matched lengths or the sh
     curvedSegments: trace.curvedSegments!.map((index) => index + 2),
   }))
   expect(simplifyMatchedTraces(input, throughViaPair)).toEqual(throughViaPair)
+  const packagePads: SimpleRouteJson["obstacles"] = traces.flatMap((trace) =>
+    [trace.route[0]!, trace.route.at(-1)!].map((point, end) => ({
+      type: "rect",
+      componentId: `package${end}`,
+      center: point,
+      width: 0.1,
+      height: 0.1,
+      layers: ["top"],
+      connectedTo: [trace.connection_name!],
+    })),
+  )
+  const constrainedInput: SimpleRouteJson = {
+    ...input,
+    obstacles: [
+      ...packagePads,
+      {
+        type: "rect",
+        center: { x: 0.3, y: -0.3 },
+        width: 0.07,
+        height: 0.07,
+        layers: ["top"],
+        connectedTo: [],
+      },
+    ],
+  }
+  expect(exteriorPairSpacingReports(constrainedInput, traces)[0]).toMatchObject(
+    {
+      applicable: true,
+      matched: true,
+    },
+  )
+  expect(simplifyMatchedTraces(constrainedInput, traces)).toEqual(original)
   expect(traces).toEqual(original)
   expect(input).toEqual(originalInput)
 })
