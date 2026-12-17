@@ -113,6 +113,7 @@ function route(input: SimpleRouteJson): Trace[] {
     copper: [],
     penalty: 0,
     variant: 0,
+    preferPackageOnlyTuning: true,
   })
   let step = search.next(),
     steps = 0
