@@ -1,5 +1,7 @@
 import "bun-match-svg"
 import { expect, type MatcherResult } from "bun:test"
+import { writeFileSync } from "node:fs"
+import { basename, dirname, join } from "node:path"
 import type { AnyCircuitElement } from "circuit-json"
 import { convertCircuitJsonToPcbSvg, type PcbSvgOptions } from "circuit-to-svg"
 
@@ -17,12 +19,20 @@ expect.extend({
   ): Promise<MatcherResult> {
     if (!Array.isArray(received)) throw Error("Expected Circuit JSON elements")
     const circuit: AnyCircuitElement[] = received
-    await expect(
-      convertCircuitJsonToPcbSvg(circuit, {
-        showDebugObjects: true,
-        ...svgOptions,
-      }),
-    ).toMatchSvgSnapshot(testPath, snapshotName ?? "pcb")
+    const svg = convertCircuitJsonToPcbSvg(circuit, {
+      showDebugObjects: true,
+      ...svgOptions,
+    })
+    try {
+      await expect(svg).toMatchSvgSnapshot(testPath, snapshotName ?? "pcb")
+    } catch (error) {
+      const name = basename(testPath).replace(/\.test\.tsx?$/, "")
+      writeFileSync(
+        join(dirname(testPath), "__snapshots__", `${name}-${snapshotName ?? "pcb"}.received.svg`),
+        svg,
+      )
+      throw error
+    }
     return { pass: true, message: () => "PCB snapshot matches" }
   },
 })
