@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { getEscapeSiteReservations } from "../lib/escape-site-reservations"
+import {
+  getEscapeSiteReservations,
+  removeEscapedTerminalReservations,
+} from "../lib/escape-site-reservations"
 import type { Obstacle, SimpleRouteJson } from "../lib/types"
 
 const pitch = 0.8
@@ -172,6 +175,27 @@ test("bus lanes keep an escape for a tapped lane terminal and for a pad that can
   expect(
     escaped.filter((r) => r.layers.length === 3).map((r) => r.center),
   ).toEqual([freeBall.center])
+  const retained = removeEscapedTerminalReservations(
+    { ...input, traces: [escape] },
+    reservations,
+  )
+  expect(retained).toEqual(
+    reservations.filter(
+      (reservation) =>
+        Math.hypot(reservation.center.x, reservation.center.y) > 1e-6,
+    ),
+  )
+  expect(
+    retained.filter((reservation) => reservation.layers.length === 4),
+  ).toEqual(
+    reservations.filter((reservation) => reservation.layers.length === 4),
+  )
+  expect(
+    removeEscapedTerminalReservations(
+      { ...input, traces: [{ ...escape, connection_name: "unrelated" }] },
+      reservations,
+    ),
+  ).toEqual(reservations)
   // Copper of another net cannot release the lane's reserved access.
   expect(
     getEscapeSiteReservations({

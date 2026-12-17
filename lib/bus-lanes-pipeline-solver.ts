@@ -80,7 +80,10 @@ import {
   type RematchedSignalDogbones,
 } from "./rematch-trapped-signal-dogbones"
 import { getNextRoutingRequest } from "./get-next-routing-request"
-import { getEscapeSiteReservations } from "./escape-site-reservations"
+import {
+  getEscapeSiteReservations,
+  removeEscapedTerminalReservations,
+} from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
 import { getSealedPendingPads } from "./pending-via-sites"
 import { BaseSolver } from "@tscircuit/solver-utils"
@@ -1218,11 +1221,16 @@ export class BusLanesPipelineSolver extends BaseSolver {
       // via through the terminal that the escape has already reached.
       this.routingInput.obstacles = [
         ...obstacles,
-        ...getEscapeSiteReservations({
-          ...this.suppliedInput,
-          obstacles,
-          traces: [...(this.routingInput.traces ?? []), ...this.escapes],
-        }),
+        ...removeEscapedTerminalReservations(
+          {
+            ...this.suppliedInput,
+            obstacles,
+            traces: [...(this.routingInput.traces ?? []), ...this.escapes],
+          },
+          this.routingInput.obstacles.slice(
+            this.suppliedInput.obstacles.length,
+          ),
+        ),
       ]
     }
     this.canNegotiateGeneratedSites = !!(
