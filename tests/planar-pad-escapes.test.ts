@@ -1,5 +1,9 @@
-import { expect, test } from "bun:test"
-import { BusLanesPipelineSolver, type SimpleRouteJson } from "../lib"
+import { expect, spyOn, test } from "bun:test"
+import {
+  BusLanesPipelineSolver,
+  BusLanesSolver,
+  type SimpleRouteJson,
+} from "../lib"
 import { preferPlanarPadEscapes } from "../lib/prefer-planar-pad-escapes"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
 
@@ -79,6 +83,27 @@ test("the original allocation preserves access for a later bus", () => {
   solver.solve()
   expectCompletedRouting(solver, input)
   expect(solver.stats.dogbones).toBe(2)
+})
+
+test("keep a planar lane for tuning retries only", () => {
+  const layers: string[] = []
+  const step = spyOn(BusLanesSolver.prototype, "_step").mockImplementation(
+    function (this: BusLanesSolver) {
+      layers.push(this.input.connections[0].pointsToConnect[0].layer)
+      this.failed = true
+      this.failureCode =
+        layers.length === 1 ? "length_matching_failed" : "no_planar_route"
+      this.error = this.failureCode
+    },
+  )
+  try {
+    new BusLanesPipelineSolver(fixture()).solve()
+    expect(layers.slice(0, 2)).toEqual(["top", "top"])
+    expect(layers[2]).toBe("inner1")
+    expect(layers.slice(2)).not.toContain("top")
+  } finally {
+    step.mockRestore()
+  }
 })
 
 test("an explicit layer preference or restriction takes precedence", () => {

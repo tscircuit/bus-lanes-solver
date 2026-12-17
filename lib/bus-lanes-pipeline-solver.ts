@@ -630,6 +630,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private child?: BusLanesSolver
   private escapes: Trace[] = []
   private attempt = 0
+  private tryPlanarPadEscapes = true
   private completedLanes: Trace[] = []
   private remainingInput?: SimpleRouteJson
   private followingInput?: SimpleRouteJson
@@ -1199,9 +1200,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
-    // Preserve access for pending branches and keep the last allocation
-    // as a fallback if the direct lane is difficult to tune.
+    // Keep the original allocation available on the final retry.
     if (
+      this.tryPlanarPadEscapes &&
       this.attempt + 1 < this.routingInput.layerCount &&
       !this.options.hasLaterBusRequest &&
       !this.routingInput.pendingRoutingAccess?.length
@@ -1983,6 +1984,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.siteRematch = undefined
       this.initialPairResite?.return({ connections: [], escapes: [] })
       this.initialPairResite = undefined
+      // Only a tuning failure has demonstrated that the lanes can coexist.
+      if (this.child?.failureCode !== "length_matching_failed")
+        this.tryPlanarPadEscapes = false
       this.attempt++
       if (
         this.options.fanout !== "none" &&
