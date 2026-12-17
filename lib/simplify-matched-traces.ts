@@ -1,6 +1,7 @@
 import { distance, length, simplify } from "./geometry"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
+import { pairCouplingReports } from "./pair-coupling"
 import type { Point, SimpleRouteJson, Trace, Wire } from "./types"
 
 /** Port of the reference board's scripts/simplify-ordinary-turns.py. Generated
@@ -59,8 +60,24 @@ export function simplifyMatchedTraces(
 ): Trace[] {
   const result = structuredClone(traces)
   const fixed = fixedCopper(input)
+  const routedNames = new Set(
+    result
+      .filter((trace) =>
+        trace.route.every((point) => point.route_type === "wire"),
+      )
+      .map((trace) => trace.connection_name),
+  )
+  const completePairs = (input.differentialPairs ?? []).filter((pair) =>
+    pair.connectionNames.every((name) => routedNames.has(name)),
+  )
   for (const trace of result) {
-    if (trace.coupledSection) continue
+    if (
+      trace.coupledSection &&
+      !completePairs.some((pair) =>
+        pair.connectionNames.includes(trace.connection_name!),
+      )
+    )
+      continue
     const connection = input.connections.find(
       (c) => c.name === trace.connection_name,
     )!
@@ -84,6 +101,12 @@ export function simplifyMatchedTraces(
           j >= i + 3;
           j--
         ) {
+          if (
+            trace.coupledSection &&
+            i < trace.coupledSection[1] &&
+            j > trace.coupledSection[0]
+          )
+            continue
           if (curvedPrefix[j] !== curvedPrefix[i]) continue
           const originalLength = length(trace.route.slice(i, j + 1))
           let accepted = false
@@ -121,6 +144,11 @@ export function simplifyMatchedTraces(
               continue
             const delta = replacement.length - (j - i + 1)
             trace.route = candidate
+            if (trace.coupledSection) {
+              trace.coupledSection = trace.coupledSection.map((index) =>
+                index >= j ? index + delta : index,
+              ) as [number, number]
+            }
             trace.curvedSegments = trace.curvedSegments?.map((index) =>
               index > j ? index + delta : index,
             )
@@ -132,6 +160,17 @@ export function simplifyMatchedTraces(
         }
       }
       if (!changed) break
+    }
+  }
+  // Commit a pair's approach cleanup together, retaining its coupling contract.
+  for (const report of pairCouplingReports(
+    { ...input, differentialPairs: completePairs },
+    result,
+  )) {
+    if (report.matched) continue
+    for (const name of report.connectionNames) {
+      const index = result.findIndex((trace) => trace.connection_name === name)
+      result[index] = structuredClone(traces[index]!)
     }
   }
   return result
