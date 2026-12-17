@@ -48,7 +48,7 @@ export function exteriorPairSpacingReports(
   input: SimpleRouteJson,
   traces: Trace[],
 ) {
-  const localDogbones = traces.flatMap((t) => {
+  const localDogbones = [...(input.traces ?? []), ...traces].flatMap((t) => {
     const vias = t.route.flatMap((p, i) => (p.route_type === "via" ? [i] : []))
     return vias.length === 2
       ? [

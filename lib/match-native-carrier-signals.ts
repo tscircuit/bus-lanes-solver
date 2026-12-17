@@ -649,5 +649,29 @@ export function* matchNativeCarrierSignals(
     if (!state.collisions && !state.unfinished.length && valid(state.traces))
       return [...paired, ...state.traces]
   }
+  if (
+    options.adaptiveRepair &&
+    !options.preserveExistingRoutes &&
+    (state.collisions > 0 || state.unfinished.length > 0)
+  ) {
+    // Independently tuned banks can close each other's package exits. Clear
+    // ordinary topology before rematching; coupled backbones stay immutable.
+    const cleared = yield* matchNativeCarrierSignals(
+      { ...original, buses: [], differentialPairs: [] },
+      paired,
+      { ...options, adaptiveRepair: false },
+      progress,
+    )
+    if (cleared) {
+      const matched = yield* matchNativeCarrierSignals(
+        original,
+        paired,
+        { ...options, preserveExistingRoutes: true },
+        progress,
+        cleared.filter((trace) => !pairedNames.has(trace.connection_name)),
+      )
+      if (matched) return matched
+    }
+  }
   return null
 }
