@@ -16,12 +16,24 @@ export function preferPlanarPadEscapes(
   targets: Map<ConnectionName, Terminal["layer"]>,
 ) {
   const occupied = new Set(targets.values())
-  const protectedNames = new Set([
-    ...(input.differentialPairs ?? []).flatMap((p) => p.connectionNames),
-    ...(input.buses ?? [])
-      .filter((b) => b.preferredLayer || b.preferredLayers?.length)
-      .flatMap((b) => b.connectionNames),
-  ])
+  // Earlier stages have already claimed space outside this allocation.
+  for (const trace of input.traces ?? [])
+    for (const point of trace.route)
+      if (point.route_type === "wire") occupied.add(point.layer)
+  const pairs = new Set(
+    input.differentialPairs?.flatMap((p) => p.connectionNames),
+  )
+  const protectedNames = new Set(pairs)
+  for (const bus of input.buses ?? []) {
+    // Keep data lanes with their strobe. A timing-only reference to a
+    // clock pair does not put that pair in the same carrier allocation.
+    if (
+      bus.preferredLayer ||
+      bus.preferredLayers?.length ||
+      (bus.allowedLayers && bus.connectionNames.some((name) => pairs.has(name)))
+    )
+      for (const name of bus.connectionNames) protectedNames.add(name)
+  }
   const best = new Map<
     Terminal["layer"],
     { name: ConnectionName; length: number }

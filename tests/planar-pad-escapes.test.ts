@@ -73,6 +73,14 @@ test("a blocked pad layer still gets both terminal vias", () => {
   ).toHaveLength(2)
 })
 
+test("the original allocation preserves access for a later bus", () => {
+  const input = fixture()
+  const solver = new BusLanesPipelineSolver(input, { hasLaterBusRequest: true })
+  solver.solve()
+  expectCompletedRouting(solver, input)
+  expect(solver.stats.dogbones).toBe(2)
+})
+
 test("an explicit layer preference or restriction takes precedence", () => {
   const input = fixture()
   const targets = new Map([["data", "inner1"]])
@@ -108,4 +116,45 @@ test("only the shortest eligible lane uses an idle pad layer", () => {
   targets.set("data", "inner1")
   preferPlanarPadEscapes(input, targets)
   expect([...targets.values()]).toEqual(["inner1", "inner1"])
+})
+
+test("a clear data signal stays with its differential strobe bus", () => {
+  const input = fixture()
+  const names: [string, string] = ["strobe+", "strobe-"]
+  for (const [i, name] of names.entries()) {
+    const strobe = fixture({ name, offset: 4, y: -2 - i })
+    input.connections.push(...strobe.connections)
+    input.obstacles.push(
+      ...strobe.obstacles.filter((pad) => pad.connectedTo.length),
+    )
+  }
+  input.differentialPairs = [{ connectionNames: names, lengthTolerance: 0.1 }]
+  input.buses![0].connectionNames.push(...names)
+  const targets = new Map(input.connections.map((c) => [c.name, "inner1"]))
+  preferPlanarPadEscapes(input, targets)
+  expect(targets.get("data")).toBe("inner1")
+})
+
+test("a layer used by a previous stage is not idle", () => {
+  const input = fixture()
+  input.traces = [
+    {
+      type: "pcb_trace",
+      pcb_trace_id: "previous",
+      route: [-3, 3].map((x) => ({
+        route_type: "wire",
+        x,
+        y: -1,
+        width: 0.1,
+        layer: "top",
+      })),
+    },
+  ]
+  const targets = new Map([["data", "inner1"]])
+  preferPlanarPadEscapes(input, targets)
+  expect(targets.get("data")).toBe("inner1")
+  for (const point of input.traces[0].route)
+    if (point.route_type === "wire") point.layer = "bottom"
+  preferPlanarPadEscapes(input, targets)
+  expect(targets.get("data")).toBe("top")
 })

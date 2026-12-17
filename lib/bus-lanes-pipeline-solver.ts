@@ -1199,9 +1199,13 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
-    // Keep the last allocation as a fallback if a direct lane cannot be
-    // routed and tuned alongside the other signals.
-    if (this.attempt + 1 < this.routingInput.layerCount)
+    // Preserve access for pending branches and keep the last allocation
+    // as a fallback if the direct lane is difficult to tune.
+    if (
+      this.attempt + 1 < this.routingInput.layerCount &&
+      !this.options.hasLaterBusRequest &&
+      !this.routingInput.pendingRoutingAccess?.length
+    )
       preferPlanarPadEscapes(this.routingInput, targets)
     const widths = this.routingInput.connections.map(
       (c) =>
