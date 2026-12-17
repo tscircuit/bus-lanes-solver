@@ -1008,7 +1008,7 @@ export function* routeCoupledPairTopology({
                   // Native pads need no via to identify their package. Keep
                   // the existing preference for fresh signal dogbones too;
                   // explicit planning intent remains authoritative.
-                  const allEscapes = pairInput.traces ?? []
+                  const allEscapes = memberEscapes
                   const allCounts = new Map<string, number>()
                   for (const escape of allEscapes)
                     allCounts.set(
