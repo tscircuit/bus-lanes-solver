@@ -12,7 +12,7 @@ import { joinedSignalGeometryIsValid } from "../lib/joined-signal-geometry"
 import { createTerminalViaClearanceChecker } from "../lib/terminal-via-clearance"
 import type { SimpleRouteJson, Trace } from "../lib/types"
 
-// This historical route predates the complete joined self-short check.
+// Full joined validation uses the current checker's uninterrupted via contacts.
 const fixture: { input: SimpleRouteJson; acceptedTraces: Trace[] } = JSON.parse(
   gunzipSync(
     readFileSync(
@@ -26,7 +26,7 @@ const fixture: { input: SimpleRouteJson; acceptedTraces: Trace[] } = JSON.parse(
 const compactionTestTimeoutMs = 60_000
 
 test(
-  "i.MX6 carrier compaction cannot hide an inherited joined pair shortcut",
+  "i.MX6 compaction preserves joined geometry and incumbent pair separation",
   async () => {
     const { input, acceptedTraces } = fixture
     const view = carrierCompactionView(input, acceptedTraces)
@@ -64,10 +64,10 @@ test(
             !joinedSignalGeometryIsValid({ input, trace, smoothTuning: true }),
         )
         .map((trace) => trace.connection_name)
-    // Both carrier-only checks and unchanged coupling miss the same inherited
-    // approach shortcut. Neither saved route may count as valid joined copper.
-    expect(invalidJoined(acceptedTraces)).toEqual(["source_trace_78"])
-    expect(invalidJoined(complete)).toEqual(["source_trace_78"])
+    // The continuous bend entering a via is intentional copper contact.
+    // A nonlocal return into its land remains a self-short.
+    expect(invalidJoined(acceptedTraces)).toEqual([])
+    expect(invalidJoined(complete)).toEqual([])
     const validator = BusLanesSolver.forValidation(view.input, candidate, {
       smoothTuning: true,
       denseSearch: true,

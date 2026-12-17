@@ -41,7 +41,7 @@ export function createTerminalViaClearanceChecker(
     for (const { via, reach } of vias) {
       const atStart = same(via, path[0])
       if (!atStart && !same(via, path.at(-1)!)) continue
-      let along = 0
+      let leftLand = false
       for (let step = 1; step < path.length; step++) {
         const i = atStart ? step : path.length - step
         const a = path[atStart ? i - 1 : i]
@@ -51,7 +51,7 @@ export function createTerminalViaClearanceChecker(
           (atStart ? i < prefix : i >= path.length - suffix + 1)
         if (
           !unchanged &&
-          along > reach + 1e-9 &&
+          leftLand &&
           Math.min(a.x, b.x) <= via.x + reach &&
           Math.max(a.x, b.x) >= via.x - reach &&
           Math.min(a.y, b.y) <= via.y + reach &&
@@ -59,9 +59,9 @@ export function createTerminalViaClearanceChecker(
           pointSegmentDistanceToPoints(via, a, b) <= reach + 1e-9
         )
           return false
-        // Only the initial land approach needs accumulated distance. Most
-        // candidate copper is far away and needs just the bounding-box test.
-        if (along <= reach + 1e-9) along += distance(a, b)
+        // A bend may stay inside the land longer than its radius. Exempt
+        // only continuous contact; any contact after leaving it is a bypass.
+        if (!leftLand && distance(b, via) > reach + 1e-9) leftLand = true
       }
     }
     return true

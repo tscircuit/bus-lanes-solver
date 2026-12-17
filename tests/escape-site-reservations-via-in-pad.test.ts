@@ -171,6 +171,30 @@ test("bus lanes keep an escape for a tapped lane terminal and for a pad that can
       },
     ],
   }
+  // Same-net copper under a TOP pad does not give that pad an escape.
+  const underPad = {
+    ...escape,
+    route: escape.route.slice(0, 2).map((point) => ({
+      ...point,
+      route_type: "wire" as const,
+      layer: "inner1",
+      width: 0.1,
+    })),
+  }
+  expect(
+    removeEscapedTerminalReservations(
+      { ...input, traces: [underPad] },
+      reservations,
+    ),
+  ).toEqual(reservations)
+  expect(
+    getEscapeSiteReservations({ ...input, traces: [underPad] }).filter(
+      (reservation) => reservation.layers.length === 3,
+    ),
+  ).toEqual(
+    reservations.filter((reservation) => reservation.layers.length === 3),
+  )
+
   const escaped = getEscapeSiteReservations({ ...input, traces: [escape] })
   expect(
     escaped.filter((r) => r.layers.length === 3).map((r) => r.center),

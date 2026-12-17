@@ -63,7 +63,7 @@ test("independent tuning cannot cut back through its own via land", () => {
   ).toBe(true)
 })
 
-test("a newly generated escape cannot grandfather a bend inside its own via land", () => {
+test("a generated escape allows continuous via entry and rejects re-entry after a copper gap", () => {
   const path = [
     { x: 0, y: 0 },
     { x: 0.049, y: 0.049 },
@@ -91,7 +91,20 @@ test("a newly generated escape cannot grandfather a bend inside its own via land
     createTerminalViaClearanceChecker(input, generated, {
       preserveExistingApproach: false,
     })(generated.route),
-  ).toBe(false)
+  ).toBe(true)
+  const reentry = [
+    { x: 0, y: 0 },
+    { x: 0.3, y: 0 },
+    { x: 0.3, y: 0.19 },
+    { x: -0.3, y: 0.19 },
+  ]
+  for (const candidate of [reentry, reentry.toReversed()]) {
+    expect(
+      createTerminalViaClearanceChecker(input, generated, {
+        preserveExistingApproach: false,
+      })(candidate),
+    ).toBe(false)
+  }
   const straightExit = [
     { x: 0, y: 0 },
     { x: 0.3, y: 0 },

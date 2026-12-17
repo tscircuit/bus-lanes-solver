@@ -245,7 +245,15 @@ function padAlreadyHasEscape(
       [trace.connection_name, trace.source_trace_id].some(
         (id) => id && connMap.getNetConnectedToId(id) === padNet,
       ) &&
-      trace.route.some((point) => isSamePosition(point, pad.center)) &&
+      trace.route.some(
+        (point) =>
+          isSamePosition(point, pad.center) &&
+          (point.route_type === "wire"
+            ? pad.layers.includes(point.layer)
+            : (point.layers ?? [point.from_layer, point.to_layer]).some(
+                (layer) => pad.layers.includes(layer),
+              )),
+      ) &&
       trace.route.some(
         (point) =>
           point.route_type === "via" || !isSamePosition(point, pad.center),
