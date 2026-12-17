@@ -155,6 +155,11 @@ export function* routeCoupledPairTopology({
   if (members.some((c) => !c || c.pointsToConnect.length !== 2))
     throw Error("Pair requires two two-terminal connections")
   const nativePairPads = pairHasUnroutedNativePads(input, pair)
+  const pinnedPairCarrier = (input.buses ?? []).some(
+    (bus) =>
+      bus.allowedLayers?.length === 1 &&
+      pair.connectionNames.every((name) => bus.connectionNames.includes(name)),
+  )
   // Bound fresh package approaches before ordinary lanes consume their
   // tuning space. Supplied handoffs keep their existing matching contract.
   const boundedPackageHandoffs =
@@ -936,7 +941,11 @@ export function* routeCoupledPairTopology({
                   // Native pads need no via to identify their package. Keep
                   // the existing preference for fresh signal dogbones too;
                   // explicit planning intent remains authoritative.
-                  const allEscapes = pairInput.traces ?? []
+                  // Keep legacy supplied handoffs on their existing search;
+                  // only a pinned carrier infers its own native escapes.
+                  const allEscapes = pinnedPairCarrier
+                    ? memberEscapes
+                    : (pairInput.traces ?? [])
                   const allCounts = new Map<string, number>()
                   for (const escape of allEscapes)
                     allCounts.set(

@@ -1,3 +1,4 @@
+import { joinedSignalGeometryIsValid } from "../../lib/joined-signal-geometry"
 import "bun-match-svg"
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
@@ -33,6 +34,15 @@ test("bounded A13 pairs retain address-to-clock matching", async () => {
   expect(input).toEqual(before)
   expect(
     pairCouplingReports(input, solver.traces).every((pair) => pair.matched),
+  ).toBe(true)
+  expect(
+    solver.traces.every((trace) =>
+      joinedSignalGeometryIsValid({
+        input: solver.input,
+        trace,
+        smoothTuning: false,
+      }),
+    ),
   ).toBe(true)
   expect(solver.traces).toHaveLength(94)
   const lengths = new Map(

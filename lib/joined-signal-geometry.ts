@@ -1,3 +1,4 @@
+import { surfaceBridgeSelfShorts } from "./route-surface-bridge"
 import { routedPathIsSelfClear } from "./length-tuning"
 import { traceStaysInsideOutline } from "./board-outline"
 import { nativeSignalGeometryIsValid } from "./native-signal-geometry"
@@ -38,10 +39,19 @@ export function joinedSignalGeometryIsValid(params: {
     if (point.route_type === "wire") run.push(point)
   }
   return (
-    run.length < 2 ||
-    routedPathIsSelfClear(
-      run,
-      run.reduce((width, point) => Math.max(width, point.width), 0) + clearance,
+    (run.length < 2 ||
+      routedPathIsSelfClear(
+        run,
+        run.reduce((width, point) => Math.max(width, point.width), 0) +
+          clearance,
+      )) &&
+    !surfaceBridgeSelfShorts(
+      input,
+      {
+        name: trace.connection_name ?? trace.pcb_trace_id,
+        pointsToConnect: [],
+      },
+      trace,
     )
   )
 }

@@ -1,3 +1,4 @@
+import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { validateRoutedCopperDrc } from "@tscircuit/fanout-solver"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { nativeLengthWindows } from "./native-length-windows"
@@ -648,6 +649,81 @@ export function* matchNativeCarrierSignals(
       state = next
     if (!state.collisions && !state.unfinished.length && valid(state.traces))
       return [...paired, ...state.traces]
+  }
+  if (
+    options.adaptiveRepair &&
+    !options.preserveExistingRoutes &&
+    (state.collisions > 0 || state.unfinished.length > 0)
+  ) {
+    // Independently tuned banks can close each other's package exits. Use this
+    // cohort's package envelope for its retry grid; paired copper stays fixed.
+    const fields = packageApproachRegions(
+      original,
+      original.minTraceWidth +
+        Math.max(
+          0,
+          ...(original.differentialPairs ?? []).map(
+            (pair) => pair.traceGap ?? 0.1,
+          ),
+        ) /
+          2 +
+        clearance,
+    ).filter((region) =>
+      original.connections.some((connection) =>
+        connection.pointsToConnect.some((point) =>
+          pointInBox(point, region.pads),
+        ),
+      ),
+    )
+    const bounds = options.routingBounds ?? original.bounds
+    // Match the native package search margin without exceeding caller bounds.
+    const margin = 20 * (original.minViaPadDiameter ?? 0.3)
+    const retryOptions = {
+      ...options,
+      routingBounds:
+        paired.length && fields.length > 1
+          ? {
+              minX: Math.max(
+                bounds.minX,
+                Math.min(...fields.map((r) => r.copper.minX)) - margin,
+              ),
+              maxX: Math.min(
+                bounds.maxX,
+                Math.max(...fields.map((r) => r.copper.maxX)) + margin,
+              ),
+              minY: Math.max(
+                bounds.minY,
+                Math.min(...fields.map((r) => r.copper.minY)) - margin,
+              ),
+              maxY: Math.min(
+                bounds.maxY,
+                Math.max(...fields.map((r) => r.copper.maxY)) + margin,
+              ),
+            }
+          : options.routingBounds,
+    }
+    if (
+      retryOptions.routingBounds &&
+      (retryOptions.routingBounds.minX > retryOptions.routingBounds.maxX ||
+        retryOptions.routingBounds.minY > retryOptions.routingBounds.maxY)
+    )
+      return null
+    const cleared = yield* matchNativeCarrierSignals(
+      { ...original, buses: [], differentialPairs: [] },
+      paired,
+      { ...retryOptions, adaptiveRepair: false },
+      progress,
+    )
+    if (cleared) {
+      const matched = yield* matchNativeCarrierSignals(
+        original,
+        paired,
+        { ...retryOptions, preserveExistingRoutes: true },
+        progress,
+        cleared.filter((trace) => !pairedNames.has(trace.connection_name)),
+      )
+      if (matched) return matched
+    }
   }
   return null
 }

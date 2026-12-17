@@ -180,7 +180,7 @@ function isConnectedPad(
 /** True when this request routes from the pad. */
 function isRequestTerminalPad(
   pad: PortPad,
-  { terminals }: EscapeReservationContext,
+  { terminals }: Pick<EscapeReservationContext, "terminals">,
 ): boolean {
   const padPortId = pad.circuitJsonMetadata?.pcb_port_id
   if (padPortId === undefined) return false
@@ -231,6 +231,63 @@ function getViaSiteReservation(
     // Same-net copper may still use the reserved site.
     connectedTo: getKeepoutNetIds(pad, escapeReservationContext),
   }
+}
+
+/** An actual same-net escape already gives this native pad access. */
+function padAlreadyHasEscape(
+  pad: Obstacle,
+  { simpleRouteJson, connMap }: SrjConnectivityContext,
+): boolean {
+  const padNet = getObstacleNetId(pad, connMap)
+  return (simpleRouteJson.traces ?? []).some(
+    (trace) =>
+      padNet !== undefined &&
+      [trace.connection_name, trace.source_trace_id].some(
+        (id) => id && connMap.getNetConnectedToId(id) === padNet,
+      ) &&
+      trace.route.some(
+        (point) =>
+          isSamePosition(point, pad.center) &&
+          (point.route_type === "wire"
+            ? pad.layers.includes(point.layer)
+            : (point.layers ?? [point.from_layer, point.to_layer]).some(
+                (layer) => pad.layers.includes(layer),
+              )),
+      ) &&
+      trace.route.some(
+        (point) =>
+          point.route_type === "via" || !isSamePosition(point, pad.center),
+      ),
+  )
+}
+
+/** Drop obsolete terminal reservations without selecting new sites for pending
+ * pads. Coordinates are board-world mm, +X right and +Y up. */
+export function removeEscapedTerminalReservations(
+  input: SimpleRouteJson,
+  reservations: Obstacle[],
+): Obstacle[] {
+  const context = {
+    simpleRouteJson: input,
+    connMap: getIdConnectivityMap(input),
+  }
+  const terminals = input.connections.flatMap(
+    (connection) => connection.pointsToConnect,
+  )
+  const escapedPads = input.obstacles.filter(
+    (pad) =>
+      isRequestTerminalPad(pad, { terminals }) &&
+      padAlreadyHasEscape(pad, context),
+  )
+  return reservations.filter(
+    (reservation) =>
+      !escapedPads.some(
+        (pad) =>
+          isSamePosition(reservation.center, pad.center) &&
+          getObstacleNetId(reservation, context.connMap) ===
+            getObstacleNetId(pad, context.connMap),
+      ),
+  )
 }
 
 /** Packages touched by this request, with their still-unrouted connected pads. */
@@ -297,10 +354,12 @@ function getPackageEscapeDemands(
     )
     // A termination or test point on a lane's net is routed after the lane
     // and joins it at one of these pads.
-    const tappedTerminalPads = terminalPads.filter((pad) =>
-      getNetPads(pad, escapeReservationContext).some(
-        (netPad) => !isRequestTerminalPad(netPad, escapeReservationContext),
-      ),
+    const tappedTerminalPads = terminalPads.filter(
+      (pad) =>
+        !padAlreadyHasEscape(pad, escapeReservationContext) &&
+        getNetPads(pad, escapeReservationContext).some(
+          (netPad) => !isRequestTerminalPad(netPad, escapeReservationContext),
+        ),
     )
     if (pendingPads.length > 0 || tappedTerminalPads.length > 0)
       demands.push({

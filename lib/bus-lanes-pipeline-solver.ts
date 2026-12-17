@@ -81,7 +81,10 @@ import {
   type RematchedSignalDogbones,
 } from "./rematch-trapped-signal-dogbones"
 import { getNextRoutingRequest } from "./get-next-routing-request"
-import { getEscapeSiteReservations } from "./escape-site-reservations"
+import {
+  getEscapeSiteReservations,
+  removeEscapedTerminalReservations,
+} from "./escape-site-reservations"
 import { getRoutingRequestKey } from "./get-routing-request-key"
 import { getSealedPendingPads } from "./pending-via-sites"
 import { BaseSolver } from "@tscircuit/solver-utils"
@@ -641,6 +644,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   >
   /** The request as supplied, before escape site reservations. */
   private readonly suppliedInput: SimpleRouteJson
+  private readonly reservesEscapeSites: boolean
   constructor(input: SimpleRouteJson, options: BusLanesPipelineOptions = {}) {
     super()
     if (
@@ -664,6 +668,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       options.reserveEscapeSites === true ||
       (options.reserveEscapeSites === "auto" &&
         (input.allowViaInPad === true || isFreshJointBusRequest))
+    this.reservesEscapeSites = reserveEscapeSites
     if (reserveEscapeSites)
       requestInput = {
         ...input,
@@ -1218,6 +1223,28 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.routingInput.connections.find((c) => c.name === t.connection_name)
           ?.source_trace_id ?? t.connection_name,
     })) as Trace[]
+    if (this.reservesEscapeSites) {
+      const obstacles = this.routingInput.obstacles.slice(
+        0,
+        this.suppliedInput.obstacles.length,
+      )
+      // A generated escape already gives a tapped terminal access to its net.
+      // Keep reservations for pending pads, rather than a second hypothetical
+      // via through the terminal that the escape has already reached.
+      this.routingInput.obstacles = [
+        ...obstacles,
+        ...removeEscapedTerminalReservations(
+          {
+            ...this.suppliedInput,
+            obstacles,
+            traces: [...(this.routingInput.traces ?? []), ...this.escapes],
+          },
+          this.routingInput.obstacles.slice(
+            this.suppliedInput.obstacles.length,
+          ),
+        ),
+      ]
+    }
     this.canNegotiateGeneratedSites = !!(
       this.routingInput.traces?.length &&
       this.options.denseSearch &&
