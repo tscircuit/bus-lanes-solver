@@ -305,11 +305,22 @@ export function* routePinnedNativeBuses(
           (g) => targets.get(g.connections[0].name) === b && !g.pairs.length,
         ),
       ) -
+        Number(
+          groups.some(
+            (g) => targets.get(g.connections[0].name) === a && !g.pairs.length,
+          ),
+        ) ||
       Number(
         groups.some(
-          (g) => targets.get(g.connections[0].name) === a && !g.pairs.length,
+          (g) => targets.get(g.connections[0].name) === b && g.pairs.length > 0,
         ),
-      )
+      ) -
+        Number(
+          groups.some(
+            (g) =>
+              targets.get(g.connections[0].name) === a && g.pairs.length > 0,
+          ),
+        )
     )
   })
   for (const carrier of carriers) {
