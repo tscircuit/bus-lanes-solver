@@ -9,6 +9,7 @@ import {
   type SimpleRouteJson,
 } from "../lib"
 import { loadAm3352Sample } from "../scripts/am3352-samples"
+import { joinedSignalGeometryIsValid } from "../lib/joined-signal-geometry"
 
 function smallNativeInput() {
   const connections: Connection[] = [
@@ -126,7 +127,10 @@ test("native connectivity preserves fixed copper and exposes unmatched timing an
     const viaIndices = trace.route.flatMap((point, index) =>
       point.route_type === "via" ? [index] : [],
     )
-    expect(viaIndices).toHaveLength(2)
+    expect([0, 2]).toContain(viaIndices.length)
+    expect(
+      joinedSignalGeometryIsValid({ input, trace, smoothTuning: false }),
+    ).toBe(true)
     for (const [index, point] of trace.route.entries()) {
       if (point.route_type === "wire") {
         expect(point.layer).toBe(

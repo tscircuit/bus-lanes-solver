@@ -75,6 +75,14 @@ test("a generated escape allows continuous via entry and rejects re-entry after 
     { x: 0.1852, y: 0.0539 },
     { x: 1, y: 0.1 },
   ]
+  // The same bend is valid as a new approach, but cannot add tuning length
+  // inside an existing approach's via land.
+  expect(createTerminalViaClearanceChecker(input, trace)(path)).toBe(false)
+  const paired = {
+    ...trace,
+    coupledSection: [0, path.length - 1] as [number, number],
+  }
+  expect(createTerminalViaClearanceChecker(input, paired)(path)).toBe(true)
   const generated = {
     ...trace,
     route: path.map((p) => ({
@@ -104,6 +112,9 @@ test("a generated escape allows continuous via entry and rejects re-entry after 
         preserveExistingApproach: false,
       })(candidate),
     ).toBe(false)
+    expect(createTerminalViaClearanceChecker(input, paired)(candidate)).toBe(
+      false,
+    )
   }
   const straightExit = [
     { x: 0, y: 0 },
