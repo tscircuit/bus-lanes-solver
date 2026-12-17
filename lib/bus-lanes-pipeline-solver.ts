@@ -1,3 +1,4 @@
+import { preferPlanarPadEscapes } from "./prefer-planar-pad-escapes"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -629,6 +630,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private child?: BusLanesSolver
   private escapes: Trace[] = []
   private attempt = 0
+  private tryPlanarPadEscapes = true
   private completedLanes: Trace[] = []
   private remainingInput?: SimpleRouteJson
   private followingInput?: SimpleRouteJson
@@ -1198,6 +1200,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
+    // Keep the original allocation available on the final retry.
+    if (
+      this.tryPlanarPadEscapes &&
+      this.attempt + 1 < this.routingInput.layerCount &&
+      !this.options.hasLaterBusRequest &&
+      !this.routingInput.pendingRoutingAccess?.length
+    )
+      preferPlanarPadEscapes(this.routingInput, targets)
     const widths = this.routingInput.connections.map(
       (c) =>
         (this.routingInput.buses ?? []).find((b) =>
@@ -1974,6 +1984,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.siteRematch = undefined
       this.initialPairResite?.return({ connections: [], escapes: [] })
       this.initialPairResite = undefined
+      // Only a tuning failure has demonstrated that the lanes can coexist.
+      if (this.child?.failureCode !== "length_matching_failed")
+        this.tryPlanarPadEscapes = false
       this.attempt++
       if (
         this.options.fanout !== "none" &&
