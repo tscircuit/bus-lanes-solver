@@ -1,10 +1,6 @@
-import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis"
-import type { CircuitJson } from "circuit-json"
-import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { distance, length, simplify } from "./geometry"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
-import { pairCouplingReports } from "./pair-coupling"
 import type { Point, SimpleRouteJson, Trace, Wire } from "./types"
 
 /** Port of the reference board's scripts/simplify-ordinary-turns.py. Generated
@@ -63,44 +59,8 @@ export function simplifyMatchedTraces(
 ): Trace[] {
   const result = structuredClone(traces)
   const fixed = fixedCopper(input)
-  const routedNames = new Set(
-    result
-      .filter(
-        (trace) =>
-          trace.coupledSection &&
-          trace.route.every((point) => point.route_type === "wire"),
-      )
-      .map((trace) => trace.connection_name),
-  )
-  const completePairs = (input.differentialPairs ?? []).filter((pair) =>
-    pair.connectionNames.every((name) => routedNames.has(name)),
-  )
-  const staircaseIds = new Set(
-    completePairs.length
-      ? analyzePcbStyle(traces as CircuitJson, {
-          issueTypes: ["PcbTraceStaircase"],
-        }).issues.map((issue) => issue.pcbTraceId)
-      : [],
-  )
-  const pairsToSimplify = completePairs.filter((pair) =>
-    pair.connectionNames.some((name) =>
-      traces.some(
-        (trace) =>
-          trace.connection_name === name &&
-          staircaseIds.has(trace.pcb_trace_id),
-      ),
-    ),
-  )
-  const pairedNames = new Set(
-    pairsToSimplify.flatMap((pair) => pair.connectionNames),
-  )
-  const ordinaryTraces = result.filter((trace) => !trace.coupledSection)
-  const pairedTraces = result.filter((trace) =>
-    pairedNames.has(trace.connection_name!),
-  )
-  const changedPairConnectionNames = new Set<Trace["connection_name"]>()
-  for (const trace of [...ordinaryTraces, ...pairedTraces]) {
-    const originalRoute = trace.route
+  for (const trace of result) {
+    if (trace.coupledSection) continue
     const connection = input.connections.find(
       (c) => c.name === trace.connection_name,
     )!
@@ -124,12 +84,6 @@ export function simplifyMatchedTraces(
           j >= i + 3;
           j--
         ) {
-          if (
-            trace.coupledSection &&
-            i < trace.coupledSection[1] &&
-            j > trace.coupledSection[0]
-          )
-            continue
           if (curvedPrefix[j] !== curvedPrefix[i]) continue
           const originalLength = length(trace.route.slice(i, j + 1))
           let accepted = false
@@ -167,11 +121,6 @@ export function simplifyMatchedTraces(
               continue
             const delta = replacement.length - (j - i + 1)
             trace.route = candidate
-            if (trace.coupledSection) {
-              trace.coupledSection = trace.coupledSection.map((index) =>
-                index >= j ? index + delta : index,
-              ) as [number, number]
-            }
             trace.curvedSegments = trace.curvedSegments?.map((index) =>
               index > j ? index + delta : index,
             )
@@ -184,28 +133,6 @@ export function simplifyMatchedTraces(
       }
       if (!changed) break
     }
-    if (trace.coupledSection && trace.route !== originalRoute)
-      changedPairConnectionNames.add(trace.connection_name)
-  }
-  const affectedPairs = pairsToSimplify.filter((pair) =>
-    pair.connectionNames.some((name) => changedPairConnectionNames.has(name)),
-  )
-  if (!affectedPairs.length) return result
-
-  // Paired edits share a scene. Restore them together if any edit breaks
-  // coupling outside the package fanouts or exceeds the uncoupled-length limit.
-  const pairInput = { ...input, differentialPairs: affectedPairs }
-  if (
-    exteriorPairSpacingReports(pairInput, result).some(
-      (pair) => !pair.matched,
-    ) ||
-    pairCouplingReports(pairInput, result).some((pair) => !pair.matched)
-  ) {
-    return result.map((trace, index) => {
-      if (pairedNames.has(trace.connection_name!))
-        return structuredClone(traces[index]!)
-      return trace
-    })
   }
   return result
 }
