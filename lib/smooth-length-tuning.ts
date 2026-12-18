@@ -73,6 +73,8 @@ export function tuneSmoothLengths(
   options: {
     priorityConnectionNames?: string[]
     maxCandidates?: number
+    /** Valid banks ranked against soft copper; distinct from generation attempts. */
+    maxScoredCandidates?: number
     packMeanders?: boolean
     packageOnlyPairTuning?: boolean
     protectPairedTerminalVias?: boolean
@@ -111,14 +113,14 @@ export function tuneSmoothLengths(
     const connection = input.connections.find(
       (c) => c.name === t.connection_name,
     )!
-    // Keep the existing coupled-pair correction path unchanged. Independent
-    // lane tuning must not spend additional copper length in its via land.
-    const terminalViaCopperIsClear =
-      t.coupledSection && !options.protectPairedTerminalVias
-        ? (_path: Point[]) => true
-        : createTerminalViaClearanceChecker(input, t, {
-            preserveExistingApproach: !options.protectPairedTerminalVias,
-          })
+    // Paired and independent timing banks must stay outside their via lands.
+    const terminalViaCopperIsClear = createTerminalViaClearanceChecker(
+      input,
+      t,
+      {
+        preserveExistingApproach: !options.protectPairedTerminalVias,
+      },
+    )
     const width = (t.route[0] as Wire).width
     const fixedLength = fixedRouteLength(input, connection.name)
     const currentLength = length(t.route) + fixedLength
@@ -301,7 +303,6 @@ export function tuneSmoothLengths(
               )
                 continue
               const bump: Point[] = [a, ...lobes, b]
-              if (!scene.pathVisible(bump)) continue
               const next = (
                 t.coupledSection ? (points: Point[]) => points : simplify
               )([...t.route.slice(0, i), ...bump, ...t.route.slice(i + 2)])
@@ -312,6 +313,7 @@ export function tuneSmoothLengths(
                 continue
               if (
                 !terminalViaCopperIsClear(next) ||
+                !scene.pathVisible(bump) ||
                 !tuningPathIsSelfClear(next, returnSpacing) ||
                 !keepsPendingViaSites(
                   bump,
@@ -407,7 +409,8 @@ export function tuneSmoothLengths(
             best = score
             next = candidate
           }
-          if (!score || ++evaluated >= 128) break
+          if (!score || ++evaluated >= (options.maxScoredCandidates ?? 128))
+            break
         }
       }
       // A narrow approach may have enough aggregate space in several runs,

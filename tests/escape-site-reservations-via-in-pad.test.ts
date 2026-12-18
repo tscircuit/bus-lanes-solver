@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { getEscapeSiteReservations } from "../lib/escape-site-reservations"
+import {
+  getEscapeSiteReservations,
+  removeEscapedTerminalReservations,
+} from "../lib/escape-site-reservations"
 import type { Obstacle, SimpleRouteJson } from "../lib/types"
 
 const pitch = 0.8
@@ -151,6 +154,82 @@ test("bus lanes keep an escape for a tapped lane terminal and for a pad that can
 
   // A via in the blocked ball would hit the capacitor pad, so the ball gets
   // a through-via site between pads instead, clear of that pad.
+  const escape = {
+    type: "pcb_trace" as const,
+    pcb_trace_id: "lane_escape",
+    connection_name: "lane",
+    route: [
+      { route_type: "wire" as const, x: 0, y: 0, layer: "top", width: 0.1 },
+      { route_type: "wire" as const, x: 0.3, y: 0.3, layer: "top", width: 0.1 },
+      {
+        route_type: "via" as const,
+        x: 0.3,
+        y: 0.3,
+        from_layer: "top",
+        to_layer: "inner1",
+        via_diameter: 0.3,
+      },
+    ],
+  }
+  // Same-net copper under a TOP pad does not give that pad an escape.
+  const underPad = {
+    ...escape,
+    route: escape.route.slice(0, 2).map((point) => ({
+      ...point,
+      route_type: "wire" as const,
+      layer: "inner1",
+      width: 0.1,
+    })),
+  }
+  expect(
+    removeEscapedTerminalReservations(
+      { ...input, traces: [underPad] },
+      reservations,
+    ),
+  ).toEqual(reservations)
+  expect(
+    getEscapeSiteReservations({ ...input, traces: [underPad] }).filter(
+      (reservation) => reservation.layers.length === 3,
+    ),
+  ).toEqual(
+    reservations.filter((reservation) => reservation.layers.length === 3),
+  )
+
+  const escaped = getEscapeSiteReservations({ ...input, traces: [escape] })
+  expect(
+    escaped.filter((r) => r.layers.length === 3).map((r) => r.center),
+  ).toEqual([freeBall.center])
+  const retained = removeEscapedTerminalReservations(
+    { ...input, traces: [escape] },
+    reservations,
+  )
+  expect(retained).toEqual(
+    reservations.filter(
+      (reservation) =>
+        Math.hypot(reservation.center.x, reservation.center.y) > 1e-6,
+    ),
+  )
+  expect(
+    retained.filter((reservation) => reservation.layers.length === 4),
+  ).toEqual(
+    reservations.filter((reservation) => reservation.layers.length === 4),
+  )
+  expect(
+    removeEscapedTerminalReservations(
+      { ...input, traces: [{ ...escape, connection_name: "unrelated" }] },
+      reservations,
+    ),
+  ).toEqual(reservations)
+  // Copper of another net cannot release the lane's reserved access.
+  expect(
+    getEscapeSiteReservations({
+      ...input,
+      traces: [{ ...escape, connection_name: "unrelated" }],
+    }).filter((reservation) => reservation.layers.length === 3),
+  ).toEqual(
+    reservations.filter((reservation) => reservation.layers.length === 3),
+  )
+
   const sites = reservations.filter(
     (reservation) => reservation.layers.length === 4,
   )

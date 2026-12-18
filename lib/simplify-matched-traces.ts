@@ -1,3 +1,9 @@
+import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis/analysis"
+import type { CircuitJson } from "circuit-json"
+import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
+import { generatedTraceTerminalViasAreClear } from "./terminal-via-clearance"
+import { pairCouplingReports } from "./pair-coupling"
+import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { distance, length, simplify } from "./geometry"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -135,4 +141,130 @@ export function simplifyMatchedTraces(
     }
   }
   return result
+}
+
+/** Simplify flagged wire approaches after routing has completed. Physical
+ * vias, curved tuning and the coupled section retain their coordinates. */
+export function simplifyCompletedPairApproaches(
+  input: SimpleRouteJson,
+  traces: Trace[],
+): Trace[] {
+  const issues = analyzePcbStyle(traces as CircuitJson, {
+    issueTypes: ["PcbTraceStaircase"],
+  }).issues
+  if (!issues.length) return traces
+  const result = structuredClone(traces)
+  for (let traceIndex = 0; traceIndex < result.length; traceIndex++) {
+    let trace = result[traceIndex]
+    const pair = input.differentialPairs?.find(
+      (pair) =>
+        pair.connectionNames.includes(trace.connection_name!) &&
+        pair.connectionNames.every((name) =>
+          result.some((t) => t.connection_name === name),
+        ),
+    )
+    const flagged = issues.filter(
+      (issue) => issue.pcbTraceId === trace.pcb_trace_id,
+    )
+    if (!pair || !trace.coupledSection || !flagged.length) continue
+    const pairInput = { ...input, differentialPairs: [pair] }
+    let end = trace.route.length - 1
+    while (end >= 0) {
+      const last = trace.route[end]
+      if (last.route_type !== "wire") {
+        end--
+        continue
+      }
+      let start = end
+      while (start > 0) {
+        const previous = trace.route[start - 1]
+        if (previous.route_type !== "wire" || previous.layer !== last.layer)
+          break
+        start--
+      }
+      const approaches = [
+        [Math.max(start, trace.coupledSection![1]), end],
+        [start, Math.min(end, trace.coupledSection![0])],
+      ]
+      for (const [from, to] of approaches) {
+        if (
+          to - from < 3 ||
+          !flagged.some(
+            (issue) =>
+              issue.startRouteIndex <= to && issue.endRouteIndex >= from,
+          )
+        )
+          continue
+        const candidate = simplifyPairApproach(input, result, trace, from, to)
+        if (
+          !candidate ||
+          !joinedSignalGeometryIsValid({ input, trace: candidate }) ||
+          !generatedTraceTerminalViasAreClear(input, candidate)
+        )
+          continue
+        const trial = result.with(traceIndex, candidate)
+        if (
+          pairCouplingReports(pairInput, trial).some((r) => !r.matched) ||
+          exteriorPairSpacingReports(pairInput, trial).some((r) => !r.matched)
+        )
+          continue
+        trace = candidate
+        result[traceIndex] = candidate
+      }
+      end = start - 1
+    }
+  }
+  return result
+}
+
+function simplifyPairApproach(
+  input: SimpleRouteJson,
+  traces: Trace[],
+  trace: Trace,
+  from: number,
+  to: number,
+): Trace | undefined {
+  const run = trace.route.slice(from, to + 1)
+  const connection = input.connections.find(
+    (c) => c.name === trace.connection_name,
+  )
+  if (!connection)
+    throw Error("Completed paired trace has no declared connection")
+  const part: Trace = {
+    ...trace,
+    route: run,
+    curvedSegments: trace.curvedSegments
+      ?.filter((i) => i >= from && i <= to)
+      .map((i) => i - from),
+  }
+  delete part.coupledSection
+  // This temporary view checks one wire layer; the declared request stays fixed.
+  const scene = {
+    ...input,
+    connections: [
+      { ...connection, pointsToConnect: [run[0], run.at(-1)!] as Wire[] },
+    ],
+    traces: [...(input.traces ?? []), ...traces],
+  }
+  const clean = simplifyMatchedTraces(scene, [part])[0]
+  if (clean.route.length === run.length) return undefined
+  const delta = clean.route.length - run.length
+  return {
+    ...trace,
+    route: [
+      ...trace.route.slice(0, from),
+      ...clean.route,
+      ...trace.route.slice(to + 1),
+    ],
+    coupledSection: trace.coupledSection!.map((i) =>
+      i >= to ? i + delta : i,
+    ) as [number, number],
+    curvedSegments: [
+      ...(trace.curvedSegments ?? []).filter((i) => i < from),
+      ...(clean.curvedSegments ?? []).map((i) => i + from),
+      ...(trace.curvedSegments ?? [])
+        .filter((i) => i > to)
+        .map((i) => i + delta),
+    ],
+  }
 }

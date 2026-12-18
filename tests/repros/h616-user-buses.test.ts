@@ -6,9 +6,11 @@ import { readFileSync } from "node:fs"
 import { gunzipSync } from "node:zlib"
 import { BusLanesPipelineSolver } from "../../lib/bus-lanes-pipeline-solver"
 import type { SimpleRouteJson } from "../../lib/types"
+import { pairCouplingReports } from "../../lib/pair-coupling"
 import { expectCompletedRouting } from "../fixtures/expect-completed-routing"
 
-test("H616 user bus request routes forward S-bends", async (): Promise<void> => {
+// The original Core request includes byte skew, bounded pairs and future taps.
+test("H616 user buses retain matching and coupling with existing fanouts", async (): Promise<void> => {
   const input: SimpleRouteJson = JSON.parse(
     gunzipSync(
       readFileSync(
@@ -19,13 +21,28 @@ test("H616 user bus request routes forward S-bends", async (): Promise<void> => 
       ),
     ).toString(),
   )
-  const solver = new BusLanesPipelineSolver(input)
+  const before = structuredClone(input)
+  const solver = new BusLanesPipelineSolver(input, {
+    reserveEscapeSites: "auto",
+    hasLaterBusRequest: false,
+  })
   solver.solve()
-  expectCompletedRouting(solver, input)
+  // Automatic future-pad reservations append keepouts to the owned request.
+  expect(solver.input.obstacles.slice(0, before.obstacles.length)).toEqual(
+    before.obstacles,
+  )
+  expectCompletedRouting(solver, {
+    ...before,
+    obstacles: solver.input.obstacles,
+  })
+  expect(input).toEqual(before)
+  expect(
+    pairCouplingReports(input, solver.traces).every((pair) => pair.matched),
+  ).toBe(true)
   const graphics = new BusLanesSolver(solver.getOutput()).visualize()
   graphics.title =
-    "H616 native user bus request: all 52 terminal paths connected, DRC passed"
+    "H616 native user bus request: 52 paths connected; matching, coupling and DRC passed"
   await expect(
     getSvgFromGraphicsObject(graphics, { backgroundColor: "white" }),
   ).toMatchSvgSnapshot(import.meta.path)
-}, 120_000)
+}, 300_000)

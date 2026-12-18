@@ -78,6 +78,8 @@ export interface Trace {
   route: (Wire | Via)[]
 }
 export interface Obstacle {
+  /** Authored pour reservation; crossed layers can form via antipads. */
+  isCopperPour?: boolean
   type?: string
   componentId?: string
   shape?: "circle"
@@ -129,7 +131,7 @@ export interface SimpleRouteJson {
 }
 export type PendingRoutingAccess = Pick<
   SimpleRouteJson,
-  "connections" | "buses"
+  "connections" | "buses" | "differentialPairs"
 > & {
   /** Tolerances of that request which differ from this request's. */
   drcTolerances?: RoutingDrcTolerances

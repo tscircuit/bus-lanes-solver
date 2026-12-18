@@ -43,6 +43,7 @@ export function routeAlternateSignalDogbones(
   ].map((p) => rotate(p, turns))
   const rotated = {
     ...input,
+    outline: input.outline?.map((point) => rotate(point, turns)),
     bounds: {
       minX: Math.min(...corners.map((p) => p.x)),
       maxX: Math.max(...corners.map((p) => p.x)),

@@ -17,6 +17,8 @@ import {
 } from "./geometry"
 import type { Point, SimpleRouteJson, Connection, Trace } from "./types"
 export interface Copper {
+  /** Original reservation span, retained for terminal-aware via clearance. */
+  pourLayers?: readonly string[]
   a: Point
   b: Point
   radius: number
@@ -72,6 +74,7 @@ export function fixedCopper(input: SimpleRouteJson): Copper[] {
       // local pad frame so no artificial round cap blocks a legal pad exit.
       for (const layer of o.layers)
         result.push({
+          pourLayers: o.isCopperPour ? o.layers : undefined,
           a: o.center,
           b: o.center,
           radius: 0,
@@ -89,6 +92,7 @@ export function fixedCopper(input: SimpleRouteJson): Copper[] {
       Math.abs(Math.sin(angle)) * o.width + Math.abs(Math.cos(angle)) * o.height
     for (const layer of o.layers)
       result.push({
+        pourLayers: o.isCopperPour ? o.layers : undefined,
         a: o.center,
         b: o.center,
         radius: o.shape === "circle" ? o.width / 2 : 0,

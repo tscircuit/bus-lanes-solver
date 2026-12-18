@@ -6,7 +6,10 @@ import { getSvgFromGraphicsObject } from "graphics-debug"
 import { BusLanesSolver } from "../../lib"
 import { routeCoupledPairTopology } from "../../lib/coupled-pair-routing"
 import type { SimpleRouteJson } from "../../lib/types"
-import type { Copper } from "../../lib/vector-scene"
+import { fixedCopper, type Copper } from "../../lib/vector-scene"
+import { CopperConflictIndex } from "../../lib/copper-conflict-index"
+import { pairLengthReports } from "../../lib/route-lengths"
+import { pairCouplingReports } from "../../lib/pair-coupling"
 
 test("H616 coupled pair search steps across escape orders", async (): Promise<void> => {
   const { input, pair, fixed, negotiation } = JSON.parse(
@@ -32,6 +35,17 @@ test("H616 coupled pair search steps across escape orders", async (): Promise<vo
   const traces = step.value
   expect(traces?.length).toBe(2)
   if (!traces) throw Error("H616 pair did not route")
+
+  const pairInput = { ...input, differentialPairs: [pair] }
+  expect(pairLengthReports(pairInput, traces)[0].matched).toBe(true)
+  expect(pairCouplingReports(pairInput, traces)[0].matched).toBe(true)
+  expect(
+    new CopperConflictIndex().firstConflict(
+      fixedCopper({ ...input, obstacles: [], traces }),
+      fixed,
+      input.minTraceToPadEdgeClearance! - 1e-8,
+    ),
+  ).toBeUndefined()
 
   const points = traces.flatMap((trace) => trace.route)
   const window = {

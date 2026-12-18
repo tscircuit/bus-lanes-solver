@@ -41,6 +41,7 @@ export function createTerminalViaClearanceChecker(
     for (const { via, reach } of vias) {
       const atStart = same(via, path[0])
       if (!atStart && !same(via, path.at(-1)!)) continue
+      let leftLand = false
       let along = 0
       for (let step = 1; step < path.length; step++) {
         const i = atStart ? step : path.length - step
@@ -51,7 +52,10 @@ export function createTerminalViaClearanceChecker(
           (atStart ? i < prefix : i >= path.length - suffix + 1)
         if (
           !unchanged &&
-          along > reach + 1e-9 &&
+          (leftLand ||
+            (!trace.coupledSection &&
+              options.preserveExistingApproach !== false &&
+              along > reach + 1e-9)) &&
           Math.min(a.x, b.x) <= via.x + reach &&
           Math.max(a.x, b.x) >= via.x - reach &&
           Math.min(a.y, b.y) <= via.y + reach &&
@@ -59,8 +63,10 @@ export function createTerminalViaClearanceChecker(
           pointSegmentDistanceToPoints(via, a, b) <= reach + 1e-9
         )
           return false
-        // Only the initial land approach needs accumulated distance. Most
-        // candidate copper is far away and needs just the bounding-box test.
+        // Generated approaches may bend continuously inside the land. Added
+        // independent tuning retains the existing approach without spending length
+        // in that land; all paths reject contact after leaving it.
+        if (!leftLand && distance(b, via) > reach + 1e-9) leftLand = true
         if (along <= reach + 1e-9) along += distance(a, b)
       }
     }

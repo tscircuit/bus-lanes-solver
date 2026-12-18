@@ -16,6 +16,7 @@ for (const name of ["pair", "byte0"] as const) {
     expect(solver.solved).toBe(true)
     expect(solver.failed).toBe(false)
     const output = solver.getOutput()
+    expect(output.traces).toEqual(solver.traces)
     expect(inputHash(input)).toBe(metadata.inputSha256)
     expect(output.allowedLayers).toBeUndefined()
     const validation = validateOutput(input, output)

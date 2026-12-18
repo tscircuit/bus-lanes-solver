@@ -25,7 +25,11 @@ export function cleanNativeCarrierSignal(
   ]
   for (const side of carrierToo ? [0, 1, 2] : [0, 2]) {
     const route = runs[side]
-    if (route.length < 2) return null
+    if (route.length < 2) {
+      // A contained via-in-pad escape has no planar TOP run to simplify.
+      if (side === 1) return null
+      continue
+    }
     const layer = side === 1 ? native.allowedLayers![0] : "top"
     const c = {
       ...connection,
@@ -77,17 +81,29 @@ export function cleanNativeCarrierSignal(
 
 /** Match actual whole-signal copper. TOP escapes stay owned and immutable
  * during this correction; every added timing bank is on the inner carrier. */
-export function tuneNativeCarrierSignal(
-  native: SimpleRouteJson,
-  connection: Connection,
-  raw: Trace,
-  minimum: number,
-  maximum: number,
-  soft: Trace[],
-  bankCost?: (trace: Trace) => number,
+export function tuneNativeCarrierSignal({
+  native,
+  connection,
+  raw,
+  minimum,
+  maximum,
+  soft,
+  bankCost,
   maxCandidates = 65536,
   preserveExistingBanks = false,
-): Trace | null {
+  maxScoredCandidates,
+}: {
+  native: SimpleRouteJson
+  connection: Connection
+  raw: Trace
+  minimum: number
+  maximum: number
+  soft: Trace[]
+  bankCost?: (trace: Trace) => number
+  maxCandidates?: number
+  preserveExistingBanks?: boolean
+  maxScoredCandidates?: number
+}): Trace | null {
   const trace = preserveExistingBanks
     ? raw
     : cleanNativeCarrierSignal(native, connection, raw, soft, false)
@@ -182,6 +198,7 @@ export function tuneNativeCarrierSignal(
       new Map([[c.name, minimum]]),
       {
         candidateScore: bankCost,
+        maxScoredCandidates,
         alignPeriods: true,
         packMeanders: true,
         maxCandidates,

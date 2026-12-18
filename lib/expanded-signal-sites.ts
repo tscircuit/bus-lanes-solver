@@ -238,8 +238,7 @@ export function* expandedSignalSites({
   const existingVias = (input.traces ?? []).flatMap((t) =>
     t.route.filter((p) => p.route_type === "via"),
   ) as Via[]
-  for (const end of [0, 1]) {
-    const pad = connection.pointsToConnect[end]
+  for (const [end, pad] of connection.pointsToConnect.slice(0, 2).entries()) {
     if ((pad.layers ?? [pad.layer]).includes(targetLayer)) {
       // Reuse the manufactured handoff without generating another via.
       const { layers: _layers, ...fixedPad } = pad

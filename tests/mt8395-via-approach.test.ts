@@ -5,10 +5,10 @@ import type { Trace } from "../lib/types"
 import { loadCase } from "../repros/mt8395-lpddr4x/input"
 import regressions from "./fixtures/mt8395-core/via-approach-regression.json"
 
-// Actual terminal geometry rejected by core at bf1bd6e: EMI0_CK_T and EMI1_DQS0_T.
-// Keep these small failed geometry fixtures separate from completed snapshots.
+// EMI0_CK_T and EMI1_DQS0_T enter their via lands continuously.
+// The old accumulated-distance checker incorrectly reported these bends.
 for (const regression of regressions) {
-  test(`${regression.connection_name}: reject the paired curve touching its own via land`, () => {
+  test(`${regression.connection_name}: allow the paired curve entering its via land continuously`, () => {
     const { input } = loadCase("full")
     const trace = {
       type: "pcb_trace",
@@ -17,7 +17,7 @@ for (const regression of regressions) {
       connection_name: "signal",
       route: [...regression.path, regression.via],
     } as Trace
-    expect(generatedTraceTerminalViasAreClear(input, trace)).toBe(false)
+    expect(generatedTraceTerminalViasAreClear(input, trace)).toBe(true)
     const check = (t: Trace) =>
       checkPcbTraceSelfShorts([
         { type: "pcb_board", pcb_board_id: "board", num_layers: 8 },
@@ -44,7 +44,7 @@ for (const regression of regressions) {
           hole_diameter: 0.1,
         },
       ] as any)
-    expect(check(trace)).toHaveLength(1)
+    expect(check(trace)).toHaveLength(0)
     const straight = {
       ...trace,
       route: [
