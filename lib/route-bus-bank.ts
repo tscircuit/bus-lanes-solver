@@ -1,7 +1,7 @@
 import { directCorridors, type Corridor } from "./bus-corridor"
 import { offsetPath } from "./coupled-pair-routing"
 import { length } from "./geometry"
-import { findViaRows, type BankContext } from "./find-via-rows"
+import { findViaRows, getGridPitches, type BankContext } from "./find-via-rows"
 import { getBusBank } from "./get-bus-bank"
 import { bankViaClearance, type BankLane } from "./project-bus-bank"
 import type { ViaRow } from "./project-via-rows"
@@ -135,7 +135,15 @@ export function* routeBusBank(
 ): Generator<BankLane[] | void> {
   const ctx = getBankContext(input)
   if (!ctx) return
-  const { pitch, pins, copper, width } = ctx
+  yield* routeAtPitch(ctx)
+  // A row of BGA pads may only have drill clearance between the balls.
+  // Keep both via rows at that pitch so the lanes can still turn together.
+  for (const pitch of getGridPitches(ctx))
+    yield* routeAtPitch({ ...ctx, pitch })
+}
+
+function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
+  const { input, pitch, pins, copper, width } = ctx
   const radius = (pitch * (pins.length - 1)) / 2
   const layer = pins[0].from.layer === "top" ? "bottom" : "top"
   const carrier = { name: "", pointsToConnect: [{ ...pins[0].from, layer }] }

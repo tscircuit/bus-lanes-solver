@@ -1,4 +1,4 @@
-import { length, simplify } from "./geometry"
+import { distance, length, simplify } from "./geometry"
 import type { Point } from "./types"
 
 // Local +X runs toward the via row. Local +Y follows the pin order.
@@ -38,11 +38,16 @@ function viaRow(
     paths,
     extension,
     straight = false,
-  }: { paths: Point[][]; extension: number; straight?: boolean },
+  }: { paths: Point[][]; extension?: number; straight?: boolean },
   frame: RowFrame,
 ): ViaRow {
-  const x =
-    Math.max(...paths.map((path) => path.at(-1)!.x)) + frame.pitch + extension
+  // A dogbone already ends on its via. Other approaches need a straight
+  // run to the common via row after the last bend.
+  let x = Math.max(...paths.map((path) => path.at(-1)!.x))
+  if (extension !== undefined) {
+    x += frame.pitch
+    x += extension
+  }
   const y = paths[0].at(-1)!.y + frame.span / 2
   const approaches = paths.map((path) =>
     simplify(
@@ -292,6 +297,36 @@ function* insideCorner(extension: number, frame: RowFrame): Generator<ViaRow> {
   }
 }
 
+/** Square pads on one uniformly spaced row, in board or row coordinates. */
+export function getGridStep(pads: Pad[]): Point | undefined {
+  if (pads.length < 2 || pads.some((pad) => pad.axis)) return
+  const [first, second] = pads
+  const x = second.x - first.x
+  const y = second.y - first.y
+  if (Math.abs(x) > 1e-6 && Math.abs(y) > 1e-6) return
+  for (const [i, pad] of pads.entries()) {
+    const expected = { x: first.x + i * x, y: first.y + i * y }
+    if (distance(pad, expected) > 1e-6) return
+  }
+  return { x, y }
+}
+
+// In this frame +Y follows the lane order. A half-pitch diagonal
+// ends in the gap between four pads on a square grid.
+function* gridDogbones(frame: RowFrame): Generator<ViaRow> {
+  const { pads, pitch } = frame
+  const step = getGridStep(pads)
+  if (!step || Math.abs(step.y - pitch) > 1e-6) return
+  const half = pitch / 2
+  for (const offset of [-half, half]) {
+    const paths = pads.map(({ x, y }) => [
+      { x, y },
+      { x: x + half, y: y + offset },
+    ])
+    yield viaRow({ paths, straight: true }, frame)
+  }
+}
+
 export interface ViaRowOffset {
   shift: number
   extension: number
@@ -311,6 +346,7 @@ export function* projectViaRows(
   const across = pads.every((p) => p.axis === "y")
   const header = pads.every((p) => !p.axis)
   if (header && !channelExtension) {
+    if (!extension) yield* gridDogbones(frame)
     const row = foldedHeader({ center, extension }, frame)
     if (row) yield row
   }
