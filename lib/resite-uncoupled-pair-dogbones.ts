@@ -71,6 +71,32 @@ function getPairSiteKey(params: {
   )
 }
 
+/** One dogbone site for a pair and its coupled-pair search. */
+interface SiteProbe {
+  dogbones: RematchedSignalDogbones
+  search: Generator<void, boolean>
+  searchSteps: number
+  /** Set once the search finishes. */
+  canCouple?: boolean
+}
+
+/** Advance a site's search until it finishes or has used the step budget. */
+function* advanceSiteProbe(params: {
+  probe: SiteProbe
+  maxSearchSteps: number
+}): Generator<void, void> {
+  const { probe, maxSearchSteps } = params
+  while (probe.canCouple === undefined && probe.searchSteps < maxSearchSteps) {
+    const step = probe.search.next()
+    if (step.done) {
+      probe.canCouple = step.value
+      return
+    }
+    probe.searchSteps++
+    yield
+  }
+}
+
 /** Retry one native endpoint while preserving the other endpoint's fanout.
  * Supplied copper and the other endpoint stay fixed.
  * Coordinates are board-world mm, +X right and +Y up. */
@@ -228,6 +254,43 @@ function* getIndependentPairEndSites(params: {
   return ranked.map((entry) => entry.candidate)
 }
 
+/** Retry only the open endpoint when the other handoff is already supplied. */
+function* probeIndependentPairSites(params: {
+  nativeInput: SimpleRouteJson
+  laneInput: SimpleRouteJson
+  pair: Pair
+  dogbones: RematchedSignalDogbones
+  dogboneOptions: DogboneOptions
+  triedSites: Set<string>
+}): Generator<void, RematchedSignalDogbones | undefined> {
+  const { nativeInput, laneInput, pair, dogbones, dogboneOptions, triedSites } =
+    params
+  const nativeTraces = nativeInput.traces ?? []
+  const independent = yield* getIndependentPairEndSites({
+    nativeInput,
+    pair,
+    dogbones,
+    dogboneOptions,
+  })
+  for (const resited of independent) {
+    const siteKey = getPairSiteKey({ connections: resited.connections, pair })
+    if (triedSites.has(siteKey)) continue
+    triedSites.add(siteKey)
+    if (
+      !(yield* canRouteCoupled({
+        input: getPairProbeInput({
+          input: laneInput,
+          nativeTraces,
+          dogbones: resited,
+        }),
+        pair,
+      }))
+    )
+      continue
+    return resited
+  }
+}
+
 /** A site assignment that is good for every other signal can still place one
  * differential pair's dogbones where no coupled corridor leaves the package.
  * Reconsider only that pair: every other dogbone stays fixed, and each other
@@ -274,33 +337,32 @@ export function* resiteUncoupledPairDogbones(params: {
           connection.pointsToConnect[0].layer,
         ]),
     )
-    let pairResited = false
-    const independent = yield* getIndependentPairEndSites({
+    const independentProbe = {
       nativeInput,
+      laneInput,
       pair,
       dogbones,
       dogboneOptions,
-    })
-    for (const resited of independent) {
-      const siteKey = getPairSiteKey({ connections: resited.connections, pair })
-      if (triedSites.has(siteKey)) continue
-      triedSites.add(siteKey)
-      if (
-        !(yield* canRouteCoupled({
-          input: getPairProbeInput({
-            input: laneInput,
-            nativeTraces,
-            dogbones: resited,
-          }),
-          pair,
-        }))
-      )
-        continue
-      dogbones = resited
-      pairResited = true
-      break
+      triedSites,
     }
-    if (pairResited) continue
+    const [startCanMove, endCanMove] = [0, 1].map((end) =>
+      pairConnections.every((connection) =>
+        isUnroutedComponentPad(
+          nativeInput,
+          connection,
+          connection.pointsToConnect[end],
+        ),
+      ),
+    )
+    const preferIndependentSites = startCanMove !== endCanMove
+    if (preferIndependentSites) {
+      const resited = yield* probeIndependentPairSites(independentProbe)
+      if (resited) {
+        dogbones = resited
+        continue
+      }
+    }
+    const probes: SiteProbe[] = []
     for (let turn = 0; turn < 4; turn++) {
       let candidate: ReturnType<typeof routeAlternateSignalDogbones>
       try {
@@ -354,14 +416,48 @@ export function* resiteUncoupledPairDogbones(params: {
           })),
         ] as Trace[],
       }
-      const resitedInput = getPairProbeInput({
-        input: laneInput,
-        nativeTraces,
+      probes.push({
         dogbones: resited,
+        search: canRouteCoupled({
+          input: getPairProbeInput({
+            input: laneInput,
+            nativeTraces,
+            dogbones: resited,
+          }),
+          pair,
+        }),
+        searchSteps: 0,
       })
-      if (!(yield* canRouteCoupled({ input: resitedInput, pair }))) continue
-      dogbones = resited
-      break
+    }
+    // A site that cannot couple only gives up after its full step limit. Search
+    // the other sites in turn with a doubling step budget, so one that couples
+    // quickly is not kept waiting behind one that never couples. Ties keep the
+    // site-matcher quadrant order.
+    let coupled: SiteProbe | undefined
+    try {
+      for (
+        let maxSearchSteps = 1;
+        !coupled && probes.some((probe) => probe.canCouple === undefined);
+        maxSearchSteps *= 2
+      )
+        for (const probe of probes) {
+          yield* advanceSiteProbe({ probe, maxSearchSteps })
+          if (probe.canCouple) {
+            coupled = probe
+            break
+          }
+        }
+    } finally {
+      for (const probe of probes)
+        if (probe.canCouple === undefined) probe.search.return(false)
+    }
+    if (coupled) {
+      dogbones = coupled.dogbones
+      continue
+    }
+    if (!preferIndependentSites) {
+      const resited = yield* probeIndependentPairSites(independentProbe)
+      if (resited) dogbones = resited
     }
   }
   return dogbones

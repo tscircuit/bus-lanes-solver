@@ -48,6 +48,7 @@ export function ownedSignalEscapes(
 }
 
 export interface RepairedBusDogbones {
+  pendingTraces?: Trace[]
   input: SimpleRouteJson
   traces: Trace[]
   escapes: Trace[]

@@ -1,3 +1,4 @@
+import { routeNativeBgaSignals } from "./route-native-bga-signals"
 import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
 import { planNativePairSeed } from "./plan-native-pair-seed"
@@ -59,9 +60,13 @@ export function* routeFreshSurfaceBuses(
   terminalLayers: ReadonlyMap<ConnectionName, string[]>,
   options: SolverOptions,
 ): Generator<void, RepairedBusDogbones | null> {
+  const needsNativeCoordination =
+    Boolean(native.pendingRoutingAccess?.length) ||
+    native.connections.some(
+      (connection) => connection.pointsToConnect.length > 2,
+    )
   const needsCoupledRouting = native.differentialPairs?.some(
-    (pair) =>
-      pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
+    (pair) => pair.maxUncoupledLength !== undefined || needsNativeCoordination,
   )
   const needsBusMatching = native.buses?.some(
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
@@ -97,6 +102,19 @@ export function* routeFreshSurfaceBuses(
       const candidate = next.value
       if (candidate?.phase === "timing") {
         matchedTiming = candidate.state
+        const bga = yield* routeNativeBgaSignals({
+          native,
+          previous: candidate.state,
+          options,
+          terminalRouting: "reserve_vias",
+        })
+        if (bga)
+          return {
+            pendingTraces: bga.pendingTraces,
+            input: bga.input,
+            traces: bga.carriers,
+            escapes: bga.escapes,
+          }
       }
       if (
         candidate &&
@@ -226,12 +244,16 @@ export function* routeFreshSurfaceSeeds(
       ?.filter(hasBusLengthConstraints)
       .flatMap((bus) => bus.connectionNames),
   )
-  for (const pair of native.differentialPairs ?? [])
+  const hasConstrainedBuses = timingNames.size > 0
+  for (const pair of native.differentialPairs ?? []) {
     if (
-      pair.maxUncoupledLength !== undefined ||
-      pair.connectionNames.some((name) => timingNames.has(name))
+      hasConstrainedBuses &&
+      pair.maxUncoupledLength === undefined &&
+      pair.connectionNames.every((name) => !timingNames.has(name))
     )
-      for (const name of pair.connectionNames) timingNames.add(name)
+      continue
+    for (const name of pair.connectionNames) timingNames.add(name)
+  }
   const timing = scopeInput(native, timingNames)
   const timingPairs = new Set(
     timing.differentialPairs?.flatMap((pair) => pair.connectionNames),

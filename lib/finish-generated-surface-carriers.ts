@@ -13,6 +13,7 @@ interface GeneratedSurfaceCarrierInput {
 }
 
 export interface CompletedGeneratedSurfaceCarriers {
+  pendingTraces?: Trace[]
   input: SimpleRouteJson
   carriers: Trace[]
   escapes: Trace[]
