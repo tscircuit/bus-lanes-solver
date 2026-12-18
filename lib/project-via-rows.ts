@@ -20,6 +20,7 @@ export interface RowFrame {
 export interface ViaRow {
   paths: Point[][]
   center: Point
+  wrapsRow?: boolean
   heading: number
   length: number
   straight: boolean
@@ -381,7 +382,7 @@ function* wrappedGrid(frame: RowFrame): Generator<ViaRow> {
   ]
   const paths = pads.slice(1).map((p) => [p, { x: p.x + half, y: p.y + half }])
   paths.unshift(lead)
-  yield viaRow({ paths, straight: true }, frame)
+  yield { ...viaRow({ paths, straight: true }, frame), wrapsRow: true }
 }
 
 // In this frame +Y follows the lane order. A half-pitch diagonal
@@ -415,17 +416,17 @@ export function* projectViaRows(
   const center = (Math.max(...slots) + Math.min(...slots)) / 2
   if (!channelExtension && pads.every((p) => p.axis !== "y"))
     yield straightRow({ center: center + shift, extension }, frame)
-  if (shift) return
-  const across = pads.every((p) => p.axis === "y")
   const header = pads.every((p) => !p.axis)
   if (header && !channelExtension) {
-    if (!extension) {
+    if (!extension && !shift) {
       yield* gridDogbones(frame)
       yield* wrappedGrid(frame)
     }
-    const row = foldedHeader({ center, extension }, frame)
+    const row = foldedHeader({ center: center + shift, extension }, frame)
     if (row) yield row
   }
+  if (shift) return
+  const across = pads.every((p) => p.axis === "y")
   const corner = !across && pads.some((p) => p.axis === "y")
   const gaps = [
     tracePitch,

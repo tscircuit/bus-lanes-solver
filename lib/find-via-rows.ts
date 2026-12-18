@@ -165,7 +165,7 @@ function* rowsForFrame(
   for (const offset of offsets) yield* projectViaRows(offset, frame)
 }
 
-function rowPads(side: "from" | "to", ctx: BankContext): Pad[] {
+export function rowPads(side: "from" | "to", ctx: BankContext): Pad[] {
   const { pins, input } = ctx
   const pads: Pad[] = []
   for (const pin of pins) {
