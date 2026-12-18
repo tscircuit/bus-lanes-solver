@@ -58,7 +58,10 @@ import { compactUnconstrainedLanes } from "./compact-unconstrained-lanes"
 import { routeFreshSharedBuses } from "./route-fresh-shared-buses"
 import { boardOutlineError } from "./board-outline"
 import { routeSharedLayerBuses } from "./route-shared-layer-buses"
-import { simplifyMatchedTraces } from "./simplify-matched-traces"
+import {
+  simplifyMatchedTraces,
+  simplifyCompletedPairApproaches,
+} from "./simplify-matched-traces"
 import { routeBackwardPackageBuses } from "./route-backward-package-buses"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import {
@@ -804,12 +807,27 @@ export class BusLanesPipelineSolver extends BaseSolver {
   getConstructorParams() {
     return [this.suppliedInput, this.options]
   }
+  private completedOutputTraces?: Trace[]
   getOutput() {
     if (!this.solved)
       throw Error(this.error ?? "Bus lane pipeline is not solved")
     return {
       ...this.input,
-      traces: [...(this.input.traces ?? []), ...this.traces],
+      traces: [
+        ...(this.input.traces ?? []),
+        ...(this.completedOutputTraces ??= this.options.smoothTuning
+          ? simplifyCompletedPairApproaches(
+              {
+                ...this.input,
+                traces: [
+                  ...(this.input.traces ?? []),
+                  ...(this.nextRequestPlannedRoute?.traces ?? []),
+                ],
+              },
+              this.traces,
+            )
+          : this.traces),
+      ],
     }
   }
   tryFinalAcceptance() {

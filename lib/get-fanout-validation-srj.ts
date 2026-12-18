@@ -12,8 +12,8 @@ export function getFanoutValidationSrj(
 ): FanoutSimpleRouteJson {
   return {
     ...input,
-    // The Fanout SRJ uses rect envelopes for native oval pads; explicit
-    // circular shape metadata is retained for its exact circle checks.
+    // Equal-axis ovals are circles, whose corner clearance differs from
+    // the rectangular envelope used for other native ovals.
     obstacles: input.obstacles.map((obstacle) => {
       if (
         obstacle.type !== undefined &&
@@ -24,7 +24,13 @@ export function getFanoutValidationSrj(
           "Fanout validation requires rectangular or circular pad obstacles",
         )
       }
-      return { ...obstacle, type: "rect" as const }
+      return {
+        ...obstacle,
+        type: "rect" as const,
+        ...(obstacle.type === "oval" && obstacle.width === obstacle.height
+          ? { shape: "circle" as const }
+          : {}),
+      }
     }),
     connections: input.connections.map((connection) => ({
       ...connection,
