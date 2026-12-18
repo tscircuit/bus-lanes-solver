@@ -348,6 +348,42 @@ export function getGridStep(pads: Pad[]): Point | undefined {
   return { x, y }
 }
 
+// The first pad can be the last ball on the preceding row. Approach its
+// via through the channel between rows so the remaining dogbones stay ordered.
+export function wrappedGridStep(pads: Pad[]): Point | undefined {
+  if (pads.length < 3 || pads[0].axis) return
+  const step = getGridStep(pads.slice(1))
+  if (!step) return
+  const [first, second] = pads
+  const pitch = Math.hypot(step.x, step.y)
+  if (!pitch) return
+  const rowGap = step.x ? first.y - second.y : first.x - second.x
+  if (Math.abs(Math.abs(rowGap) - pitch) > 1e-6) return
+  return step
+}
+
+function* wrappedGrid(frame: RowFrame): Generator<ViaRow> {
+  const { pads, pitch } = frame
+  const step = wrappedGridStep(pads)
+  if (!step || Math.abs(step.y - pitch) > 1e-6) return
+  const [first, second] = pads
+  if (second.x < first.x || first.y <= second.y) return
+  const half = pitch / 2
+  const y = second.y - half
+  const x = first.x + half
+  const corner = frame.tracePitch / 2
+  const lead = [
+    first,
+    { x, y: first.y - half },
+    { x, y: y + corner },
+    { x: x + corner, y },
+    { x: x + pitch, y },
+  ]
+  const paths = pads.slice(1).map((p) => [p, { x: p.x + half, y: p.y + half }])
+  paths.unshift(lead)
+  yield viaRow({ paths, straight: true }, frame)
+}
+
 // In this frame +Y follows the lane order. A half-pitch diagonal
 // ends in the gap between four pads on a square grid.
 function* gridDogbones(frame: RowFrame): Generator<ViaRow> {
@@ -383,7 +419,10 @@ export function* projectViaRows(
   const across = pads.every((p) => p.axis === "y")
   const header = pads.every((p) => !p.axis)
   if (header && !channelExtension) {
-    if (!extension) yield* gridDogbones(frame)
+    if (!extension) {
+      yield* gridDogbones(frame)
+      yield* wrappedGrid(frame)
+    }
     const row = foldedHeader({ center, extension }, frame)
     if (row) yield row
   }
