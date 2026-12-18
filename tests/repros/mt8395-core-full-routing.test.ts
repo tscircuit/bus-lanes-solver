@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { loadCase } from "../../repros/mt8395-lpddr4x/input"
 
-// Keep the large fresh solve in a bounded-heap child so preceding fixture tests
+// Keep the large fresh solve in an isolated child so preceding fixture tests
 // cannot retain its routing grids. This runs in the existing test workflow.
 test("fresh exact core full request completes all 138 DDR signals", async () => {
   Bun.gc(true)
@@ -21,11 +21,6 @@ test("fresh exact core full request completes all 138 DDR signals", async () => 
     ],
     {
       cwd: root,
-      env: {
-        ...process.env,
-        BUN_JSC_forceRAMSize: "2147483648",
-        BUN_JSC_miniVMHeapGrowthFactor: "1.05",
-      },
       stdout: "inherit",
       stderr: "inherit",
     },

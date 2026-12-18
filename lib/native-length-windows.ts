@@ -30,10 +30,18 @@ export function nativeLengthWindows(
       : targets[bus.busId]
     if (!Number.isFinite(target) || target < 0)
       throw Error("Native bus timing targets must be finite and nonnegative")
-    const ceiling = Math.min(
-      anchors.length ? target : Math.max(target, bus.minLength ?? 0),
-      bus.maxLength ?? Infinity,
-    )
+    // A full absolute window already enforces range skew. Do not cap ordinary
+    // lanes at the paired reference when longer lanes are still within it.
+    const fullWindowMatchesSkew =
+      bus.maxLength !== undefined &&
+      bus.maxLengthSkew !== undefined &&
+      bus.maxLength - (bus.minLength ?? 0) <= bus.maxLengthSkew + 1e-8
+    const ceiling = fullWindowMatchesSkew
+      ? bus.maxLength!
+      : Math.min(
+          anchors.length ? target : Math.max(target, bus.minLength ?? 0),
+          bus.maxLength ?? Infinity,
+        )
     return [{ bus, anchored: !!anchors.length, ceiling }]
   })
   const minimums = new Map<string, number>(),

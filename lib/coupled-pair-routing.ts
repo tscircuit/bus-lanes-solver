@@ -108,6 +108,24 @@ export function offsetPath(path: Point[], offset: number): Point[] {
   })
 }
 
+/** Signed board-world mm along the direction toward the other package. */
+function getPackageApproachProjection({
+  point,
+  origin,
+  toward,
+  towardLength,
+}: {
+  point: Point
+  origin: Point
+  toward: Point
+  towardLength: number
+}): number {
+  return (
+    ((point.x - origin.x) * toward.x + (point.y - origin.y) * toward.y) /
+    towardLength
+  )
+}
+
 interface PairTopologyOptions {
   input: SimpleRouteJson
   pair: NonNullable<SimpleRouteJson["differentialPairs"]>[number]
@@ -155,6 +173,11 @@ export function* routeCoupledPairTopology({
   if (members.some((c) => !c || c.pointsToConnect.length !== 2))
     throw Error("Pair requires two two-terminal connections")
   const nativePairPads = pairHasUnroutedNativePads(input, pair)
+  const pinnedPairCarrier = (input.buses ?? []).some(
+    (bus) =>
+      bus.allowedLayers?.length === 1 &&
+      pair.connectionNames.every((name) => bus.connectionNames.includes(name)),
+  )
   // Bound fresh package approaches before ordinary lanes consume their
   // tuning space. Supplied handoffs keep their existing matching contract.
   const boundedPackageHandoffs =
@@ -303,6 +326,27 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
+    if (
+      pinnedPairCarrier &&
+      nativePairPads &&
+      boundedPackageHandoffs &&
+      ids.size === 1
+    ) {
+      // Fixed-carrier handoffs can stay beside signal pads on a large package
+      // or a connector with remote shields. Multi-layer buses retain their
+      // established approach choices. Physical obstacles are unchanged.
+      const local = packageApproachRegions(
+        { ...input, obstacles: pads, traces: [] },
+        margin,
+      )[0]?.copper
+      if (local)
+        approaches.push(
+          { x: local.minX, y: p.y },
+          { x: local.maxX, y: p.y },
+          { x: p.x, y: local.minY },
+          { x: p.x, y: local.maxY },
+        )
+    }
     const frame = getPackagePadFrame(field, {
       minX: left + margin,
       maxX: right - margin,
@@ -327,7 +371,10 @@ export function* routeCoupledPairTopology({
     if (
       boundedPackageHandoffs &&
       (ids.size !== 1 ||
-        !field.some((obstacle) => obstacle.layers.includes(layer)))
+        // Other pads on a mixed SMT/PTH connector do not turn these
+        // signal pads into terminals on the carrier layer. Keep their native
+        // coupled handoff available; all unrelated copper still blocks it.
+        !pads.some((obstacle) => obstacle.layers.includes(layer)))
     )
       approaches.unshift(p)
     return approaches
@@ -424,9 +471,37 @@ export function* routeCoupledPairTopology({
     )
     // Fresh native pairs must stay coupled between packages, so rank the whole
     // connection length. Existing fanouts retain their local-escape preference.
+    const toward = {
+      x: centers[1 - end].x - centers[end].x,
+      y: centers[1 - end].y - centers[end].y,
+    }
+    const towardLength = Math.hypot(toward.x, toward.y)
+    const requiredLead = Math.max(
+      ...members.map((member) =>
+        getPackageApproachProjection({
+          point: member.pointsToConnect[end],
+          origin: centers[end],
+          toward,
+          towardLength,
+        }),
+      ),
+    )
     const cost = (point: Point) =>
       (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
-      distance(point, centers[1 - end])
+      distance(point, centers[1 - end]) +
+      (pinnedPairCarrier && nativePairPads && boundedPackageHandoffs
+        ? 2 *
+          Math.max(
+            0,
+            requiredLead -
+              getPackageApproachProjection({
+                point,
+                origin: centers[end],
+                toward,
+                towardLength,
+              }),
+          )
+        : 0)
     handoffChoices[end].sort((a, b) => cost(a) - cost(b))
   }
   // Change both package approaches on each retry. A slow sweep of target
@@ -674,7 +749,11 @@ export function* routeCoupledPairTopology({
           ]) {
             const escapes: Trace[][] = [[], []]
             const firstRail = escapeOrders[0][0]
-            const knownFirstEnd = firstEndEscapes[firstRail]
+            // Caller budgets count escape-search yields. Limit reuse to bounded
+            // handoffs so legacy alternative selection keeps its work budget.
+            const knownFirstEnd = boundedPackageHandoffs
+              ? firstEndEscapes[firstRail]
+              : undefined
             if (knownFirstEnd === null) continue
             for (const [i, escape] of (knownFirstEnd ?? []).entries())
               escapes[i][0] = structuredClone(escape)
@@ -790,7 +869,7 @@ export function* routeCoupledPairTopology({
                   ),
                 )
               }
-              if (end === 0)
+              if (end === 0 && boundedPackageHandoffs)
                 firstEndEscapes[firstRail] = failed
                   ? null
                   : escapes.map((escape) => structuredClone(escape[0]))
@@ -929,7 +1008,11 @@ export function* routeCoupledPairTopology({
                   // Native pads need no via to identify their package. Keep
                   // the existing preference for fresh signal dogbones too;
                   // explicit planning intent remains authoritative.
-                  const allEscapes = pairInput.traces ?? []
+                  // Keep legacy supplied handoffs on their existing search;
+                  // only a pinned carrier infers its own native escapes.
+                  const allEscapes = pinnedPairCarrier
+                    ? memberEscapes
+                    : (pairInput.traces ?? [])
                   const allCounts = new Map<string, number>()
                   for (const escape of allEscapes)
                     allCounts.set(

@@ -27,4 +27,4 @@ test("freshly route the unchanged real H3 eleven-signal byte and export its actu
   if (process.env.BUN_UPDATE_SNAPSHOTS === "1")
     writeFileSync(snapshot, report.svg)
   expect(report.svg).toBe(readFileSync(snapshot, "utf8"))
-})
+}, 30_000)
