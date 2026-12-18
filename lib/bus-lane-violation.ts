@@ -2,7 +2,7 @@ import { offsetPath } from "./coupled-pair-routing"
 import { distance, simplify } from "./geometry"
 import { getBusBank, type BusBank } from "./get-bus-bank"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
-import { hasBusLengthConstraints } from "./route-lengths"
+import { hasBusLengthConstraints, hasLengthConstraints } from "./route-lengths"
 import type {
   Bus,
   Connection,
@@ -67,6 +67,26 @@ function bankIsOrdered(
     if (path.some((p, i) => distance(p, expected[i]) > tolerance)) return false
   }
   return true
+}
+
+// Simplifying one conductor at a time can move its bends off a shared spine.
+export function orderedBankMembers(
+  input: SimpleRouteJson,
+  traces: Trace[],
+): Set<ConnectionName> {
+  const ordered = new Set<ConnectionName>()
+  if (!input.buses?.length || hasLengthConstraints(input)) return ordered
+  const byName = new Map<ConnectionName, Trace>()
+  for (const trace of traces)
+    if (trace.connection_name) byName.set(trace.connection_name, trace)
+  for (const bus of input.buses) {
+    const bank = getBusBank(
+      input.connections.filter((c) => bus.connectionNames.includes(c.name)),
+    )
+    if (!bank || !bankIsOrdered(bank, byName)) continue
+    for (const pin of bank.pins) ordered.add(pin.connection.name)
+  }
+  return ordered
 }
 
 /** Core can express several timing checks on the same physical bus.

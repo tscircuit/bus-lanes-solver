@@ -1,5 +1,5 @@
 import { busLaneViolation } from "./bus-lane-violation"
-import { planParallelBus } from "./plan-parallel-bus"
+import { planParallelBuses } from "./plan-parallel-bus"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -1002,7 +1002,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
       if (!matcher.solved && !matcher.failed) matcher.tryFinalAcceptance()
     }
   }
-  private prepare() {
+  private preparation?: Generator<void, void>
+  private *prepare(): Generator<void, void> {
     if (this.options.fanout === "none") {
       this.child = new BusLanesSolver(this.routingInput, this.options)
       return
@@ -1185,7 +1186,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
-    const plan = planParallelBus(this.routingInput)
+    const plan = yield* planParallelBuses(this.routingInput)
     if (plan) {
       this.escapes = plan.escapes
       this.child = BusLanesSolver.forRefinement(
@@ -1760,7 +1761,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
         return
       }
       if (!this.child && !this.backwardPackages && !this.sharedPackages) {
-        this.prepare()
+        this.preparation ??= this.prepare()
+        if (!this.preparation.next().done) return
+        this.preparation = undefined
         if (this.initialPairResite) return
       }
       if (this.sharedPackages) {
@@ -1954,6 +1957,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.siteRematch = undefined
       this.initialPairResite?.return({ connections: [], escapes: [] })
       this.initialPairResite = undefined
+      this.preparation = undefined
       this.attempt++
       if (
         this.options.fanout !== "none" &&

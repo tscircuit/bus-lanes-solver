@@ -1,12 +1,24 @@
+import { routeBusBank } from "./route-bus-bank"
 import { getBusBank } from "./get-bus-bank"
 import { simplify } from "./geometry"
 import { boardSegmentIsClear } from "./board-outline"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
-import { bankViaClearance, projectBusBank } from "./project-bus-bank"
+import {
+  type BankLane,
+  bankViaClearance,
+  projectBusBank,
+} from "./project-bus-bank"
 import { signalWidth, type RepairedBusDogbones } from "./repair-bus-dogbones"
 import { hasLengthConstraints } from "./route-lengths"
-import type { Connection, SimpleRouteJson, Point, Trace, Wire } from "./types"
+import type {
+  ConnectionName,
+  Connection,
+  SimpleRouteJson,
+  Point,
+  Trace,
+  Wire,
+} from "./types"
 import {
   copperTooClose,
   fixedCopper,
@@ -74,42 +86,26 @@ function addEscape({
       site,
     ],
   }
-  if (generatedEscapeHolesConflict(input, [escape], plan.escapes)) return false
-  plan.escapes = [...plan.escapes, escape]
+  if (
+    generatedEscapeHolesConflict(input, [escape], plan.escapes) ||
+    (input.traces &&
+      generatedEscapeHolesConflict(input, [escape], input.traces))
+  )
+    return false
+  plan.escapes.push(escape)
   copper.push(...fixedCopper({ ...input, obstacles: [], traces: [escape] }))
   return true
 }
 
-/** Try a complete bank before assigning sites one pin at a time. Only
- * return a plan when all members can use the same ordered carrier. */
-export function planParallelBus(
-  input: SimpleRouteJson,
-): RepairedBusDogbones | undefined {
-  if (
-    input.traces?.length ||
-    input.buses?.length !== 1 ||
-    hasLengthConstraints(input) ||
-    input.connections.length < 2 ||
-    input.layerCount !== 2
-  )
-    return
-  const [bus] = input.buses
-  if (bus.preferredLayer || bus.preferredLayers?.length) return
-  const surface = input.connections[0].pointsToConnect[0]?.layer
-  if (surface !== "top" && surface !== "bottom") return
-  for (const connection of input.connections) {
-    if (
-      !bus.connectionNames.includes(connection.name) ||
-      connection.pointsToConnect.length !== 2
-    )
-      return
-    if (connection.pointsToConnect.some((p) => p.layers || p.layer !== surface))
-      return
-  }
-  const row = getBusBank(input.connections)
-  if (!row) return
-  const bank = projectBusBank(input, row)
-  if (!bank) return
+function assembleBank({
+  input,
+  bank,
+  surface,
+}: {
+  input: SimpleRouteJson
+  bank: BankLane[]
+  surface: string
+}): RepairedBusDogbones | undefined {
   const plan: ParallelBus = { connections: [], carriers: [], escapes: [] }
   const copper = fixedCopper(input)
   const layer = surface === "top" ? "bottom" : "top"
@@ -160,8 +156,106 @@ export function planParallelBus(
     copper.push(...routeCopper(carrier))
   }
   return {
-    input: { ...input, connections: plan.connections, traces: plan.escapes },
+    input: {
+      ...input,
+      connections: plan.connections,
+      traces: [...(input.traces ?? []), ...plan.escapes],
+    },
     escapes: plan.escapes,
     traces: plan.carriers,
+  }
+}
+
+/** Reject overlapping groups before reserving any copper. Timing groups,
+ * preferred layers and fanout sites belong to the existing matched search. */
+function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
+  if (
+    input.layerCount !== 2 ||
+    !input.buses?.length ||
+    hasLengthConstraints(input)
+  )
+    return
+  const remaining = new Map<ConnectionName, Connection>(
+    input.connections.map((c) => [c.name, c]),
+  )
+  const requests: SimpleRouteJson[] = []
+  for (const bus of input.buses) {
+    if (
+      bus.connectionNames.length < 2 ||
+      bus.lengthMatchingPaths?.length ||
+      bus.preferredLayer ||
+      bus.preferredLayers?.length
+    )
+      return
+    const connections: Connection[] = []
+    for (const name of bus.connectionNames) {
+      const connection = remaining.get(name)
+      if (!connection || connection.pointsToConnect.length !== 2) return
+      remaining.delete(name)
+      connections.push(connection)
+    }
+    const surface = connections[0].pointsToConnect[0].layer
+    if (surface !== "top" && surface !== "bottom") return
+    if (
+      connections.some((c) =>
+        c.pointsToConnect.some((p) => p.layers || p.layer !== surface),
+      )
+    )
+      return
+    requests.push({ ...input, buses: [bus], connections })
+  }
+  if (!remaining.size) return requests
+}
+
+function* planBank(
+  input: SimpleRouteJson,
+): Generator<void, RepairedBusDogbones | undefined> {
+  const surface = input.connections[0].pointsToConnect[0].layer
+  for (const bank of routeBusBank(input)) {
+    if (!bank) {
+      yield
+      continue
+    }
+    const plan = assembleBank({ input, bank, surface })
+    if (plan) return plan
+  }
+}
+
+/** Each new bank sees the previous carriers and both via rows. A failed
+ * bank discards the whole tentative plan, leaving the original input intact. */
+export function* planParallelBuses(
+  input: SimpleRouteJson,
+): Generator<void, RepairedBusDogbones | undefined> {
+  const requests = bankRequests(input)
+  if (!requests) return
+  if (requests.length === 1) {
+    if (input.traces?.length) return
+    const row = getBusBank(input.connections)
+    if (!row) return
+    const bank = projectBusBank(input, row)
+    if (!bank) return
+    return assembleBank({ input, bank, surface: row.pins[0].from.layer })
+  }
+  const escapes: Trace[] = []
+  const traces: Trace[] = []
+  const connections: Connection[] = []
+  for (const request of requests) {
+    const plan = yield* planBank({
+      ...request,
+      traces: [...(input.traces ?? []), ...escapes, ...traces],
+    })
+    if (!plan) return
+    connections.push(...plan.input.connections)
+    escapes.push(...plan.escapes)
+    traces.push(...plan.traces)
+  }
+  return {
+    input: {
+      ...input,
+      connections,
+      traces: [...(input.traces ?? []), ...escapes],
+    },
+    escapes,
+    traces,
   }
 }
