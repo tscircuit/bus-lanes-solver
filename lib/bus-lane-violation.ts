@@ -110,11 +110,14 @@ function planarBankIsOrdered({
     if (neighbor && to[across] < neighbor.to[across] - tolerance) return false
     const trace = byName.get(connection.name)
     if (!trace || trace.route.length < 2) return false
-    // Measure the carrier under each smooth tuning run, keeping both
-    // anchors. Ordinary bends are still checked on length-matched buses.
     let path: Point[] = trace.route
     if (trace.curvedSegments?.length && tuned.has(connection.name)) {
       const curves = new Set(trace.curvedSegments)
+      // A tuning wave can include a straight segment between arcs.
+      // Check pitch at its outer anchors and keep ordinary bends.
+      for (const end of trace.curvedSegments) {
+        if (curves.has(end + 2)) curves.add(end + 1)
+      }
       path = path.filter((_, i) => !curves.has(i) || !curves.has(i + 1))
     }
     if (path.length < 2) return false
