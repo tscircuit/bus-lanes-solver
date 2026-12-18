@@ -23,6 +23,14 @@ test("SRJ13 example 20 routes the J5 to U2 pin bank", async (): Promise<void> =>
   const solver = new BusLanesPipelineSolver(input)
   solver.solve()
   expectCompletedRouting(solver, input)
+  for (const trace of solver.traces) {
+    const vias = trace.route.filter((p) => p.route_type === "via")
+    expect(vias).toHaveLength(2)
+    const lane = trace.route.filter(
+      (p) => p.route_type === "wire" && p.layer === "bottom",
+    )
+    expect(lane).toHaveLength(3)
+  }
 
   const graphics = new BusLanesSolver(solver.getOutput()).visualize()
   // Crop only the view so the 0.5 mm pin pitch is legible.

@@ -1,3 +1,5 @@
+import { busLaneViolation } from "./bus-lane-violation"
+import { planParallelBus } from "./plan-parallel-bus"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -499,6 +501,17 @@ export class BusLanesPipelineSolver extends BaseSolver {
 
   private finishSolved(): void {
     this.nextRequestPlanning = undefined
+    const violation = busLaneViolation(this.input, this.traces)
+    if (violation) {
+      this.acceptedTraces = undefined
+      this.nextRequestPlannedRoute = undefined
+      this.traces = []
+      this.failed = true
+      this.error = violation
+      this.failureCode = "bus_lane_violation"
+      this.phase = "failed"
+      return
+    }
     this.solved = true
     this.failed = false
     this.error = null
@@ -1172,6 +1185,16 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
+    const plan = planParallelBus(this.routingInput)
+    if (plan) {
+      this.escapes = plan.escapes
+      this.child = BusLanesSolver.forRefinement(
+        plan.input,
+        plan.traces,
+        this.childOptions(),
+      )
+      return
+    }
     const widths = this.routingInput.connections.map(
       (c) =>
         (this.routingInput.buses ?? []).find((b) =>
@@ -1664,7 +1687,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.error = solver.error
       if (solver.solved) {
         this.traces = structuredClone(solver.traces)
-        this.solved = true
+        this.finishSolved()
       }
       return
     }
