@@ -1,5 +1,4 @@
 import { applyToPoints, rotateDEG } from "transformation-matrix"
-import { CopperIndex } from "./copper-index"
 import { createTerminalViaClearanceChecker } from "./terminal-via-clearance"
 import { fixedRouteLength } from "./route-lengths"
 import { distance, length, simplify, segmentDistance } from "./geometry"
@@ -228,38 +227,38 @@ export function tuningPathIsSelfClear(path: Point[], required: number) {
   }
   const padding = Math.max(required, 1e-9)
   if (path.length > 64) {
-    const owners: string[] = []
-    const copper = path.slice(1).map((b, index) => ({
-      a: path[index],
-      b,
-      radius: 0,
-      layer: "",
-      owners,
-      index,
-    }))
-    const spatial = new CopperIndex(copper)
+    // Sweep segments by their left edge. Only pairs whose padded boxes meet
+    // are tested; every other pair is clear by pairIsClear's first check.
+    const segments = path.length - 1
     let scale = 1
     for (const p of path) scale = Math.max(scale, Math.abs(p.x), Math.abs(p.y))
-    const rounding = 4 * Number.EPSILON * scale
-    for (let i = 0; i < path.length - 1; i++) {
-      const a = path[i],
-        b = path[i + 1],
-        margin = padding + rounding
-      if (
-        spatial.some(
-          {
-            minX: Math.min(a.x, b.x) - margin,
-            maxX: Math.max(a.x, b.x) + margin,
-            minY: Math.min(a.y, b.y) - margin,
-            maxY: Math.max(a.y, b.y) + margin,
-          },
-          (c) => {
-            const j = (c as (typeof copper)[number]).index
-            return j >= i + 2 && !pairIsClear(i, j)
-          },
-        )
-      )
-        return false
+    const margin = padding + 4 * Number.EPSILON * scale
+    const minX = new Float64Array(segments),
+      maxX = new Float64Array(segments),
+      minY = new Float64Array(segments),
+      maxY = new Float64Array(segments)
+    for (let k = 0; k < segments; k++) {
+      const a = path[k],
+        b = path[k + 1]
+      minX[k] = Math.min(a.x, b.x)
+      maxX[k] = Math.max(a.x, b.x)
+      minY[k] = Math.min(a.y, b.y)
+      maxY[k] = Math.max(a.y, b.y)
+    }
+    const order = Int32Array.from({ length: segments }, (_, k) => k).sort(
+      (a, b) => minX[a] - minX[b] || a - b,
+    )
+    for (let u = 0; u < segments; u++) {
+      const i = order[u]
+      for (let v = u + 1; v < segments; v++) {
+        const j = order[v]
+        if (minX[j] > maxX[i] + margin) break
+        if (minY[j] > maxY[i] + margin || minY[i] > maxY[j] + margin) continue
+        const first = Math.min(i, j),
+          second = Math.max(i, j)
+        if (second < first + 2) continue
+        if (!pairIsClear(first, second)) return false
+      }
     }
   } else {
     for (let i = 0; i < path.length - 1; i++)

@@ -16,6 +16,15 @@ interface Geometry {
  * nested-loop order: the first conflicting chord determines routing history. */
 export class CopperConflictIndex {
   private geometry = new WeakMap<Copper[], Geometry>()
+  private groupIndexes = new WeakMap<
+    Copper[][],
+    {
+      index: CopperIndex
+      owners: Map<Copper, { group: number; position: number }>
+      extent: number
+      exact: boolean
+    }
+  >()
   private conflicts = new WeakMap<
     Copper[],
     WeakMap<
@@ -54,6 +63,104 @@ export class CopperConflictIndex {
     const geometry = { copper, bounds, minX, maxX, minY, maxY }
     this.geometry.set(copper, geometry)
     return geometry
+  }
+  /** Number of groups with any conflict against first. Equals counting
+   * firstConflict(first, group) over groups, with one broad phase shared by
+   * every group instead of one per group. */
+  countConflictingGroups({
+    first,
+    groups,
+    clearance,
+  }: {
+    first: Copper[]
+    groups: Copper[][]
+    clearance: number
+  }): number {
+    let shared = this.groupIndexes.get(groups)
+    if (!shared) {
+      const owners = new Map<Copper, { group: number; position: number }>()
+      groups.forEach((group, groupIndex) =>
+        group.forEach((copper, position) => {
+          if (!owners.has(copper))
+            owners.set(copper, { group: groupIndex, position })
+        }),
+      )
+      const all = groups.flat()
+      let extent = 1
+      for (const group of groups) {
+        const g = this.prepare(group)
+        if (!group.length) continue
+        extent = Math.max(
+          extent,
+          Math.abs(g.minX),
+          Math.abs(g.maxX),
+          Math.abs(g.minY),
+          Math.abs(g.maxY),
+        )
+      }
+      shared = {
+        index: new CopperIndex(all),
+        owners,
+        extent,
+        exact: all.every((copper) => !copper.rect),
+      }
+      this.groupIndexes.set(groups, shared)
+    }
+    if (!shared.exact)
+      return groups.filter((group) =>
+        this.firstConflict(first, group, clearance),
+      ).length
+    const a = this.prepare(first),
+      hit = new Uint8Array(groups.length)
+    let count = 0
+    for (let i = 0; i < first.length && count < groups.length; i++) {
+      const c = first[i],
+        ai = i * 4
+      const padding =
+        clearance +
+        4 *
+          Number.EPSILON *
+          Math.max(
+            shared.extent,
+            Math.abs(a.bounds[ai]),
+            Math.abs(a.bounds[ai + 1]),
+            Math.abs(a.bounds[ai + 2]),
+            Math.abs(a.bounds[ai + 3]),
+          )
+      shared.index.some(
+        {
+          minX: a.bounds[ai] - padding,
+          maxX: a.bounds[ai + 1] + padding,
+          minY: a.bounds[ai + 2] - padding,
+          maxY: a.bounds[ai + 3] + padding,
+        },
+        (d) => {
+          const owner = shared.owners.get(d)!
+          if (hit[owner.group] || d.layer !== c.layer) return false
+          const b = this.prepare(groups[owner.group]),
+            bj = owner.position * 4
+          if (
+            (c.owners[0] && c.owners[0] === d.owners[0]) ||
+            ((c.owners.length > 1 || d.owners.length > 1) &&
+              c.owners.some((name) => name && d.owners.includes(name)))
+          )
+            return false
+          if (
+            a.bounds[ai + 1] + clearance < b.bounds[bj] ||
+            b.bounds[bj + 1] + clearance < a.bounds[ai] ||
+            a.bounds[ai + 3] + clearance < b.bounds[bj + 2] ||
+            b.bounds[bj + 3] + clearance < a.bounds[ai + 2]
+          )
+            return false
+          if (clearanceToCopper(c.a, c.b, d) < c.radius + clearance) {
+            hit[owner.group] = 1
+            count++
+          }
+          return false
+        },
+      )
+    }
+    return count
   }
   firstConflict(
     first: Copper[],
