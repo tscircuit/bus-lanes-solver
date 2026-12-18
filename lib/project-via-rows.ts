@@ -251,12 +251,18 @@ function* aroundCorner(
   frame: RowFrame,
 ): Generator<ViaRow> {
   const { pads, pitch, span, viaMargin, tracePitch } = frame
-  const first = pads.findIndex((p) => p.axis === "x")
-  const last = pads.findLastIndex((p) => p.axis === "x")
-  if (first < 0 || pads.slice(first, last + 1).some((p) => p.axis !== "x"))
-    return
+  // A pin on the back of the package must also turn around the rear
+  // corner. Only the front pins can run straight to the via row.
+  const frontX = Math.max(...pads.filter((p) => p.axis === "x").map((p) => p.x))
+  const onFront = (p: Pad): boolean =>
+    p.axis === "x" && Math.abs(p.x - frontX) < 1e-6
+  const first = pads.findIndex(onFront)
+  const last = pads.findLastIndex(onFront)
+  if (first < 0 || !pads.slice(first, last + 1).every(onFront)) return
+  const firstSide = pads.findIndex((p) => p.axis === "y")
+  const lastSide = pads.findLastIndex((p) => p.axis === "y")
   const paths = pads.map(({ x, y, axis, reach }, i) => {
-    if (axis === "x") return [{ x, y }]
+    if (i >= first && i <= last) return [{ x, y }]
     const end = i < first ? first : pads.length
     let depth = end - i - 1
     let direction = -sign
@@ -265,6 +271,21 @@ function* aroundCorner(
     if (first > 0 && i > last) {
       depth = i - last - 1
       direction = sign
+    }
+    if (axis === "x") {
+      const side = i < first ? firstSide : lastSide
+      const corner = pads[side]
+      // Each pin farther from the side takes the next outside track.
+      const rearIndex = Math.abs(i - side) - 1
+      const turnX = x - reach - rearIndex * pitch
+      const target = corner.y + direction * (corner.reach + depth * pitch)
+      return [
+        { x, y },
+        { x: turnX + viaMargin, y },
+        { x: turnX, y: y + direction * viaMargin },
+        { x: turnX, y: target - direction * viaMargin },
+        { x: turnX + viaMargin, y: target },
+      ]
     }
     const target = y + direction * (reach + depth * pitch)
     return [
