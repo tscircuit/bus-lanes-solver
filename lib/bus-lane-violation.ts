@@ -1,135 +1,83 @@
-import { simplify } from "./geometry"
-import type {
-  ConnectionName,
-  Point,
-  SimpleRouteJson,
-  Trace,
-  Wire,
-} from "./types"
+import { offsetPath } from "./coupled-pair-routing"
+import { distance, simplify } from "./geometry"
+import { getBusBank, type BusBank } from "./get-bus-bank"
+import type { ConnectionName, Point, SimpleRouteJson, Trace } from "./types"
 
-type Layer = Wire["layer"]
+const tolerance = 1e-6
 
-/** Ignore endpoint escapes. Between two vias the entire route must stay
- * on a single carrier. Supplied copper remains the caller's responsibility. */
-function carrier(trace: Trace): Trace["route"] {
-  const first = trace.route.findIndex((p) => p.route_type === "via")
-  const last = trace.route.findLastIndex((p) => p.route_type === "via")
-  return first < last ? trace.route.slice(first + 1, last) : trace.route
-}
-
-function sameTurns(a: Point[], b: Point[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 1; i < a.length; i++) {
-    const ax = a[i].x - a[i - 1].x
-    const ay = a[i].y - a[i - 1].y
-    const bx = b[i].x - b[i - 1].x
-    const by = b[i].y - b[i - 1].y
-    if (ax * bx + ay * by <= 0 || Math.abs(ax * by - ay * bx) > 1e-8)
+/** Offsetting one complete spine enforces both via rows, uniform pitch
+ * through each bend and consistent pin order, in board-space mm. */
+function bankIsOrdered(
+  bank: BusBank,
+  byName: ReadonlyMap<ConnectionName, Trace>,
+): boolean {
+  let spine: Point[] | undefined
+  let pitch: number | undefined
+  let layer: string | undefined
+  let viaCount: number | undefined
+  for (const [index, { connection, from }] of bank.pins.entries()) {
+    const trace = byName.get(connection.name)
+    if (!trace) return false
+    let route = trace.route
+    if (distance(from, route[0]) > distance(from, route.at(-1)!))
+      route = route.toReversed()
+    const vias = route.filter((p) => p.route_type === "via")
+    viaCount ??= vias.length
+    if (vias.length !== viaCount || vias.length === 1) return false
+    if (vias.length === 2)
+      route = route.slice(route.indexOf(vias[0]) + 1, route.indexOf(vias[1]))
+    const wire = route[0]
+    if (!wire || wire.route_type !== "wire") return false
+    layer ??= wire.layer
+    if (route.some((p) => p.route_type !== "wire" || p.layer !== layer))
       return false
+    const path = simplify(route)
+    if (path.length < 2) return false
+    if (!spine) {
+      spine = path
+      continue
+    }
+    const [a, b] = spine
+    pitch ??=
+      ((b.x - a.x) * (path[0].y - a.y) - (b.y - a.y) * (path[0].x - a.x)) /
+      distance(a, b)
+    if (Math.abs(pitch) < tolerance || path.length !== spine.length)
+      return false
+    const expected = offsetPath(spine, index * pitch)
+    if (path.some((p, i) => distance(p, expected[i]) > tolerance)) return false
   }
   return true
 }
 
-/** Look for an uninterrupted strip, at least one trace wide, crossed once
- * in parallel by every member. A tuning loop may sit outside the strip.
- * Subtract every turn and backward segment from the shared endpoint span. */
-function sharedRun(
-  routes: Trace["route"][],
-  axis: "x" | "y",
-  width: number,
-): boolean {
-  const excluded: Array<[number, number]> = []
-  const across = axis === "x" ? "y" : "x"
-  let start = -Infinity
-  let end = Infinity
-  for (const route of routes) {
-    const a = route[0][axis]
-    const b = route.at(-1)![axis]
-    start = Math.max(start, Math.min(a, b))
-    end = Math.min(end, Math.max(a, b))
-    if (end - start < width) return false
-    for (let i = 1; i < route.length; i++) {
-      const u = route[i - 1][axis]
-      const v = route[i][axis]
-      if (
-        (b - a) * (v - u) > 0 &&
-        Math.abs(route[i][across] - route[i - 1][across]) < 1e-8
-      )
-        continue
-      excluded.push([Math.min(u, v), Math.max(u, v)])
-    }
-  }
-  excluded.sort(([a], [b]) => a - b)
-  for (const [lo, hi] of excluded) {
-    if (lo >= end) break
-    if (lo - start >= width) return true
-    start = Math.max(start, hi)
-  }
-  return end - start >= width
-}
-
-function hasParallelLanes({
-  routes,
-  tuned,
-  width,
-}: {
-  routes: Trace["route"][]
-  tuned: boolean
-  width: number
-}): boolean {
-  if (routes.length < 2) return true
-  const reference = simplify(routes[0])
-  const parallel = routes.every((route) => {
-    const path = simplify(route)
-    return sameTurns(reference, path) || sameTurns(reference, path.reverse())
-  })
-  if (parallel) return true
-  if (!tuned) return false
-  return sharedRun(routes, "x", width) || sharedRun(routes, "y", width)
-}
-
-/** Check the emitted routes, including a reused plan, before reporting success. */
 export function busLaneViolation(
   input: SimpleRouteJson,
   traces: Trace[],
 ): string | undefined {
   const byName = new Map<ConnectionName, Trace>()
-  const tunedNames = new Set(
-    input.differentialPairs?.flatMap((pair) => pair.connectionNames),
-  )
-  for (const bus of input.buses ?? []) {
-    if (bus.maxLengthSkew !== undefined || bus.minLength !== undefined)
-      for (const name of bus.connectionNames) tunedNames.add(name)
-  }
+  const names = new Set(input.buses?.flatMap((bus) => bus.connectionNames))
   for (const trace of traces) {
-    if (trace.connection_name) byName.set(trace.connection_name, trace)
+    const name = trace.connection_name
+    if (!name || !names.has(name)) continue
+    if (trace.route.filter((p) => p.route_type === "via").length > 2)
+      return `${name} exceeds the two-via lane limit`
+    byName.set(name, trace)
   }
   for (const bus of input.buses ?? []) {
-    const carriers = new Map<Layer, Trace["route"][]>()
-    for (const name of bus.connectionNames) {
-      const trace = byName.get(name)
-      if (!trace) continue
-      if (trace.route.filter((p) => p.route_type === "via").length > 2)
-        return `Bus ${bus.busId}: ${name} exceeds the two-via lane limit`
-      const route = carrier(trace)
-      const wire = route.find((p) => p.route_type === "wire")
-      if (!wire) return `Bus ${bus.busId}: ${name} has no carrier`
-      const lanes = carriers.get(wire.layer) ?? []
-      lanes.push(route)
-      carriers.set(wire.layer, lanes)
-    }
-    const tuned = bus.connectionNames.some((name) => tunedNames.has(name))
-    if (!tuned && carriers.size > 1)
-      return `Bus ${bus.busId}: lanes split across layers`
-    for (const [layer, lanes] of carriers) {
-      if (
-        !hasParallelLanes({
-          routes: lanes,
-          tuned,
-          width: bus.traceWidth ?? input.minTraceWidth,
-        })
+    // A differential pair has a coupled section and independent tuning at
+    // each end. Its spacing and maximum uncoupled length are checked separately.
+    if (
+      bus.connectionNames.length === 2 &&
+      input.differentialPairs?.some((pair) =>
+        pair.connectionNames.every((name) =>
+          bus.connectionNames.includes(name),
+        ),
       )
-        return `Bus ${bus.busId}: no parallel lane corridor on ${layer}`
-    }
+    )
+      continue
+    const bank = getBusBank(
+      input.connections.filter((c) => bus.connectionNames.includes(c.name)),
+    )
+    if (bank && !bankIsOrdered(bank, byName))
+      return `Bus ${bus.busId}: no parallel lane corridor`
   }
 }

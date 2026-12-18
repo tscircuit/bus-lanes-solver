@@ -1,3 +1,4 @@
+import { getBusBank } from "./get-bus-bank"
 import { simplify } from "./geometry"
 import { boardSegmentIsClear } from "./board-outline"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
@@ -5,13 +6,7 @@ import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
 import { bankViaClearance, projectBusBank } from "./project-bus-bank"
 import { signalWidth, type RepairedBusDogbones } from "./repair-bus-dogbones"
 import { hasLengthConstraints } from "./route-lengths"
-import type {
-  Connection,
-  SimpleRouteJson,
-  Terminal,
-  Trace,
-  Wire,
-} from "./types"
+import type { Connection, SimpleRouteJson, Point, Trace, Wire } from "./types"
 import {
   copperTooClose,
   fixedCopper,
@@ -31,16 +26,17 @@ function addEscape({
   input,
   copper,
   carrier,
-  pad,
+  approach,
   site,
 }: {
   plan: ParallelBus
   input: SimpleRouteJson
   copper: Copper[]
   carrier: Trace
-  pad: Terminal
+  approach: Point[]
   site: Wire
 }): boolean {
+  const surface = site.layer === "top" ? "bottom" : "top"
   const diameter = input.minViaPadDiameter ?? 0.6
   const hole = input.minViaHoleDiameter ?? 0.3
   const radius = diameter / 2
@@ -64,13 +60,12 @@ function addEscape({
     ...carrier,
     pcb_trace_id: `escape_${carrier.connection_name}_${plan.escapes.length}`,
     route: [
-      { ...site, x: pad.x, y: pad.y, layer: pad.layer },
-      { ...site, layer: pad.layer },
+      ...approach.map(({ x, y }): Wire => ({ ...site, x, y, layer: surface })),
       {
         route_type: "via",
         x: site.x,
         y: site.y,
-        from_layer: pad.layer,
+        from_layer: surface,
         to_layer: site.layer,
         layers: ["top", "bottom"],
         via_diameter: diameter,
@@ -111,23 +106,24 @@ export function planParallelBus(
     if (connection.pointsToConnect.some((p) => p.layers || p.layer !== surface))
       return
   }
-  const bank = projectBusBank(input, "x") ?? projectBusBank(input, "y")
+  const row = getBusBank(input.connections)
+  if (!row) return
+  const bank = projectBusBank(input, row)
   if (!bank) return
   const plan: ParallelBus = { connections: [], carriers: [], escapes: [] }
   const copper = fixedCopper(input)
-  const other = surface === "top" ? "bottom" : "top"
-  let carrierLayer: string | undefined
-  for (const { connection, from, to, launch, turn, landing } of bank.lanes) {
+  const layer = surface === "top" ? "bottom" : "top"
+  for (const { connection, from, launch, carrier: path, landing } of bank) {
     const width = signalWidth(input, connection)
     const allowed = effectiveCarrierLayers(input, connection)
     const scene = new VectorScene(input, connection, width, copper)
-    const path = [from, launch, turn, landing, to]
-    const stay = allowed.includes(surface) && scene.pathVisible(path)
-    if (!stay && (!bank.crossed || !allowed.includes(other))) return
-    const layer = stay ? surface : other
-    if (carrierLayer && carrierLayer !== layer) return
-    carrierLayer = layer
-    const route = simplify(stay ? path : [launch, turn, landing]).map(
+    if (
+      !allowed.includes(layer) ||
+      !scene.pathVisible(launch) ||
+      !scene.pathVisible(landing)
+    )
+      return
+    const route = path.map(
       ({ x, y }): Wire => ({ route_type: "wire", x, y, width, layer }),
     )
     const carrier: Trace = {
@@ -137,19 +133,24 @@ export function planParallelBus(
       source_trace_id: connection.source_trace_id ?? connection.name,
       route,
     }
-    if (!stay) {
-      if (!scene.visible(from, launch) || !scene.visible(to, landing)) return
-      const bridge = new VectorScene(
-        input,
-        { ...connection, pointsToConnect: route },
-        width,
-        copper,
-      )
-      if (!bridge.pathVisible(route)) return
-      const context = { plan, input, copper, carrier }
-      if (!addEscape({ ...context, pad: from, site: route[0] })) return
-      if (!addEscape({ ...context, pad: to, site: route.at(-1)! })) return
-    }
+    const bridge = new VectorScene(
+      input,
+      { ...connection, pointsToConnect: route },
+      width,
+      copper,
+    )
+    if (!bridge.pathVisible(route)) return
+    const context = { plan, input, copper, carrier }
+    if (!addEscape({ ...context, approach: simplify(launch), site: route[0] }))
+      return
+    if (
+      !addEscape({
+        ...context,
+        approach: simplify(landing),
+        site: route.at(-1)!,
+      })
+    )
+      return
     if (connection.pointsToConnect[0] !== from) route.reverse()
     plan.carriers.push(carrier)
     plan.connections.push({
