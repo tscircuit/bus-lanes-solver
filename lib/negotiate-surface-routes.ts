@@ -586,10 +586,13 @@ export function* negotiateSurfaceRoutes(
       (options.maxUntimedVias ?? 4) >= 4
         ? [4, 2]
         : [2]
-    for (const maxVias of viaLimits)
+    for (const maxVias of viaLimits) {
+      // Keep the original approach to reserved pairs. Reversing alternate
+      // lanes first can lengthen branches even at the same via count.
+      const nativeFirst = paired.size > 0 || maxVias > 2
       for (const order of permutations(component))
         for (const gridStep of [0.05, 0.025])
-          for (const orientation of orientations(component.length, maxVias > 2))
+          for (const orientation of orientations(component.length, nativeFirst))
             for (const softPenalty of [0, 2, 20, 200]) {
               const built: Candidate[] = []
               let failed = false
@@ -637,6 +640,7 @@ export function* negotiateSurfaceRoutes(
               }
               yield
             }
+    }
     return false
   }
 }
