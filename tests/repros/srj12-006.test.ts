@@ -26,6 +26,9 @@ test("SRJ12 sample006 routes the HDMI bus between facing rows", async (): Promis
   const solver = new BusLanesPipelineSolver(input)
   solver.solve()
   expectCompletedRouting(solver, input)
+  for (const trace of solver.traces) {
+    expect(trace.route.filter((p) => p.route_type === "via")).toHaveLength(0)
+  }
   const graphics = new BusLanesSolver(solver.getOutput()).visualize()
   graphics.points = []
   graphics.title = "SRJ12 · sample006 · HDMI1 to J1"

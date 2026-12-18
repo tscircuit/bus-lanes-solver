@@ -1,3 +1,4 @@
+import { busLaneViolation } from "./bus-lane-violation"
 import { routeBusBank } from "./route-bus-bank"
 import { getBusBank } from "./get-bus-bank"
 import { simplify } from "./geometry"
@@ -8,6 +9,7 @@ import {
   type BankLane,
   bankViaClearance,
   projectBusBank,
+  projectPlanarBank,
 } from "./project-bus-bank"
 import { signalWidth, type RepairedBusDogbones } from "./repair-bus-dogbones"
 import { hasLengthConstraints } from "./route-lengths"
@@ -108,7 +110,9 @@ function assembleBank({
 }): RepairedBusDogbones | undefined {
   const plan: ParallelBus = { connections: [], carriers: [], escapes: [] }
   const copper = fixedCopper(input)
-  const layer = surface === "top" ? "bottom" : "top"
+  const planar = bank[0].launch.length === 0
+  let layer = surface
+  if (!planar) layer = surface === "top" ? "bottom" : "top"
   for (const { connection, from, launch, carrier: path, landing } of bank) {
     const width = signalWidth(input, connection)
     const allowed = effectiveCarrierLayers(input, connection)
@@ -136,17 +140,21 @@ function assembleBank({
       copper,
     )
     if (!bridge.pathVisible(route)) return
-    const context = { plan, input, copper, carrier }
-    if (!addEscape({ ...context, approach: simplify(launch), site: route[0] }))
-      return
-    if (
-      !addEscape({
-        ...context,
-        approach: simplify(landing),
-        site: route.at(-1)!,
-      })
-    )
-      return
+    if (!planar) {
+      const context = { plan, input, copper, carrier }
+      if (
+        !addEscape({ ...context, approach: simplify(launch), site: route[0] })
+      )
+        return
+      if (
+        !addEscape({
+          ...context,
+          approach: simplify(landing),
+          site: route.at(-1)!,
+        })
+      )
+        return
+    }
     if (connection.pointsToConnect[0] !== from) route.reverse()
     plan.carriers.push(carrier)
     plan.connections.push({
@@ -154,6 +162,10 @@ function assembleBank({
       pointsToConnect: [route[0], route.at(-1)!],
     })
     copper.push(...routeCopper(carrier))
+  }
+  if (planar) {
+    if (busLaneViolation(input, plan.carriers)) return
+    return { input, escapes: [], traces: plan.carriers }
   }
   return {
     input: {
@@ -232,9 +244,14 @@ export function* planParallelBuses(
     if (input.traces?.length) return
     const row = getBusBank(input.connections)
     if (!row) return
-    const bank = projectBusBank(input, row)
-    if (!bank) return
-    return assembleBank({ input, bank, surface: row.pins[0].from.layer })
+    const surface = row.pins[0].from.layer
+    for (const project of [projectPlanarBank, projectBusBank]) {
+      const bank = project(input, row)
+      if (!bank) continue
+      const plan = assembleBank({ input, bank, surface })
+      if (plan) return plan
+    }
+    return yield* planBank(input)
   }
   const escapes: Trace[] = []
   const traces: Trace[] = []

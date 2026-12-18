@@ -1,5 +1,5 @@
 import { offsetPath } from "./coupled-pair-routing"
-import { distance, simplify } from "./geometry"
+import { distance, pointSegmentDistanceToPoints, simplify } from "./geometry"
 import { getBusBank, type BusBank } from "./get-bus-bank"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { hasBusLengthConstraints, hasLengthConstraints } from "./route-lengths"
@@ -69,6 +69,21 @@ function bankIsOrdered(
   return true
 }
 
+// A bend may slide along the neighboring lane as the pin pitch changes.
+// Bound the gap in both directions so an outer lane cannot peel away.
+function staysBeside(path: Point[], neighbor: Point[], pitch: number): boolean {
+  for (const bend of path) {
+    const close = neighbor.some(
+      (point, i) =>
+        i > 0 &&
+        pointSegmentDistanceToPoints(bend, neighbor[i - 1], point) <=
+          pitch + tolerance,
+    )
+    if (!close) return false
+  }
+  return true
+}
+
 /** Without a via row, the pin pitches may differ. The receivers must keep
  * their order and each approach must stay between its own two pin positions.
  * Only a signal that needs length tuning may leave that interval. */
@@ -89,12 +104,32 @@ function planarBankIsOrdered({
       )
       .flatMap((bus) => bus.connectionNames),
   )
-  let previous = -Infinity
-  for (const { connection, from, to } of pins) {
-    if (to[across] < previous - tolerance) return false
-    previous = to[across]
+  let previous: Point[] | undefined
+  for (const [index, { connection, from, to }] of pins.entries()) {
+    const neighbor = pins[index - 1]
+    if (neighbor && to[across] < neighbor.to[across] - tolerance) return false
     const trace = byName.get(connection.name)
     if (!trace || trace.route.length < 2) return false
+    // Measure the carrier under each smooth tuning run, keeping both
+    // anchors. Ordinary bends are still checked on length-matched buses.
+    let path: Point[] = trace.route
+    if (trace.curvedSegments?.length && tuned.has(connection.name)) {
+      const curves = new Set(trace.curvedSegments)
+      path = path.filter((_, i) => !curves.has(i) || !curves.has(i + 1))
+    }
+    if (path.length < 2) return false
+    if (previous) {
+      const pitch = Math.max(
+        distance(from, neighbor.from),
+        distance(to, neighbor.to),
+      )
+      if (
+        !staysBeside(path, previous, pitch) ||
+        !staysBeside(previous, path, pitch)
+      )
+        return false
+    }
+    previous = path
     const low = Math.min(from[across], to[across]) - tolerance
     const high = Math.max(from[across], to[across]) + tolerance
     for (const p of trace.route) {

@@ -1,6 +1,6 @@
 import { offsetPath } from "./coupled-pair-routing"
 import type { BusBank } from "./get-bus-bank"
-import { distance } from "./geometry"
+import { distance, simplify } from "./geometry"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import type { Connection, Point, SimpleRouteJson, Terminal } from "./types"
 
@@ -8,9 +8,75 @@ type Axis = "x" | "y"
 export interface BankLane {
   connection: Connection
   from: Terminal
+  /** Surface routes have no launch or landing escapes. */
   launch: Point[]
   carrier: Point[]
   landing: Point[]
+}
+
+// Enter a right-angle row through the inside edge of the source bank.
+// Use the receiver pitch for the shared run and turn onto each pad.
+function projectCorner(
+  input: SimpleRouteJson,
+  { along, across, pins }: BusBank,
+): BankLane[] | undefined {
+  const first = pins[0]
+  const last = pins.at(-1)!
+  const direction = Math.sign(first.to[across] - first.from[across])
+  const pitch = Math.abs(last.to[along] - first.to[along]) / (pins.length - 1)
+  let start = first.from[across] - (pins.length - 1) * pitch
+  if (direction > 0) start = last.from[across]
+  const lanes: BankLane[] = []
+  for (const [i, { connection, from, to }] of pins.entries()) {
+    if (Math.abs(to[across] - first.to[across]) > 1e-6) return
+    const source = padExit(input, { connection, terminal: from })
+    const target = padExit(input, { connection, terminal: to })
+    if (source?.axis !== along || target?.axis !== across) return
+    const sign = Math.sign(to[along] - from[along])
+    const approach = { x: from.x, y: from.y }
+    approach[along] += sign * source.reach
+    const end = { x: to.x, y: to.y }
+    end[across] -= direction * target.reach
+    const entry = { ...approach }
+    entry[across] = start + i * pitch
+    entry[along] += sign * Math.abs(entry[across] - approach[across])
+    const exit = { ...entry }
+    exit[along] = end[along] - sign * Math.abs(end[across] - entry[across])
+    if ((exit[along] - entry[along]) * sign < 0) return
+    const carrier = simplify([from, approach, entry, exit, end, to])
+    lanes.push({ connection, from, carrier, launch: [], landing: [] })
+  }
+  return lanes
+}
+
+// Fan at the wider end of facing rows, then stay at the narrower pitch.
+export function projectPlanarBank(
+  input: SimpleRouteJson,
+  bank: BusBank,
+): BankLane[] | undefined {
+  const { along, across, pins } = bank
+  const first = pins[0]
+  const last = pins.at(-1)!
+  if (pins.some(({ to }) => Math.abs(to[along] - first.to[along]) > 1e-6))
+    return projectCorner(input, bank)
+  const fanAtStart =
+    last.from[across] - first.from[across] > last.to[across] - first.to[across]
+  const lanes: BankLane[] = []
+  for (const { connection, from, to } of pins) {
+    const run = to[along] - from[along]
+    const offset = Math.abs(to[across] - from[across])
+    if (offset > Math.abs(run)) return
+    const corner = { x: from.x, y: from.y }
+    if (fanAtStart) {
+      corner[along] += Math.sign(run) * offset
+      corner[across] = to[across]
+    } else {
+      corner[along] = to[along] - Math.sign(run) * offset
+    }
+    const carrier = simplify([from, corner, to])
+    lanes.push({ connection, from, carrier, launch: [], landing: [] })
+  }
+  return lanes
 }
 
 export function bankViaClearance(input: SimpleRouteJson): number {
