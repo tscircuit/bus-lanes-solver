@@ -1,4 +1,9 @@
-import { getCopperLayerNames } from "@tscircuit/fanout-solver"
+import { GridVisibilitySearch } from "./grid-visibility"
+import { VectorScene } from "./vector-scene"
+import {
+  getCopperLayerNames,
+  getRouteViaSpanLayers,
+} from "@tscircuit/fanout-solver"
 import { applyDrcTolerances } from "./apply-drc-tolerances"
 import { getConnectedPadGroups } from "./connected-pad-groups"
 import {
@@ -537,4 +542,144 @@ export function getSealedPendingPads(
       }
   }
   return sealed
+}
+
+const pendingBranchApproachCache = new WeakMap<SimpleRouteJson, Trace[]>()
+
+/** Soft local approaches from later physical terminals to existing same-net barrels. */
+export function getPendingBranchApproaches(input: SimpleRouteJson): Trace[] {
+  const cached = pendingBranchApproachCache.get(input)
+  if (cached) return cached
+  const approaches: Trace[] = []
+  const ports = new Set(
+    input.connections.flatMap((connection) =>
+      connection.pointsToConnect.map((point) => point.pcb_port_id),
+    ),
+  )
+  for (const request of input.pendingRoutingAccess ?? []) {
+    const rules = applyDrcTolerances(input, request.drcTolerances)
+    for (const connection of request.connections) {
+      if (
+        connection.pointsToConnect.filter((point) => point.pcb_port_id).length <
+        2
+      )
+        continue
+      for (const terminal of connection.pointsToConnect) {
+        if (!terminal.pcb_port_id || ports.has(terminal.pcb_port_id)) continue
+        const pad = input.obstacles.find(
+          (obstacle) =>
+            (obstacle as PortPad).circuitJsonMetadata?.pcb_port_id ===
+            terminal.pcb_port_id,
+        )
+        if (!pad) continue
+        const owners = new Set(pad.connectedTo)
+        const vias = (input.traces ?? [])
+          .filter(
+            (trace) =>
+              owners.has(trace.connection_name ?? "") ||
+              owners.has(trace.source_trace_id ?? ""),
+          )
+          .flatMap((trace) =>
+            trace.route.flatMap((point) => {
+              if (point.route_type !== "via") return []
+              const span = getRouteViaSpanLayers({
+                fromLayer: point.from_layer,
+                toLayer: point.to_layer,
+                layers: point.layers,
+                layerNames: getCopperLayerNames(input.layerCount),
+                allowBlindAndBuriedVias: input.allowBlindAndBuriedVias ?? false,
+              })
+              return span.includes(terminal.layer) &&
+                distance(terminal, point) < MAX_RESERVED_ESCAPE_LENGTH
+                ? [{ point, trace }]
+                : []
+            }),
+          )
+        const targets = [
+          ...new Map(
+            vias.map((via) => [`${via.point.x},${via.point.y}`, via]),
+          ).values(),
+        ]
+        if (
+          !targets.length ||
+          targets.some((via) => distance(terminal, via.point) < 1e-8)
+        )
+          continue
+        const width =
+          connection.width ??
+          connection.nominalTraceWidth ??
+          rules.minTraceWidth
+        const bounds = {
+          minX: Math.max(
+            input.bounds.minX,
+            terminal.x - MAX_RESERVED_ESCAPE_LENGTH,
+          ),
+          maxX: Math.min(
+            input.bounds.maxX,
+            terminal.x + MAX_RESERVED_ESCAPE_LENGTH,
+          ),
+          minY: Math.max(
+            input.bounds.minY,
+            terminal.y - MAX_RESERVED_ESCAPE_LENGTH,
+          ),
+          maxY: Math.min(
+            input.bounds.maxY,
+            terminal.y + MAX_RESERVED_ESCAPE_LENGTH,
+          ),
+        }
+        const scene = new VectorScene(
+          { ...rules, bounds },
+          {
+            ...connection,
+            pointsToConnect: [
+              terminal,
+              { ...targets[0].point, layer: terminal.layer },
+            ],
+          },
+          width,
+          fixedCopper(input).filter(
+            (copper) => !copper.owners.some((owner) => owners.has(owner)),
+          ),
+        )
+        const search = new GridVisibilitySearch(
+          scene,
+          terminal,
+          targets[0].point,
+          [],
+          4,
+          undefined,
+          {
+            step: width / 2,
+            maxLength: MAX_RESERVED_ESCAPE_LENGTH,
+            ends: targets.map((via) => via.point),
+            bounds,
+          },
+        )
+        while (!search.solved && !search.failed && search.expanded < 10000)
+          search.step()
+        if (!search.solved) {
+          search.cancel()
+          continue
+        }
+        if (!scene.pathVisible(search.result)) continue
+        approaches.push({
+          type: "pcb_trace",
+          pcb_trace_id: `pending_branch_approach_${terminal.pcb_port_id}`,
+          connection_name: connection.name,
+          source_trace_id:
+            targets[0].trace.source_trace_id ??
+            targets[0].trace.connection_name,
+          route: search.result.map((point) => ({
+            route_type: "wire",
+            x: point.x,
+            y: point.y,
+            layer: terminal.layer,
+            width,
+          })),
+        })
+      }
+    }
+  }
+  pendingBranchApproachCache.set(input, approaches)
+  return approaches
 }

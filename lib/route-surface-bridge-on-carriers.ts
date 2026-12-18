@@ -1,6 +1,8 @@
+import { getPendingBranchApproaches } from "./pending-via-sites"
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
-import { length } from "./geometry"
+import { distance, length } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import {
   routeSurfaceBridge,
@@ -28,7 +30,16 @@ export function* routeSurfaceBridgeOnCarriers({
   if (surfaceBridgeEligible(input, connection))
     carriers = input.allowedLayers!.filter((layer) => layer !== native)
   const conflicts = new CopperConflictIndex()
-  const soft = options.softTraces ?? []
+  const owners = getConnectionCopperOwners({ input, connection })
+  const soft = [
+    ...(options.softTraces ?? []),
+    ...getPendingBranchApproaches(input).filter(
+      (trace) =>
+        !owners.has(trace.connection_name!) &&
+        !owners.has(trace.source_trace_id!),
+    ),
+  ]
+  options = { ...options, softTraces: soft }
   const softCopper = soft.map((trace) =>
     fixedCopper({ ...input, obstacles: [], traces: [trace] }),
   )
@@ -77,7 +88,13 @@ export function* routeSurfaceBridgeOnCarriers({
       bestConflicts = count
       bestLength = routeLength
     }
-    if (!count) return candidate
+    if (
+      !count &&
+      routeLength <=
+        distance(connection.pointsToConnect[0], connection.pointsToConnect[1]) +
+          1e-8
+    )
+      return candidate
   }
   return best
 }
