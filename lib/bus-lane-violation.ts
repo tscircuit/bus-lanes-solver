@@ -17,14 +17,15 @@ const tolerance = 1e-6
 /** Offsetting one complete spine enforces both via rows, uniform pitch
  * through each bend and consistent pin order, in board-space mm. */
 function bankIsOrdered(
-  bank: BusBank,
+  { bank, bus }: { bank: BusBank; bus: Bus },
   byName: ReadonlyMap<ConnectionName, Trace>,
 ): boolean {
   let spine: Point[] | undefined
   let pitch: number | undefined
   let layer: string | undefined
   let viaCount: number | undefined
-  for (const [index, { connection, from }] of bank.pins.entries()) {
+  const canTune = bus.minLength !== undefined || bus.maxLengthSkew !== undefined
+  for (const [index, { connection, from, to }] of bank.pins.entries()) {
     const trace = byName.get(connection.name)
     if (!trace?.route.length) return false
     let route = trace.route
@@ -49,6 +50,14 @@ function bankIsOrdered(
       return false
     const path = simplify(route)
     if (path.length < 2) return false
+    // Planar length tuning adds bends only where needed. Check that the
+    // receivers stay in pin order, without requiring identical bends.
+    if (viaCount === 0 && canTune) {
+      const previous = bank.pins[index - 1]
+      if (previous && to[bank.across] < previous.to[bank.across] - tolerance)
+        return false
+      continue
+    }
     if (!spine) {
       spine = path
       continue
@@ -83,7 +92,7 @@ export function orderedBankMembers(
     const bank = getBusBank(
       input.connections.filter((c) => bus.connectionNames.includes(c.name)),
     )
-    if (!bank || !bankIsOrdered(bank, byName)) continue
+    if (!bank || !bankIsOrdered({ bank, bus }, byName)) continue
     for (const pin of bank.pins) ordered.add(pin.connection.name)
   }
   return ordered
@@ -151,7 +160,7 @@ export function busLaneViolation(
       bank.pins.every(({ connection }) => joinsSuppliedVia(input, connection))
     )
       continue
-    if (!bankIsOrdered(bank, byName))
+    if (!bankIsOrdered({ bank, bus }, byName))
       return `Bus ${bus.busId}: no parallel lane corridor`
   }
 }
