@@ -177,7 +177,14 @@ function acrossRows(
     center,
     outer,
     extension,
-  }: { gap: number; center: number; outer: number; extension: number },
+    channelExtension,
+  }: {
+    gap: number
+    center: number
+    outer: number
+    extension: number
+    channelExtension: number
+  },
   frame: RowFrame,
 ): ViaRow | undefined {
   const { pads, span, pitch, viaMargin, tracePitch } = frame
@@ -199,7 +206,10 @@ function acrossRows(
     ])
   }
   const end = Math.max(...pads.map((p) => p.x + p.reach))
-  const run = end + (pads[0].axis ? tracePitch / 2 : viaMargin * 2 + tracePitch)
+  const run =
+    end +
+    channelExtension +
+    (pads[0].axis ? tracePitch / 2 : viaMargin * 2 + tracePitch)
   return converge({ paths, firstY: center - span / 2, run, extension }, frame)
 }
 
@@ -282,19 +292,25 @@ function* insideCorner(extension: number, frame: RowFrame): Generator<ViaRow> {
   }
 }
 
+export interface ViaRowOffset {
+  shift: number
+  extension: number
+  channelExtension?: number
+}
+
 export function* projectViaRows(
-  { extension, shift }: { extension: number; shift: number },
+  { extension, shift, channelExtension = 0 }: ViaRowOffset,
   frame: RowFrame,
 ): Generator<ViaRow> {
   const { pads, pitch, tracePitch } = frame
   const slots = pads.map((p) => p.y)
   const center = (Math.max(...slots) + Math.min(...slots)) / 2
-  if (pads.every((p) => p.axis !== "y"))
+  if (!channelExtension && pads.every((p) => p.axis !== "y"))
     yield straightRow({ center: center + shift, extension }, frame)
   if (shift) return
   const across = pads.every((p) => p.axis === "y")
   const header = pads.every((p) => !p.axis)
-  if (header) {
+  if (header && !channelExtension) {
     const row = foldedHeader({ center, extension }, frame)
     if (row) yield row
   }
@@ -307,17 +323,21 @@ export function* projectViaRows(
   ]
   if (across || header) {
     for (const gap of gaps) {
-      const row = acrossRows({ gap, center, outer: 0, extension }, frame)
+      const row = acrossRows(
+        { gap, center, outer: 0, extension, channelExtension },
+        frame,
+      )
       if (row) yield row
     }
     if (header && new Set(slots).size === 2) {
       const split = acrossRows(
-        { gap: tracePitch, center, outer: 1, extension },
+        { gap: tracePitch, center, outer: 1, extension, channelExtension },
         frame,
       )
       if (split) yield split
     }
   }
+  if (channelExtension) return
   if (corner) yield* insideCorner(extension, frame)
   for (const sign of [-1, 1]) {
     if (across)

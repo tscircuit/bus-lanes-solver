@@ -8,6 +8,7 @@ import {
   type Pad,
   type RowFrame,
   type ViaRow,
+  type ViaRowOffset,
 } from "./project-via-rows"
 import type { Point, SimpleRouteJson, Terminal } from "./types"
 import { copperTooClose, VectorScene, type Copper } from "./vector-scene"
@@ -155,6 +156,13 @@ function rowIsClear({
   return true
 }
 
+function* rowsForFrame(
+  frame: RowFrame,
+  offsets: ViaRowOffset[],
+): Generator<ViaRow> {
+  for (const offset of offsets) yield* projectViaRows(offset, frame)
+}
+
 export function* findViaRows(
   {
     side,
@@ -178,14 +186,24 @@ export function* findViaRows(
   const scenes = pins.map(
     (pin) => new VectorScene(input, pin.connection, width, copper),
   )
-  const rows: ViaRow[] = []
   const offsets = extensions.flatMap((extension) =>
     shifts.map((shift) => ({ extension, shift })),
   )
-  for (const frame of rowFrames(pads, ctx)) {
-    yield
-    for (const offset of offsets) {
-      for (const row of projectViaRows(offset, frame)) {
+  // A neighboring pad can block the fan itself. If moving the via row
+  // doesn't help, keep the tracks at channel pitch until they clear it.
+  const channels = offsets
+    .filter(({ extension, shift }) => shift === 0 && extension > 0)
+    .map(({ extension }) => ({
+      extension: 0,
+      shift: 0,
+      channelExtension: extension,
+    }))
+  for (const candidates of [offsets, channels]) {
+    if (!candidates.length) continue
+    const rows: ViaRow[] = []
+    for (const frame of rowFrames(pads, ctx)) {
+      yield
+      for (const row of rowsForFrame(frame, candidates)) {
         if (
           rows.some(
             (r) =>
@@ -197,6 +215,7 @@ export function* findViaRows(
         if (rowIsClear({ row, frame, scenes, index })) rows.push(row)
       }
     }
+    if (rows.length) return rows.sort((a, b) => a.length - b.length)
   }
-  return rows.sort((a, b) => a.length - b.length)
+  return []
 }
