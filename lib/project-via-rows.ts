@@ -82,7 +82,11 @@ function converge(
 ): ViaRow {
   const targets = paths.map((_, i) => firstY + i * frame.pitch)
   const shifts = paths.map((path, i) => Math.abs(path.at(-1)!.y - targets[i]))
-  const x = run + Math.max(...shifts)
+  // A wide fan can already extend past the end of the channel. Start
+  // each diagonal after its previous bend so no lane doubles back.
+  const x = Math.max(
+    ...paths.map((path, i) => Math.max(run, path.at(-1)!.x) + shifts[i]),
+  )
   const fan = paths.map((path, i) => [
     ...path,
     { x: x - shifts[i], y: path.at(-1)!.y },
