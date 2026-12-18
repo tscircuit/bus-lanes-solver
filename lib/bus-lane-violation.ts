@@ -54,12 +54,16 @@ function bankIsOrdered(
       continue
     }
     const [a, b] = spine
-    pitch ??=
+    const offset =
       ((b.x - a.x) * (path[0].y - a.y) - (b.y - a.y) * (path[0].x - a.x)) /
       distance(a, b)
-    if (Math.abs(pitch) < tolerance || path.length !== spine.length)
+    pitch ??= offset
+    if (Math.abs(offset) < tolerance || path.length !== spine.length)
       return false
-    const expected = offsetPath(spine, index * pitch)
+    // We choose a uniform via pitch. With no layer change the pins set
+    // the offsets, including any tighter gap inside a differential pair.
+    if (viaCount && Math.abs(offset - index * pitch) > tolerance) return false
+    const expected = offsetPath(spine, offset)
     if (path.some((p, i) => distance(p, expected[i]) > tolerance)) return false
   }
   return true
