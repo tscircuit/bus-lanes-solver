@@ -1,7 +1,16 @@
 import { offsetPath } from "./coupled-pair-routing"
 import { distance, simplify } from "./geometry"
 import { getBusBank, type BusBank } from "./get-bus-bank"
-import type { ConnectionName, Point, SimpleRouteJson, Trace } from "./types"
+import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
+import { hasBusLengthConstraints } from "./route-lengths"
+import type {
+  Bus,
+  Connection,
+  ConnectionName,
+  Point,
+  SimpleRouteJson,
+  Trace,
+} from "./types"
 
 const tolerance = 1e-6
 
@@ -17,15 +26,22 @@ function bankIsOrdered(
   let viaCount: number | undefined
   for (const [index, { connection, from }] of bank.pins.entries()) {
     const trace = byName.get(connection.name)
-    if (!trace) return false
+    if (!trace?.route.length) return false
     let route = trace.route
     if (distance(from, route[0]) > distance(from, route.at(-1)!))
       route = route.toReversed()
     const vias = route.filter((p) => p.route_type === "via")
     viaCount ??= vias.length
     if (vias.length !== viaCount || vias.length === 1) return false
-    if (vias.length === 2)
+    if (vias.length === 2) {
       route = route.slice(route.indexOf(vias[0]) + 1, route.indexOf(vias[1]))
+      if (
+        !route.length ||
+        distance(route[0], vias[0]) > tolerance ||
+        distance(route.at(-1)!, vias[1]) > tolerance
+      )
+        return false
+    }
     const wire = route[0]
     if (!wire || wire.route_type !== "wire") return false
     layer ??= wire.layer
@@ -49,6 +65,33 @@ function bankIsOrdered(
   return true
 }
 
+/** Core can express several timing checks on the same physical bus.
+ * A DQS pair or a mask-to-strobe constraint does not define a new row. */
+function isMatchingSubset(bus: Bus, buses: Bus[]): boolean {
+  if (!hasBusLengthConstraints(bus)) return false
+  // A port-to-port measurement can end on a tap of a branched signal.
+  if (bus.lengthMatchingPaths?.length) return true
+  const names = bus.connectionNames
+  return buses.some(
+    (group) =>
+      group.connectionNames.length > names.length &&
+      names.every((name) => group.connectionNames.includes(name)),
+  )
+}
+
+/** A branch joining existing barrels can inherit aligned via sites.
+ * The fixed fanout already owns that transition. */
+function joinsSuppliedVia(
+  input: SimpleRouteJson,
+  connection: Connection,
+): boolean {
+  return connection.pointsToConnect.some(
+    (terminal) =>
+      terminal.layers &&
+      getSuppliedTerminalLayers({ input, connection, terminal }),
+  )
+}
+
 export function busLaneViolation(
   input: SimpleRouteJson,
   traces: Trace[],
@@ -62,7 +105,9 @@ export function busLaneViolation(
       return `${name} exceeds the two-via lane limit`
     byName.set(name, trace)
   }
-  for (const bus of input.buses ?? []) {
+  const buses = input.buses ?? []
+  for (const bus of buses) {
+    if (isMatchingSubset(bus, buses)) continue
     // A differential pair has a coupled section and independent tuning at
     // each end. Its spacing and maximum uncoupled length are checked separately.
     if (
@@ -77,7 +122,12 @@ export function busLaneViolation(
     const bank = getBusBank(
       input.connections.filter((c) => bus.connectionNames.includes(c.name)),
     )
-    if (bank && !bankIsOrdered(bank, byName))
+    if (!bank) continue
+    if (
+      bank.pins.every(({ connection }) => joinsSuppliedVia(input, connection))
+    )
+      continue
+    if (!bankIsOrdered(bank, byName))
       return `Bus ${bus.busId}: no parallel lane corridor`
   }
 }

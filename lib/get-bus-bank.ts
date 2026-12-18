@@ -8,8 +8,41 @@ export interface BusBank {
   pins: { connection: Connection; from: Terminal; to: Terminal }[]
 }
 
-/** A row supplies a physical lane order. A skew constraint joining arbitrary
- * balls of a BGA does not. Detect the row independently of routing success. */
+function pinsInRow({
+  connections,
+  origin,
+  along,
+}: {
+  connections: Connection[]
+  origin: Terminal
+  along: Axis
+}): BusBank | undefined {
+  const across = along === "x" ? "y" : "x"
+  const pins: BusBank["pins"] = []
+  for (const connection of connections) {
+    const [a, b] = connection.pointsToConnect
+    if (Math.abs(a[along] - b[along]) < 1e-6) return
+    if (a.layer === origin.layer && Math.abs(a[along] - origin[along]) < 1e-6)
+      pins.push({ connection, from: a, to: b })
+    else if (
+      b.layer === origin.layer &&
+      Math.abs(b[along] - origin[along]) < 1e-6
+    )
+      pins.push({ connection, from: b, to: a })
+    else return
+  }
+  pins.sort((a, b) => a.from[across] - b.from[across])
+  if (
+    pins.some(
+      (p, i) => i > 0 && p.from[across] - pins[i - 1].from[across] < 1e-6,
+    )
+  )
+    return
+  return { along, across, pins }
+}
+
+/** A physical row on one layer supplies a lane order. A skew constraint
+ * joining arbitrary balls of a BGA does not. Coordinates are in board mm. */
 export function getBusBank(connections: Connection[]): BusBank | undefined {
   if (
     connections.length < 2 ||
@@ -17,27 +50,9 @@ export function getBusBank(connections: Connection[]): BusBank | undefined {
   )
     return
   for (const along of ["x", "y"] as const) {
-    const across = along === "x" ? "y" : "x"
     for (const origin of connections[0].pointsToConnect) {
-      const pins: BusBank["pins"] = []
-      for (const connection of connections) {
-        const [a, b] = connection.pointsToConnect
-        if (a[along] === b[along]) break
-        if (a[along] === origin[along])
-          pins.push({ connection, from: a, to: b })
-        else if (b[along] === origin[along])
-          pins.push({ connection, from: b, to: a })
-        else break
-      }
-      if (pins.length !== connections.length) continue
-      pins.sort((a, b) => a.from[across] - b.from[across])
-      if (
-        pins.some(
-          (p, i) => i > 0 && p.from[across] === pins[i - 1].from[across],
-        )
-      )
-        continue
-      return { along, across, pins }
+      const bank = pinsInRow({ connections, origin, along })
+      if (bank) return bank
     }
   }
 }
