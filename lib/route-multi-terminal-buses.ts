@@ -1,3 +1,4 @@
+import { routeBoardBranches } from "./board-branches/route-board-branches"
 import { carrierCompactionView } from "./carrier-compaction-view"
 import { finishSurfaceTiming } from "./finish-surface-timing"
 import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
@@ -31,12 +32,15 @@ type ComponentId = NonNullable<Obstacle["componentId"]>
 type CopperLayer = Terminal["layer"]
 
 /** Route native terminals in board-world mm, +X right and +Y up.
- * Retain successful sequential routes; negotiate fresh branches together only
- * after an explicit routing failure. Supplied copper stays immutable. */
+ * Keep separate two-terminal banks intact on mixed boards. For branched
+ * buses retain the sequential strategy and its shared fanout retry.
+ * Supplied copper stays immutable. */
 export function* routeMultiTerminalBuses(
   input: SimpleRouteJson,
   options: BusLanesPipelineOptions,
 ): Generator<void, Trace[] | null> {
+  const branches = yield* routeBoardBranches(input, options)
+  if (branches) return branches
   const sequential = yield* routeMultiTerminalBusesAttempt({
     input,
     options,
