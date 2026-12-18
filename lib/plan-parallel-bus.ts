@@ -253,6 +253,26 @@ export function* planParallelBuses(
     }
     return yield* planBank(input)
   }
+
+  // A narrow bank can take the only corridor that fits a wider one.
+  // Retry with the blocked bank first, at most once per bank.
+  const triedFirst = new Set<SimpleRouteJson>()
+  while (!triedFirst.has(requests[0])) {
+    triedFirst.add(requests[0])
+    const result = yield* planBanksInOrder({ input, requests })
+    if (!("blocked" in result)) return result
+    requests.splice(requests.indexOf(result.blocked), 1)
+    requests.unshift(result.blocked)
+  }
+}
+
+function* planBanksInOrder({
+  input,
+  requests,
+}: {
+  input: SimpleRouteJson
+  requests: SimpleRouteJson[]
+}): Generator<void, RepairedBusDogbones | { blocked: SimpleRouteJson }> {
   const escapes: Trace[] = []
   const traces: Trace[] = []
   const connections: Connection[] = []
@@ -261,7 +281,7 @@ export function* planParallelBuses(
       ...request,
       traces: [...(input.traces ?? []), ...escapes, ...traces],
     })
-    if (!plan) return
+    if (!plan) return { blocked: request }
     connections.push(...plan.input.connections)
     escapes.push(...plan.escapes)
     traces.push(...plan.traces)
