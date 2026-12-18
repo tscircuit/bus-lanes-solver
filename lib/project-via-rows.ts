@@ -251,15 +251,25 @@ function* aroundCorner(
   frame: RowFrame,
 ): Generator<ViaRow> {
   const { pads, pitch, span, viaMargin, tracePitch } = frame
-  const side = pads.filter((p) => p.axis === "y")
-  const edge = Math.min(...side.map((p) => sign * p.y - p.reach))
-  const paths = pads.map(({ x, y, axis }, i) => {
+  const first = pads.findIndex((p) => p.axis === "x")
+  const last = pads.findLastIndex((p) => p.axis === "x")
+  if (first < 0 || pads.slice(first, last + 1).some((p) => p.axis !== "x"))
+    return
+  const paths = pads.map(({ x, y, axis, reach }, i) => {
     if (axis === "x") return [{ x, y }]
-    const target =
-      sign * (edge - (side.length - 1 - side.indexOf(pads[i])) * pitch)
+    const end = i < first ? first : pads.length
+    let depth = end - i - 1
+    let direction = -sign
+    // When the bus wraps both corners, the far side turns the other
+    // way. Start counting again at the pin closest to that corner.
+    if (first > 0 && i > last) {
+      depth = i - last - 1
+      direction = sign
+    }
+    const target = y + direction * (reach + depth * pitch)
     return [
       { x, y },
-      { x, y: target + sign * viaMargin },
+      { x, y: target - direction * viaMargin },
       { x: x + viaMargin, y: target },
     ]
   })
