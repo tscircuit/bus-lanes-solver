@@ -383,75 +383,127 @@ test.each([0, 1e-6])(
   },
 )
 
-test("an untimed surface route can cross alternating plane barriers using four manufactured transitions", () => {
+test("surface negotiation rejects a route that requires two separate layer excursions", () => {
   const native: SimpleRouteJson = {
-      layerCount: 4,
-      allowedLayers: ["top", "bottom"],
-      minTraceWidth: 0.1,
-      minTraceToPadEdgeClearance: 0.05,
-      minViaPadDiameter: 0.3,
-      minViaHoleDiameter: 0.15,
-      minViaHoleEdgeToViaHoleEdgeClearance: 0.15,
-      minBoardEdgeClearance: 0.05,
-      bounds: { minX: -4, maxX: 4, minY: -0.7, maxY: 0.7 },
-      connections: [
-        { name: "control", pointsToConnect: [wire(-3, 0), wire(3, 0)] },
-      ],
-      obstacles: [-1.5, 0, 1.5].map((x, index) => ({
-        type: "rect",
-        center: { x, y: 0 },
-        width: 0.2,
-        height: 2,
-        layers: [index === 1 ? "bottom" : "top"],
-        connectedTo: [],
-      })),
-    },
-    state: FlexibleSignalState = {
-      native,
-      pending: native,
-      escapes: [],
-      retained: [],
-      traces: [],
-    },
-    original = structuredClone(state),
-    settings = {
-      maxRounds: 0,
-      maxExpansions: 40000,
-      maxInitialExpansions: 80000,
-    }
-  expect(
-    finish(
-      negotiateSurfaceRoutes(native, state, { ...settings, maxUntimedVias: 2 }),
-    ),
-  ).toBeNull()
-  const result = finish(negotiateSurfaceRoutes(native, state, settings))!,
-    carrier = result.traces[0],
-    joined = joinSignalEscapes(carrier, result.escapes),
-    vias = joined.route.filter((point) => point.route_type === "via"),
-    drc = validateRoutedCopperDrc({
-      inputSrj: native,
-      routedSrj: { ...native, traces: [joined] },
-      clearance: native.minTraceToPadEdgeClearance!,
-      allowBlindAndBuriedVias: false,
-    } as Parameters<typeof validateRoutedCopperDrc>[0])
+    layerCount: 4,
+    allowedLayers: ["top", "bottom"],
+    minTraceWidth: 0.1,
+    minTraceToPadEdgeClearance: 0.05,
+    minViaPadDiameter: 0.3,
+    minViaHoleDiameter: 0.15,
+    minViaHoleEdgeToViaHoleEdgeClearance: 0.15,
+    minBoardEdgeClearance: 0.05,
+    bounds: { minX: -4, maxX: 4, minY: -0.7, maxY: 0.7 },
+    connections: [
+      { name: "control", pointsToConnect: [wire(-3, 0), wire(3, 0)] },
+    ],
+    obstacles: [-1.5, 0, 1.5].map((x, index) => ({
+      type: "rect",
+      center: { x, y: 0 },
+      width: 0.2,
+      height: 2,
+      layers: [index === 1 ? "bottom" : "top"],
+      connectedTo: [],
+    })),
+  }
+  const state: FlexibleSignalState = {
+    native,
+    pending: native,
+    escapes: [],
+    retained: [],
+    traces: [],
+  }
+  const original = structuredClone(state)
+  expect(finish(negotiateSurfaceRoutes(native, state))).toBeNull()
   expect(state).toEqual(original)
-  expect(vias).toHaveLength(4)
-  expect(carrier.route.every((point) => point.route_type === "wire")).toBe(true)
-  expect(drc.valid).toBe(true)
-  expect(drc.issues).toEqual([])
-  expect(surfaceBridgeSelfShorts(native, native.connections[0], joined)).toBe(
-    false,
+})
+
+test("surface negotiation replans a warm start with four vias as one carrier excursion", () => {
+  const native: SimpleRouteJson = {
+    layerCount: 2,
+    allowedLayers: ["top", "bottom"],
+    minTraceWidth: 0.1,
+    minTraceToPadEdgeClearance: 0.05,
+    minViaPadDiameter: 0.3,
+    minViaHoleDiameter: 0.15,
+    minBoardEdgeClearance: 0.05,
+    bounds: { minX: -4, maxX: 4, minY: -0.7, maxY: 0.7 },
+    connections: [
+      { name: "control", pointsToConnect: [wire(-3, 0), wire(3, 0)] },
+    ],
+    obstacles: [-1.5, 0, 1.5].map((x, index) => ({
+      type: "rect",
+      center: { x, y: 0 },
+      width: 0.2,
+      height: index === 1 ? 0.35 : 2,
+      layers: [index === 1 ? "bottom" : "top"],
+      connectedTo: [],
+    })),
+  }
+  const bottom = (x: number): Wire => ({ ...wire(x, 0), layer: "bottom" })
+  const transition = (from: Wire, to: Wire): Trace["route"] => [
+    from,
+    {
+      x: from.x,
+      y: from.y,
+      route_type: "via",
+      from_layer: from.layer,
+      to_layer: to.layer,
+      layers: ["top", "bottom"],
+      via_diameter: 0.3,
+      via_hole_diameter: 0.15,
+    },
+    to,
+  ]
+  const carrier = trace("control", [bottom(-2.4), bottom(-0.7)])
+  const firstEscape = {
+    ...trace("control", [
+      wire(-3, 0),
+      ...transition(wire(-2.4, 0), bottom(-2.4)),
+    ]),
+    pcb_trace_id: "first_escape",
+  }
+  const lastEscape = {
+    ...trace("control", [
+      wire(3, 0),
+      ...transition(wire(2.4, 0), bottom(2.4)),
+      ...transition(bottom(0.7), wire(0.7, 0)),
+      ...transition(wire(-0.7, 0), bottom(-0.7)),
+    ]),
+    pcb_trace_id: "last_escape",
+  }
+  const state: FlexibleSignalState = {
+    native,
+    pending: native,
+    escapes: [firstEscape, lastEscape],
+    retained: [],
+    traces: [carrier],
+  }
+  const original = structuredClone(state)
+  const warmStart = joinSignalEscapes(carrier, state.escapes)
+  expect(
+    warmStart.route.filter((point) => point.route_type === "via"),
+  ).toHaveLength(4)
+  const result = finish(negotiateSurfaceRoutes(native, state))
+  expect(result).not.toBeNull()
+  const joined = joinSignalEscapes(result!.traces[0], result!.escapes)
+  expect(
+    joined.route.filter((point) => point.route_type === "via"),
+  ).toHaveLength(2)
+  expect(joined.route[0]).toMatchObject(
+    native.connections[0].pointsToConnect[0],
+  )
+  expect(joined.route.at(-1)).toMatchObject(
+    native.connections[0].pointsToConnect[1],
   )
   expect(
-    joined.route
-      .filter((point) => point.route_type === "wire")
-      .every((point) => ["top", "bottom"].includes(point.layer)),
-  ).toBe(true)
-  for (const via of vias) {
-    expect(via.layers).toEqual(["top", "inner1", "inner2", "bottom"])
-    expect(via.via_diameter).toBe(0.3)
-    expect(via.via_hole_diameter).toBe(0.15)
-  }
+    validateRoutedCopperDrc({
+      inputSrj: native,
+      routedSrj: { ...native, traces: [joined] },
+      clearance: 0.05,
+    } as Parameters<typeof validateRoutedCopperDrc>[0]).issues,
+  ).toEqual([])
+  expect(state).toEqual(original)
 })
 
 test("bounded atomic surface repairs resolve a five-net star while retaining supplied copper and the checkpoint", () => {
@@ -525,7 +577,6 @@ test("bounded atomic surface repairs resolve a five-net star while retaining sup
     negotiateSurfaceRoutes(native, state, {
       maxRounds: 0,
       maxClosureSize: 3,
-      maxUntimedVias: 2,
       maxInitialExpansions: 40000,
       maxExpansions: 40000,
       maxClosureExpansions: 80000,

@@ -1,5 +1,4 @@
 import { routeSurfaceBridgeOnCarriers } from "./route-surface-bridge-on-carriers"
-import { hasBusLengthConstraints } from "./route-lengths"
 import { findViaAwareSignalPocket } from "./find-signal-site-pocket"
 import { negotiateSignalSites } from "./negotiate-signal-sites"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
@@ -31,7 +30,6 @@ export interface SurfaceNegotiationOptions {
   maxClosureSize?: number
   maxClosureNeighbors?: number
   maxClosureFragments?: number
-  maxUntimedVias?: number
   frozenConnectionNames?: ReadonlySet<string>
 }
 
@@ -59,13 +57,6 @@ export function* negotiateSurfaceRoutes(
             pair.maxUncoupledLength !== undefined,
         )
         .flatMap((pair) => pair.connectionNames) ?? [],
-    ),
-    // Preserve grouped two-via carriers unless reserved paired corridors
-    // require ordinary members to detour. Actual length bounds always stay hard.
-    twoViaNames = new Set(
-      native.buses
-        ?.filter((bus) => paired.size === 0 || hasBusLengthConstraints(bus))
-        .flatMap((bus) => bus.connectionNames) ?? [],
     ),
     frozen = new Set([...paired, ...(options.frozenConnectionNames ?? [])]),
     original = [...previous.retained, ...previous.traces],
@@ -234,12 +225,6 @@ export function* negotiateSurfaceRoutes(
       options.maxCandidateSearchNodes ?? 50000,
       options.maxSupportChecks ?? 500000,
     )
-  const preferredVias = (index: number): 2 | 4 =>
-    frozen.size > 0 &&
-    !twoViaNames.has(targets[index].name) &&
-    (options.maxUntimedVias ?? 4) >= 4
-      ? 4
-      : 2
   const compose = (selected: Candidate[]): FlexibleSignalState => {
     const traces = selected.map((value) => value.carrier),
       escapes = [
@@ -329,7 +314,12 @@ export function* negotiateSurfaceRoutes(
           (escape) => escape.connection_name === trace.connection_name,
         ),
       })
-      if (!clearOfHard(index, value)) continue
+      // Warm starts can come from a different route strategy. Count the
+      // complete approach–carrier–exit, without counting immutable input copper.
+      const viaCount = value.joined.route.filter(
+        (point) => point.route_type === "via",
+      ).length
+      if (viaCount > 2 || !clearOfHard(index, value)) continue
       remember(index, value)
       current[index] = value
     }
@@ -341,26 +331,14 @@ export function* negotiateSurfaceRoutes(
     )
     current[index] =
       (yield* search(index, hard, soft, {
-        maxVias: preferredVias(index),
         softPenalty: 2,
         viaPenalty: 2,
         maxExpansions: options.maxExpansions ?? 900000,
       })) ??
       (yield* search(index, hard, [], {
-        maxVias: preferredVias(index),
         viaPenalty: 2,
         maxExpansions: options.maxInitialExpansions ?? 1500000,
       }))
-    if (
-      !current[index] &&
-      !twoViaNames.has(targets[index].name) &&
-      (options.maxUntimedVias ?? 4) >= 4
-    )
-      current[index] = yield* search(index, hard, [], {
-        maxVias: 4,
-        viaPenalty: 2,
-        maxExpansions: options.maxInitialExpansions ?? 1500000,
-      })
     if (!current[index]) return null
     yield
   }
@@ -482,7 +460,6 @@ export function* negotiateSurfaceRoutes(
         value && other !== index ? [value.joined] : [],
       ),
       {
-        maxVias: preferredVias(index),
         softPenalty: Math.min(300, 5 + round * 2),
         viaPenalty: 2,
         maxExpansions: options.maxExpansions ?? 900000,
@@ -581,62 +558,53 @@ export function* negotiateSurfaceRoutes(
         ...hard,
         traces: [...hard.traces!, ...stable.map((value) => value.joined)],
       }
-    const viaLimits: Array<2 | 4> =
-      component.some((index) => !twoViaNames.has(targets[index].name)) &&
-      (options.maxUntimedVias ?? 4) >= 4
-        ? [4, 2]
-        : [2]
-    for (const maxVias of viaLimits)
-      for (const order of permutations(component))
-        for (const gridStep of [0.05, 0.025])
-          for (const orientation of orientations(component.length, maxVias > 2))
-            for (const softPenalty of [0, 2, 20, 200]) {
-              const built: Candidate[] = []
-              let failed = false
-              for (const [at, index] of order.entries()) {
-                const value = yield* search(
-                  index,
-                  {
-                    ...input,
-                    traces: [
-                      ...input.traces,
-                      ...built.map((value) => value.joined),
-                    ],
-                  },
-                  order.slice(at + 1).map((other) => current[other]!.joined),
-                  {
-                    gridStep,
-                    maxGridCells: 4000000,
-                    maxVias: twoViaNames.has(targets[index].name) ? 2 : maxVias,
-                    softPenalty: at ? 0 : softPenalty,
-                    viaPenalty: 2,
-                    maxExpansions: options.maxClosureExpansions ?? 2000000,
-                  },
-                  orientation[at],
-                )
-                if (
-                  !value ||
-                  [...stable, ...built].some(
-                    (other) => !compatible(value, other),
-                  )
-                ) {
-                  failed = true
-                  break
-                }
-                built.push(value)
+    for (const order of permutations(component))
+      for (const gridStep of [0.05, 0.025])
+        for (const orientation of orientations(component.length))
+          for (const softPenalty of [0, 2, 20, 200]) {
+            const built: Candidate[] = []
+            let failed = false
+            for (const [at, index] of order.entries()) {
+              const value = yield* search(
+                index,
+                {
+                  ...input,
+                  traces: [
+                    ...input.traces,
+                    ...built.map((value) => value.joined),
+                  ],
+                },
+                order.slice(at + 1).map((other) => current[other]!.joined),
+                {
+                  gridStep,
+                  maxGridCells: 4000000,
+                  softPenalty: at ? 0 : softPenalty,
+                  viaPenalty: 2,
+                  maxExpansions: options.maxClosureExpansions ?? 2000000,
+                },
+                orientation[at],
+              )
+              if (
+                !value ||
+                [...stable, ...built].some((other) => !compatible(value, other))
+              ) {
+                failed = true
+                break
               }
-              if (!failed) {
-                for (const [at, index] of order.entries())
-                  current[index] = built[at]
-                return true
-              }
-              selected = select()
-              if (selected) {
-                current.splice(0, current.length, ...selected)
-                return true
-              }
-              yield
+              built.push(value)
             }
+            if (!failed) {
+              for (const [at, index] of order.entries())
+                current[index] = built[at]
+              return true
+            }
+            selected = select()
+            if (selected) {
+              current.splice(0, current.length, ...selected)
+              return true
+            }
+            yield
+          }
     return false
   }
 }
@@ -721,27 +689,17 @@ function* permutations(values: number[]): Generator<number[]> {
       yield [values[index], ...tail]
 }
 
-function* orientations(
-  size: number,
-  preferNative = false,
-): Generator<boolean[]> {
+function* orientations(size: number): Generator<boolean[]> {
   const alternating = Array.from(
       { length: size },
       (_, index) => index % 2 === 1,
     ),
-    preferred = preferNative
-      ? [
-          alternating.map(() => false),
-          alternating,
-          alternating.map((value) => !value),
-          alternating.map(() => true),
-        ]
-      : [
-          alternating,
-          alternating.map((value) => !value),
-          alternating.map(() => false),
-          alternating.map(() => true),
-        ],
+    preferred = [
+      alternating,
+      alternating.map((value) => !value),
+      alternating.map(() => false),
+      alternating.map(() => true),
+    ],
     seen = new Set<number>()
   for (const value of preferred) {
     const mask = value.reduce(
