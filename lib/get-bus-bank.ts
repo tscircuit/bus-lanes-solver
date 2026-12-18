@@ -19,7 +19,7 @@ export function getBusBank(connections: Connection[]): BusBank | undefined {
   for (const along of ["x", "y"] as const) {
     const across = along === "x" ? "y" : "x"
     for (const origin of connections[0].pointsToConnect) {
-      const pins = []
+      const pins: BusBank["pins"] = []
       for (const connection of connections) {
         const [a, b] = connection.pointsToConnect
         if (a[along] === b[along]) break
