@@ -1,0 +1,294 @@
+import { length, simplify } from "./geometry"
+import type { Point } from "./types"
+
+// Local +X runs toward the via row. Local +Y follows the pin order.
+// All distances, including the pitch on diagonal sections, are in mm.
+export interface Pad extends Point {
+  reach: number
+  axis?: "x" | "y"
+}
+export interface RowFrame {
+  along: "x" | "y"
+  forward: number
+  order: number
+  pads: Pad[]
+  pitch: number
+  tracePitch: number
+  viaMargin: number
+  span: number
+}
+export interface ViaRow {
+  paths: Point[][]
+  center: Point
+  heading: number
+  length: number
+  straight: boolean
+}
+
+function boardPoint(
+  { along, forward, order }: RowFrame,
+  { x, y }: Point,
+): Point {
+  if (along === "x") return { x: forward * x, y: order * y }
+  return { x: order * y, y: forward * x }
+}
+
+function viaRow(
+  {
+    paths,
+    extension,
+    straight = false,
+  }: { paths: Point[][]; extension: number; straight?: boolean },
+  frame: RowFrame,
+): ViaRow {
+  const x =
+    Math.max(...paths.map((path) => path.at(-1)!.x)) + frame.pitch + extension
+  const y = paths[0].at(-1)!.y + frame.span / 2
+  const approaches = paths.map((path) =>
+    simplify(
+      [...path, { x, y: path.at(-1)!.y }].map((p) => boardPoint(frame, p)),
+    ),
+  )
+  // Eighth turns counterclockwise from +X, with increasing lanes on the left.
+  let heading = frame.along === "x" ? 0 : 6
+  if (frame.order < 0) heading = (heading + 4) % 8
+  return {
+    paths: approaches,
+    center: boardPoint(frame, { x, y }),
+    heading,
+    straight,
+    length: approaches.reduce((sum, path) => sum + length(path), 0),
+  }
+}
+
+function converge(
+  {
+    paths,
+    firstY,
+    run,
+    extension,
+  }: {
+    paths: Point[][]
+    firstY: number
+    run: number
+    extension: number
+  },
+  frame: RowFrame,
+): ViaRow {
+  const targets = paths.map((_, i) => firstY + i * frame.pitch)
+  const shifts = paths.map((path, i) => Math.abs(path.at(-1)!.y - targets[i]))
+  const x = run + Math.max(...shifts)
+  const fan = paths.map((path, i) => [
+    ...path,
+    { x: x - shifts[i], y: path.at(-1)!.y },
+    { x, y: targets[i] },
+  ])
+  return viaRow({ paths: fan, extension }, frame)
+}
+
+function straightRow(
+  { center, extension }: { center: number; extension: number },
+  frame: RowFrame,
+): ViaRow {
+  const { pads, pitch, span } = frame
+  const firstY = center - span / 2
+  const x = Math.max(
+    ...pads.map((p, i) => p.x + p.reach + Math.abs(p.y - firstY - i * pitch)),
+  )
+  const paths = pads.map(({ x: start, y }, i) => {
+    const target = firstY + i * pitch
+    return [
+      { x: start, y },
+      { x: x - Math.abs(y - target), y },
+      { x, y: target },
+    ]
+  })
+  return viaRow({ paths, extension, straight: true }, frame)
+}
+
+// A common diagonal turns a row or joins two adjacent package faces.
+// Parallel 45-degree lines require sqrt(2) times the normal pitch.
+function bentRow(
+  { sign, extension }: { sign: number; extension: number },
+  frame: RowFrame,
+): ViaRow | undefined {
+  const { pads, pitch } = frame
+  const step = sign * pitch * Math.SQRT2
+  let high = Infinity,
+    low = -Infinity
+  for (const [i, p] of pads.entries()) {
+    const intercept = p.x - sign * p.y + step * i
+    if (p.axis === "x") low = Math.max(low, intercept + p.reach)
+    else high = Math.min(high, intercept - p.reach)
+  }
+  if (low > high || !Number.isFinite(high)) return
+  const bends = pads.map(({ x, y, axis }, i) => {
+    if (axis === "x") return { x: high - i * step + sign * y, y }
+    return { x, y: sign * (x - high + i * step) }
+  })
+  const firstY =
+    sign *
+    (Math.max(...bends.map(({ y }, i) => sign * (y - i * pitch))) + pitch)
+  const paths = pads.map(({ x, y }, i) => [
+    { x, y },
+    bends[i],
+    { x: high - i * step + sign * (firstY + i * pitch), y: firstY + i * pitch },
+  ])
+  return viaRow({ paths, extension }, frame)
+}
+
+// Leave an opposing pair of rows through their center, opening up to
+// drill pitch only after the last pad. If the channel is too narrow,
+// the outermost pins can leave around the back of the header.
+function acrossRows(
+  {
+    gap,
+    center,
+    outer,
+    extension,
+  }: { gap: number; center: number; outer: number; extension: number },
+  frame: RowFrame,
+): ViaRow | undefined {
+  const { pads, span, pitch, viaMargin, tracePitch } = frame
+  const middle = (pads.length - 1) / 2
+  const paths: Point[][] = []
+  for (const [i, p] of pads.entries()) {
+    const edge = Math.min(i, pads.length - 1 - i)
+    let target = center + (i - middle) * gap
+    if (edge < outer)
+      target =
+        p.y + Math.sign(p.y - center) * (p.reach + viaMargin * 2 + edge * pitch)
+    const room = Math.abs(p.y - target) - p.reach + tracePitch / 2
+    if (room < tracePitch / 2) return
+    const jog = Math.min(pitch - tracePitch / 4, room)
+    paths.push([
+      { x: p.x, y: p.y },
+      { x: p.x, y: target - Math.sign(target - p.y) * jog },
+      { x: p.x + jog, y: target },
+    ])
+  }
+  const end = Math.max(...pads.map((p) => p.x + p.reach))
+  const run = end + (pads[0].axis ? tracePitch / 2 : viaMargin * 2 + tracePitch)
+  return converge({ paths, firstY: center - span / 2, run, extension }, frame)
+}
+
+// A turn in the space between packages can use trace pitch before
+// spreading to the wider pitch of the via row.
+function channelRow(
+  { sign, gap, extension }: { sign: number; gap: number; extension: number },
+  frame: RowFrame,
+): ViaRow {
+  const { pads, pitch, span, viaMargin } = frame
+  const firstY =
+    sign *
+    Math.max(
+      ...pads.map((p, i) => sign * (p.y - i * gap) + p.reach + viaMargin),
+    )
+  const paths = pads.map(({ x, y }, i) => [
+    { x, y },
+    { x, y: firstY + i * gap - sign * viaMargin },
+    { x: x + viaMargin, y: firstY + i * gap },
+  ])
+  const run = Math.max(...pads.map((p) => p.x)) + span + 4 * pitch
+  const shift = sign === 1 ? 0 : (pads.length - 1) * (gap - pitch)
+  return converge({ paths, firstY: firstY + shift, run, extension }, frame)
+}
+
+function* aroundCorner(
+  { sign, extension }: { sign: number; extension: number },
+  frame: RowFrame,
+): Generator<ViaRow> {
+  const { pads, pitch, span, viaMargin, tracePitch } = frame
+  const side = pads.filter((p) => p.axis === "y")
+  const edge = Math.min(...side.map((p) => sign * p.y - p.reach))
+  const paths = pads.map(({ x, y, axis }, i) => {
+    if (axis === "x") return [{ x, y }]
+    const target =
+      sign * (edge - (side.length - 1 - side.indexOf(pads[i])) * pitch)
+    return [
+      { x, y },
+      { x, y: target + sign * viaMargin },
+      { x: x + viaMargin, y: target },
+    ]
+  })
+  const slots = paths.map((path) => path.at(-1)!.y)
+  if (slots.some((y, i) => i > 0 && y - slots[i - 1] < pitch - 1e-8)) return
+  const run = Math.max(...pads.map((p) => p.x + p.reach)) + tracePitch / 2
+  const left = slots[0],
+    right = slots.at(-1)! - span
+  for (const firstY of [(left + right) / 2, left, right]) {
+    yield converge({ paths, firstY, run, extension }, frame)
+  }
+}
+
+function* insideCorner(extension: number, frame: RowFrame): Generator<ViaRow> {
+  const { pads, pitch } = frame
+  const offsets = pads.map((p, i) => p.y - i * pitch)
+  const left = Math.min(...offsets),
+    right = Math.max(...offsets)
+  for (const firstY of [left - pitch, right + pitch, (left + right) / 2]) {
+    const paths: Point[][] = []
+    for (const [i, { x, y, axis, reach }] of pads.entries()) {
+      const target = firstY + pitch * i
+      const delta = Math.abs(y - target)
+      if (axis === "x") {
+        paths.push([
+          { x, y },
+          { x: x + reach, y },
+          { x: x + reach + delta, y: target },
+        ])
+        continue
+      }
+      const jog = Math.min(pitch, delta - reach)
+      if (jog < frame.tracePitch / 2) break
+      paths.push([
+        { x, y },
+        { x, y: target - Math.sign(target - y) * jog },
+        { x: x + jog, y: target },
+      ])
+    }
+    if (paths.length === pads.length) yield viaRow({ paths, extension }, frame)
+  }
+}
+
+export function* projectViaRows(
+  { extension, shift }: { extension: number; shift: number },
+  frame: RowFrame,
+): Generator<ViaRow> {
+  const { pads, pitch, tracePitch } = frame
+  const slots = pads.map((p) => p.y)
+  const center = (Math.max(...slots) + Math.min(...slots)) / 2
+  if (pads.every((p) => p.axis !== "y"))
+    yield straightRow({ center: center + shift, extension }, frame)
+  if (shift) return
+  const across = pads.every((p) => p.axis === "y")
+  const header = pads.every((p) => !p.axis)
+  const corner = !across && pads.some((p) => p.axis === "y")
+  const gaps = [
+    tracePitch,
+    (3 * tracePitch + pitch) / 4,
+    (tracePitch + pitch) / 2,
+    pitch,
+  ]
+  if (across || header) {
+    for (const gap of gaps) {
+      const row = acrossRows({ gap, center, outer: 0, extension }, frame)
+      if (row) yield row
+    }
+    if (header && new Set(slots).size === 2) {
+      const split = acrossRows(
+        { gap: tracePitch, center, outer: 1, extension },
+        frame,
+      )
+      if (split) yield split
+    }
+  }
+  if (corner) yield* insideCorner(extension, frame)
+  for (const sign of [-1, 1]) {
+    if (across)
+      for (const gap of gaps) yield channelRow({ sign, gap, extension }, frame)
+    if (corner) yield* aroundCorner({ sign, extension }, frame)
+    const bent = bentRow({ sign, extension }, frame)
+    if (bent) yield bent
+  }
+}

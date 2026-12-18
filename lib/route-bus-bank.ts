@@ -1,0 +1,178 @@
+import { directCorridors, type Corridor } from "./bus-corridor"
+import { offsetPath } from "./coupled-pair-routing"
+import { length } from "./geometry"
+import { findViaRows, type BankContext } from "./find-via-rows"
+import { getBusBank } from "./get-bus-bank"
+import { bankViaClearance, type BankLane } from "./project-bus-bank"
+import type { ViaRow } from "./project-via-rows"
+import { signalWidth } from "./repair-bus-dogbones"
+import { searchBusCorridor } from "./search-bus-corridor"
+import type { SimpleRouteJson } from "./types"
+import { fixedCopper, VectorScene } from "./vector-scene"
+
+interface Candidate {
+  lanes: BankLane[]
+  facing: boolean
+  score: number
+}
+
+function expandCorridor(
+  { launch, landing, path, sign }: Corridor,
+  { pins, pitch }: BankContext,
+): BankLane[] {
+  const middle = (pins.length - 1) / 2
+  return pins.map(({ connection, from }, i) => ({
+    connection,
+    from,
+    launch: launch.paths[i],
+    landing: landing.paths[i],
+    carrier: offsetPath(path, sign * pitch * (i - middle)),
+  }))
+}
+
+function facesSource({ launch, landing }: Corridor, ctx: BankContext): boolean {
+  if (!landing.straight || launch.heading % 4 !== landing.heading % 4)
+    return false
+  const along = landing.heading % 4 === 0 ? "x" : "y"
+  const { from, to } = ctx.pins[0]
+  return (landing.center[along] - to[along]) * (from[along] - to[along]) >= 0
+}
+
+interface Endpoints {
+  launches: ViaRow[]
+  landings: ViaRow[]
+  radius: number
+}
+
+function* directPaths(
+  { launches, landings, radius }: Endpoints,
+  pitch: number,
+): Generator<Corridor | undefined> {
+  for (const launch of launches) {
+    yield
+    for (const landing of landings)
+      yield* directCorridors({ launch, landing, pitch, radius })
+  }
+}
+
+function* rankCorridors(
+  {
+    paths,
+    scene,
+    preferFacing,
+  }: {
+    paths: Generator<Corridor | undefined>
+    scene: VectorScene
+    preferFacing: boolean
+  },
+  ctx: BankContext,
+): Generator<void, Candidate[]> {
+  const candidates: Candidate[] = []
+  // Keep a bounded shortlist for the full drill and board checks.
+  const limit = 20
+  for (const corridor of paths) {
+    if (!corridor) {
+      yield
+      continue
+    }
+    const { launch, landing, path } = corridor
+    // Charge one pitch per bend and prefer a landing facing the source
+    // so the far side of the package remains free for the next bank.
+    const cost =
+      (launch.length + landing.length) / ctx.pins.length +
+      length(path) +
+      ctx.pitch * (path.length - 2)
+    const facing = preferFacing && facesSource(corridor, ctx)
+    const last = candidates.at(-1)
+    if (last && candidates.length === limit) {
+      if (last.facing && !facing) continue
+      if (last.facing === facing && cost > last.score) continue
+    }
+    const lanes = expandCorridor(corridor, ctx)
+    if (!lanes.every((lane) => scene.pathVisible(lane.carrier))) continue
+    const lengths = lanes.map(
+      (lane) =>
+        length(lane.launch) + length(lane.carrier) + length(lane.landing),
+    )
+    const spread = Math.max(...lengths) - Math.min(...lengths)
+    const score = cost + spread / ctx.pins.length
+    candidates.push({ lanes, facing, score })
+    candidates.sort(
+      (a, b) => Number(b.facing) - Number(a.facing) || a.score - b.score,
+    )
+    if (candidates.length > limit) candidates.pop()
+    if (!preferFacing && candidates.length === limit) break
+  }
+  return candidates
+}
+
+function getBankContext(input: SimpleRouteJson): BankContext | undefined {
+  const width = signalWidth(input, input.connections[0])
+  if (input.connections.some((c) => signalWidth(input, c) !== width)) return
+  const pitch = Math.max(
+    (input.minViaPadDiameter ?? 0.6) + bankViaClearance(input),
+    (input.minViaHoleDiameter ?? 0.3) +
+      (input.minViaHoleEdgeToViaHoleEdgeClearance ?? 0),
+    width +
+      (input.minTraceToPadEdgeClearance ??
+        input.defaultObstacleMargin ??
+        0.075),
+  )
+  // Folded headers have no single straight edge. Preserve declaration
+  // order and reject any fan that would cross before the via row.
+  const pins =
+    getBusBank(input.connections)?.pins ??
+    input.connections.map((connection) => ({
+      connection,
+      from: connection.pointsToConnect[0],
+      to: connection.pointsToConnect[1],
+    }))
+  return { input, pins, pitch, width, copper: fixedCopper(input) }
+}
+
+export function* routeBusBank(
+  input: SimpleRouteJson,
+): Generator<BankLane[] | void> {
+  const ctx = getBankContext(input)
+  if (!ctx) return
+  const { pitch, pins, copper, width } = ctx
+  const radius = (pitch * (pins.length - 1)) / 2
+  const layer = pins[0].from.layer === "top" ? "bottom" : "top"
+  const carrier = { name: "", pointsToConnect: [{ ...pins[0].from, layer }] }
+  const scene = new VectorScene(input, carrier, width, copper)
+  // First keep the via rows near the pads. Then allow a bank to move
+  // sideways as a unit. Search longer detours only if both projections fail.
+  const nearby = Array.from({ length: 15 }, (_, i) => 2 * i * pitch)
+  const shifts = [-1, 1].flatMap((sign) =>
+    [0.5, 0.75, 1].map((scale) => sign * radius * scale),
+  )
+  const reach = Array.from({ length: 13 }, (_, i) => i * 5 * pitch)
+  for (const mode of ["near", "shift", "search"]) {
+    const extensions = mode === "search" ? reach : nearby
+    const launches = yield* findViaRows(
+      { side: "from", extensions, shifts: mode === "shift" ? shifts : [0] },
+      ctx,
+    )
+    if (!launches.length) continue
+    const landings = yield* findViaRows(
+      { side: "to", extensions, shifts: [0] },
+      ctx,
+    )
+    if (!landings.length) continue
+    const ends = { launches, landings, radius }
+    const paths =
+      mode === "search"
+        ? searchBusCorridor({
+            ...ends,
+            scene: new VectorScene(input, carrier, 2 * radius + width, copper),
+            pitch,
+            limit: 180000,
+          })
+        : directPaths(ends, pitch)
+    const candidates = yield* rankCorridors(
+      { paths, scene, preferFacing: mode !== "search" },
+      ctx,
+    )
+    for (const candidate of candidates) yield candidate.lanes
+  }
+}

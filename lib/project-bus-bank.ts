@@ -5,7 +5,7 @@ import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import type { Connection, Point, SimpleRouteJson, Terminal } from "./types"
 
 type Axis = "x" | "y"
-interface BankLane {
+export interface BankLane {
   connection: Connection
   from: Terminal
   launch: Point[]
