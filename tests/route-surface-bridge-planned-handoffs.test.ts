@@ -19,7 +19,7 @@ function finish<T>(search: Generator<void, T>): T {
   while (!step.done && yields++ < 10000) step = search.next()
   if (!step.done) {
     search.return(undefined as T)
-    throw Error("Four-via bridge exceeded its bound")
+    throw Error("Surface bridge exceeded its bound")
   }
   return step.value
 }
@@ -32,9 +32,8 @@ const wire = (x: number, y: number, layer: string, width = 0.1): Wire => ({
   width,
 })
 
-/** Each wall spans the complete routing bounds. The outer walls block TOP;
- * the middle wall blocks BOTTOM, so a native TOP-to-TOP join needs two distinct
- * BOTTOM excursions. Supplied full-stack power occupies the first return gate. */
+/** The outer walls block TOP. The carrier has room to go around the middle
+ * wall on BOTTOM. A supplied full-stack power drill narrows that opening. */
 function fixture(): SimpleRouteJson & {
   minPlatedHoleDrillEdgeToDrillEdgeClearance: number
 } {
@@ -107,7 +106,7 @@ function fixture(): SimpleRouteJson & {
         type: "rect",
         center: { x: 0, y: 0 },
         width: 0.2,
-        height: 1.6,
+        height: 0.7,
         layers: ["bottom"],
         connectedTo: ["middle_wall"],
       },
@@ -143,28 +142,23 @@ function expectContinuous(trace: Trace) {
   }
 }
 
-test("opt-in four-via surface routing crosses alternating walls and rejoins owned approaches", () => {
+test("the carrier routes around an obstacle without adding another pair of vias", () => {
   const input = fixture(),
     original = structuredClone(input),
     connection = input.connections[0]
-  expect(finish(routeSurfaceBridge(input, connection))).toBeNull()
-  const result = finish(routeSurfaceBridge(input, connection, { maxVias: 4 }))
+  const result = finish(routeSurfaceBridge(input, connection))
   expect(result).toBeTruthy()
   const { carrier, escapes } = result!,
     joined = joinSignalEscapes(carrier, escapes),
     physical = getCopperLayerNames(6)
   const vias = joined.route.filter((p): p is Via => p.route_type === "via")
-  expect(vias).toHaveLength(4)
+  expect(vias).toHaveLength(2)
   expect(vias[0].x).toBeLessThan(-2)
-  expect(vias[1].x).toBeGreaterThan(-2)
-  expect(vias[1].x).toBeLessThan(0)
-  expect(vias[2].x).toBeGreaterThan(0)
-  expect(vias[2].x).toBeLessThan(2)
-  expect(vias[3].x).toBeGreaterThan(2)
+  expect(vias[1].x).toBeGreaterThan(2)
   expect(escapes).toHaveLength(2)
   expect(
     escapes.map((e) => e.route.filter((p) => p.route_type === "via").length),
-  ).toEqual([1, 3])
+  ).toEqual([1, 1])
   expect(
     carrier.route.every(
       (p) =>
@@ -192,8 +186,6 @@ test("opt-in four-via surface routing crosses alternating walls and rejoins owne
   ).toBeLessThan(1e-8)
   for (const trace of [carrier, ...escapes, joined]) expectContinuous(trace)
   expect(vias.map((v) => [v.from_layer, v.to_layer])).toEqual([
-    ["top", "bottom"],
-    ["bottom", "top"],
     ["top", "bottom"],
     ["bottom", "top"],
   ])

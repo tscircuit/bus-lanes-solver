@@ -42,8 +42,6 @@ export interface SurfaceBridgeOptions {
   softTraces?: Trace[]
   softPenalty?: number
   viaPenalty?: number
-  /** Manufactured transition budget, either two (default) or four vias. */
-  maxVias?: number
   /** Raster memory budget; defaults to one million and is capped at four million cells. */
   maxGridCells?: number
 }
@@ -51,18 +49,18 @@ export interface SurfaceBridgeRoute {
   carrier: Trace
   escapes: Trace[]
 }
+type BridgePhase = "approach" | "carrier" | "exit"
+
 interface Label {
   id: number
   cell: number
-  count: number
+  phase: BridgePhase
   g: number
   routeLength: number
   f: number
   firstVia?: number
-  viaCells?: number[]
   parent?: Label
   attachment?: Point[]
-  via?: boolean
 }
 
 /** A single inner carrier uses the native pad layer only for local escapes. */
@@ -118,8 +116,9 @@ export function surfaceBridgeEligible(
 
 /** Search the native pad plane and the permitted carrier plane. An inner
  * carrier keeps pad-layer approaches local to their native packages. A surface
- * path may hand off anywhere through manufactured barrels; its owned
- * approaches retain any later transitions and may span the board.
+ * path chooses one entry and one exit together with the planar sections.
+ * A supplied barrel can serve as an existing handoff. Neither approach can
+ * start another excursion after leaving the carrier.
  * Input copper stays immutable and hard. Optional soft copper adds search cost;
  * callers must resolve any remaining negotiated conflicts before acceptance. */
 export function* routeSurfaceBridge(
@@ -155,16 +154,14 @@ export function* routeSurfaceBridge(
     return null
   const softPenalty = options.softPenalty ?? 20,
     viaPenalty = options.viaPenalty ?? 4,
-    requestedCells = options.maxGridCells ?? 1_000_000,
-    maxVias = inner ? 2 : (options.maxVias ?? 2)
+    requestedCells = options.maxGridCells ?? 1_000_000
   if (
     !Number.isFinite(softPenalty) ||
     softPenalty < 0 ||
     !Number.isFinite(viaPenalty) ||
     viaPenalty < 0 ||
     !Number.isInteger(requestedCells) ||
-    requestedCells < 4 ||
-    (maxVias !== 2 && maxVias !== 4)
+    requestedCells < 4
   )
     return null
   const maxGridCells = Math.min(requestedCells, 4_000_000),
@@ -380,9 +377,9 @@ export function* routeSurfaceBridge(
           : undefined
       })
     : undefined
-  const withinEscape = (cell: number, count: number) => {
-    if (!localEscapes || count % 2) return true
-    const box = localEscapes[count === 0 ? 0 : 1],
+  const withinEscape = (cell: number, phase: BridgePhase): boolean => {
+    if (!localEscapes || phase === "carrier") return true
+    const box = localEscapes[phase === "approach" ? 0 : 1],
       at = point(cell)
     return (
       !!box &&
@@ -510,33 +507,36 @@ export function* routeSurfaceBridge(
     !attachments[1].some((a) => a.size)
   )
     return null
-  // A freshly placed first barrel must not suppress a longer middle-plane
-  // path that has travelled far enough to place a second barrel. Keep those
-  // drill-clear states separate while retaining a bounded raster state count.
-  const labelId = (count: number, cell: number, firstVia?: number) => {
-    let phase = count === 0 ? 0 : count * 2 - 1
-    if (
-      count % 2 &&
-      firstVia !== undefined &&
-      distance(point(firstVia), point(cell)) >= hole + holeClearance - 1e-8
-    )
-      phase++
-    return phase * size + cell
+  const drillClear = (cell: number, firstVia?: number): boolean =>
+    firstVia === undefined ||
+    distance(point(firstVia), point(cell)) >= hole + holeClearance - 1e-8
+
+  // Keep paths whose entry is still too close to drill the exit separate.
+  // The approach and exit share a layer but only the approach may enter the carrier.
+  const labelId = (
+    cell: number,
+    { phase, firstVia }: Pick<Label, "phase" | "firstVia">,
+  ): number => {
+    if (phase === "approach") return cell
+    if (phase === "exit") return 3 * size + cell
+    const canExit = firstVia !== undefined && drillClear(cell, firstVia)
+    return (canExit ? 2 : 1) * size + cell
   }
   const queue = new MinHeap<Label>(),
-    costs = new Float64Array(size * maxVias * 2)
+    costs = new Float64Array(4 * size)
   costs.fill(Infinity)
   // An owned barrel can enter the carrier without manufacturing a new via.
   for (const plane of [0, 1])
     for (const [cell, attachment] of attachments[0][plane]) {
+      const phase = plane === 0 ? "approach" : "carrier"
       const g = length(attachment)
       if (g > maxLength + 1e-8) continue
-      const id = labelId(plane, cell)
+      const id = plane * size + cell
       costs[id] = g
       queue.push({
         id,
         cell,
-        count: plane,
+        phase,
         g,
         routeLength: g,
         f: g + distance(point(cell), pads[1]),
@@ -548,13 +548,15 @@ export function* routeSurfaceBridge(
     const current = queue.pop()
     if (current.g > costs[current.id] + 1e-9) continue
     if (++expanded % 64 === 0) yield
+    const layer = planeForPhase(current.phase)
+    const goal = attachments[1][layer].get(current.cell)
     if (
-      carrierLayers.includes(current.count === 0 ? surface : bridge) &&
-      attachments[1][current.count % 2].has(current.cell)
+      goal &&
+      carrierLayers.includes(current.phase === "approach" ? surface : bridge)
     ) {
       const result = materialize(
         current,
-        attachments[1][current.count % 2].get(current.cell)!,
+        goal,
         point,
         input,
         connection,
@@ -574,15 +576,14 @@ export function* routeSurfaceBridge(
         return result
     }
     const x = current.cell % columns,
-      y = Math.floor(current.cell / columns),
-      layer = current.count % 2
+      y = Math.floor(current.cell / columns)
     for (let direction = 0; direction < directions.length; direction++) {
       const [dx, dy] = directions[direction],
         nx = x + dx,
         ny = y + dy
       if (nx < 0 || nx >= columns || ny < 0 || ny >= rows) continue
       const cell = nx + ny * columns,
-        id = labelId(current.count, cell, current.firstVia),
+        id = labelId(cell, current),
         span = step * (dx && dy ? Math.SQRT2 : 1),
         routeLength = current.routeLength + span,
         g =
@@ -590,7 +591,7 @@ export function* routeSurfaceBridge(
           span * edgeCostFactor(layer, current.cell, direction, cell)
       if (
         routeLength > maxLength + 1e-8 ||
-        !withinEscape(cell, current.count) ||
+        !withinEscape(cell, current.phase) ||
         g >= costs[id] - 1e-9 ||
         !edgeVisible(layer, current.cell, direction, cell)
       )
@@ -599,49 +600,36 @@ export function* routeSurfaceBridge(
       queue.push({
         id,
         cell,
-        count: current.count,
+        phase: current.phase,
         g,
         routeLength,
         f: g + distance(point(cell), pads[1]),
         firstVia: current.firstVia,
-        viaCells: current.viaCells,
         parent: current,
       })
     }
+    const nextPhase = current.phase === "approach" ? "carrier" : "exit"
     if (
+      current.phase !== "exit" &&
       carrierLayers.includes(bridge) &&
-      current.count < maxVias &&
-      withinEscape(current.cell, current.count + 1) &&
-      landing(current.cell) &&
-      (current.viaCells ?? []).every(
-        (cell) =>
-          distance(point(cell), point(current.cell)) >=
-          hole + holeClearance - 1e-8,
-      ) &&
-      (current.firstVia === undefined ||
-        distance(point(current.firstVia), point(current.cell)) >=
-          hole + holeClearance - 1e-8)
+      withinEscape(current.cell, nextPhase) &&
+      drillClear(current.cell, current.firstVia) &&
+      landing(current.cell)
     ) {
-      const count = current.count + 1,
-        firstVia =
-          current.count % 2 === 0
-            ? current.cell
-            : (current.firstVia ?? current.cell),
-        id = labelId(count, current.cell, firstVia),
+      const firstVia = current.phase === "approach" ? current.cell : undefined,
+        id = labelId(current.cell, { phase: nextPhase, firstVia }),
         g = current.g + viaPenalty + landingPenalty(current.cell)
       if (g < costs[id] - 1e-9) {
         costs[id] = g
         queue.push({
           id,
           cell: current.cell,
-          count,
+          phase: nextPhase,
           g,
           routeLength: current.routeLength,
           f: g + distance(point(current.cell), pads[1]),
           firstVia,
-          viaCells: [...(current.viaCells ?? []), current.cell],
           parent: current,
-          via: true,
         })
       }
     }
@@ -718,6 +706,10 @@ function surfaceSearchBounds(
   }
 }
 
+function planeForPhase(phase: BridgePhase): 0 | 1 {
+  return phase === "carrier" ? 1 : 0
+}
+
 function materialize(
   found: Label,
   goal: Point[],
@@ -740,17 +732,17 @@ function materialize(
     ...at,
     layers: undefined,
     route_type: "wire",
-    layer: layers[chain[0].count % 2],
+    layer: layers[planeForPhase(chain[0].phase)],
     width,
   }))
   for (const label of chain.slice(1)) {
     const at = point(label.cell),
-      layer = layers[label.count % 2]
-    if (label.via)
+      layer = layers[planeForPhase(label.phase)]
+    if (label.parent && label.phase !== label.parent.phase)
       route.push({
         ...at,
         route_type: "via",
-        from_layer: layers[(label.count - 1) % 2],
+        from_layer: layers[planeForPhase(label.parent.phase)],
         to_layer: layer,
         layers: physical,
         via_diameter: diameter,
@@ -763,7 +755,7 @@ function materialize(
       ...at,
       layers: undefined,
       route_type: "wire" as const,
-      layer: layers[found.count % 2],
+      layer: layers[planeForPhase(found.phase)],
       width,
     })),
   )
@@ -891,8 +883,7 @@ function materialize(
   const startsOnBridge = (route[0] as Wire).layer === layers[1]
   const endsOnBridge = (route.at(-1)! as Wire).layer === layers[1]
   if (vias.length % 2 !== Number(startsOnBridge !== endsOnBridge)) return null
-  // Check every manufactured barrel, including later transitions within the
-  // target-owned approach, rather than only the two carrier handoffs.
+  // Verify the manufactured handoffs against continuous drill geometry.
   if (
     vias.some((via, index) =>
       vias

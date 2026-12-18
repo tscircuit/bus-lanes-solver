@@ -464,9 +464,6 @@ test("bridge raster budgets permit a bounded finer grid and reject invalid searc
     { maxGridCells: Infinity },
     { maxGridCells: 3 },
     { maxGridCells: 4.5 },
-    { maxVias: 0 },
-    { maxVias: 3 },
-    { maxVias: Infinity },
   ]) {
     const input = fixture(),
       original = structuredClone(input),
