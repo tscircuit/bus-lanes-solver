@@ -17,15 +17,14 @@ const tolerance = 1e-6
 /** Offsetting one complete spine enforces both via rows, uniform pitch
  * through each bend and consistent pin order, in board-space mm. */
 function bankIsOrdered(
-  { bank, bus }: { bank: BusBank; bus: Bus },
+  bank: BusBank,
   byName: ReadonlyMap<ConnectionName, Trace>,
 ): boolean {
   let spine: Point[] | undefined
   let pitch: number | undefined
   let layer: string | undefined
   let viaCount: number | undefined
-  const canTune = bus.minLength !== undefined || bus.maxLengthSkew !== undefined
-  for (const [index, { connection, from, to }] of bank.pins.entries()) {
+  for (const [index, { connection, from }] of bank.pins.entries()) {
     const trace = byName.get(connection.name)
     if (!trace?.route.length) return false
     let route = trace.route
@@ -50,14 +49,6 @@ function bankIsOrdered(
       return false
     const path = simplify(route)
     if (path.length < 2) return false
-    // Planar length tuning adds bends only where needed. Check that the
-    // receivers stay in pin order, without requiring identical bends.
-    if (viaCount === 0 && canTune) {
-      const previous = bank.pins[index - 1]
-      if (previous && to[bank.across] < previous.to[bank.across] - tolerance)
-        return false
-      continue
-    }
     if (!spine) {
       spine = path
       continue
@@ -78,6 +69,43 @@ function bankIsOrdered(
   return true
 }
 
+/** Without a via row, the pin pitches may differ. The receivers must keep
+ * their order and each approach must stay between its own two pin positions.
+ * Only a signal that needs length tuning may leave that interval. */
+function planarBankIsOrdered({
+  bank,
+  buses,
+  byName,
+}: {
+  bank: BusBank
+  buses: Bus[]
+  byName: ReadonlyMap<ConnectionName, Trace>
+}): boolean {
+  const { pins, across } = bank
+  const tuned = new Set(
+    buses
+      .filter(
+        (bus) => bus.minLength !== undefined || bus.maxLengthSkew !== undefined,
+      )
+      .flatMap((bus) => bus.connectionNames),
+  )
+  let previous = -Infinity
+  for (const { connection, from, to } of pins) {
+    if (to[across] < previous - tolerance) return false
+    previous = to[across]
+    const trace = byName.get(connection.name)
+    if (!trace || trace.route.length < 2) return false
+    const low = Math.min(from[across], to[across]) - tolerance
+    const high = Math.max(from[across], to[across]) + tolerance
+    for (const p of trace.route) {
+      if (p.route_type !== "wire" || p.layer !== from.layer) return false
+      if (!tuned.has(connection.name) && (p[across] < low || p[across] > high))
+        return false
+    }
+  }
+  return true
+}
+
 // Simplifying one conductor at a time can move its bends off a shared spine.
 export function orderedBankMembers(
   input: SimpleRouteJson,
@@ -92,7 +120,7 @@ export function orderedBankMembers(
     const bank = getBusBank(
       input.connections.filter((c) => bus.connectionNames.includes(c.name)),
     )
-    if (!bank || !bankIsOrdered({ bank, bus }, byName)) continue
+    if (!bank || !bankIsOrdered(bank, byName)) continue
     for (const pin of bank.pins) ordered.add(pin.connection.name)
   }
   return ordered
@@ -160,7 +188,10 @@ export function busLaneViolation(
       bank.pins.every(({ connection }) => joinsSuppliedVia(input, connection))
     )
       continue
-    if (!bankIsOrdered({ bank, bus }, byName))
+    if (
+      !bankIsOrdered(bank, byName) &&
+      !planarBankIsOrdered({ bank, buses, byName })
+    )
       return `Bus ${bus.busId}: no parallel lane corridor`
   }
 }
