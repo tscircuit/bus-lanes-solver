@@ -1,5 +1,7 @@
 import { analyzePcbStyle } from "@tscircuit/circuit-json-pcb-style-analysis/analysis"
 import type { CircuitJson } from "circuit-json"
+import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
+import { generatedTraceTerminalViasAreClear } from "./terminal-via-clearance"
 import { pairCouplingReports } from "./pair-coupling"
 import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
 import { distance, length, simplify } from "./geometry"
@@ -194,7 +196,12 @@ export function simplifyCompletedPairApproaches(
         )
           continue
         const candidate = simplifyPairApproach(input, result, trace, from, to)
-        if (!candidate) continue
+        if (
+          !candidate ||
+          !joinedSignalGeometryIsValid({ input, trace: candidate }) ||
+          !generatedTraceTerminalViasAreClear(input, candidate)
+        )
+          continue
         const trial = result.with(traceIndex, candidate)
         if (
           pairCouplingReports(pairInput, trial).some((r) => !r.matched) ||

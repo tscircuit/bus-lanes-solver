@@ -504,6 +504,17 @@ export class BusLanesPipelineSolver extends BaseSolver {
   }
 
   private finishSolved(): void {
+    if (this.options.smoothTuning)
+      this.traces = simplifyCompletedPairApproaches(
+        {
+          ...this.input,
+          traces: [
+            ...(this.input.traces ?? []),
+            ...(this.nextRequestPlannedRoute?.traces ?? []),
+          ],
+        },
+        this.traces,
+      )
     this.nextRequestPlanning = undefined
     this.solved = true
     this.failed = false
@@ -807,27 +818,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
   getConstructorParams() {
     return [this.suppliedInput, this.options]
   }
-  private completedOutputTraces?: Trace[]
   getOutput() {
     if (!this.solved)
       throw Error(this.error ?? "Bus lane pipeline is not solved")
     return {
       ...this.input,
-      traces: [
-        ...(this.input.traces ?? []),
-        ...(this.completedOutputTraces ??= this.options.smoothTuning
-          ? simplifyCompletedPairApproaches(
-              {
-                ...this.input,
-                traces: [
-                  ...(this.input.traces ?? []),
-                  ...(this.nextRequestPlannedRoute?.traces ?? []),
-                ],
-              },
-              this.traces,
-            )
-          : this.traces),
-      ],
+      traces: [...(this.input.traces ?? []), ...this.traces],
     }
   }
   tryFinalAcceptance() {
