@@ -4,6 +4,7 @@ import type { BusBank } from "./get-bus-bank"
 import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { bankViaClearance } from "./project-bus-bank"
 import {
+  getGridStep,
   projectViaRows,
   type Pad,
   type RowFrame,
@@ -163,16 +164,8 @@ function* rowsForFrame(
   for (const offset of offsets) yield* projectViaRows(offset, frame)
 }
 
-export function* findViaRows(
-  {
-    side,
-    extensions,
-    shifts,
-  }: { side: "from" | "to"; extensions: number[]; shifts: number[] },
-  ctx: BankContext,
-): Generator<void, ViaRow[]> {
-  const { pins, input, copper, width } = ctx
-  const index = new CopperIndex(copper)
+function rowPads(side: "from" | "to", ctx: BankContext): Pad[] {
+  const { pins, input } = ctx
   const pads: Pad[] = []
   for (const pin of pins) {
     const owners = getConnectionCopperOwners({
@@ -183,6 +176,32 @@ export function* findViaRows(
     if (!pad) return []
     pads.push(pad)
   }
+  return pads
+}
+
+export function getGridPitches(ctx: BankContext): Set<number> {
+  const pitches = new Set<number>()
+  for (const side of ["from", "to"] as const) {
+    const step = getGridStep(rowPads(side, ctx))
+    if (!step) continue
+    const pitch = Math.hypot(step.x, step.y)
+    if (pitch > ctx.pitch) pitches.add(pitch)
+  }
+  return pitches
+}
+
+export function* findViaRows(
+  {
+    side,
+    extensions,
+    shifts,
+  }: { side: "from" | "to"; extensions: number[]; shifts: number[] },
+  ctx: BankContext,
+): Generator<void, ViaRow[]> {
+  const { pins, input, copper, width } = ctx
+  const index = new CopperIndex(copper)
+  const pads = rowPads(side, ctx)
+  if (!pads.length) return []
   const scenes = pins.map(
     (pin) => new VectorScene(input, pin.connection, width, copper),
   )
