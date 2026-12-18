@@ -297,6 +297,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
               continue
             }
             const complete = view.join(carriers)
+            if (busLaneViolation(this.input, complete)) continue
             const after = signalEnvelope(complete)
             if (
               !Number.isFinite(after.areaMm2) ||
@@ -403,6 +404,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
           )) {
             if (carriers) {
               const complete = view.join(carriers)
+              if (busLaneViolation(this.input, complete)) continue
               if (
                 complete.some(
                   (trace) =>

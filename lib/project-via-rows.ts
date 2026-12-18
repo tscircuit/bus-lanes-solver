@@ -106,6 +106,37 @@ function straightRow(
   return viaRow({ paths, extension, straight: true }, frame)
 }
 
+// A wide header may not have room for a full diagonal fan before the
+// first obstruction. Nest the bends one pitch apart, inside out.
+function foldedHeader(
+  { center, extension }: { center: number; extension: number },
+  frame: RowFrame,
+): ViaRow | undefined {
+  const { pads, pitch } = frame
+  const middle = (pads.length - 1) / 2
+  const paths: Point[][] = []
+  for (const [i, pad] of pads.entries()) {
+    if (Math.abs(pad.x - pads[0].x) > 1e-6) return
+    const target = center + (i - middle) * pitch
+    const shift = target - pad.y
+    if (Math.abs(shift) < 1e-6) {
+      paths.push([pad])
+      continue
+    }
+    const direction = Math.sign(middle - i)
+    if (direction * shift < 2 * pitch) return
+    const x = pad.x + pad.reach + (Math.ceil(Math.abs(i - middle)) - 1) * pitch
+    paths.push([
+      pad,
+      { x, y: pad.y },
+      { x: x + pitch, y: pad.y + direction * pitch },
+      { x: x + pitch, y: target - direction * pitch },
+      { x: x + 2 * pitch, y: target },
+    ])
+  }
+  return viaRow({ paths, extension }, frame)
+}
+
 // A common diagonal turns a row or joins two adjacent package faces.
 // Parallel 45-degree lines require sqrt(2) times the normal pitch.
 function bentRow(
@@ -263,6 +294,10 @@ export function* projectViaRows(
   if (shift) return
   const across = pads.every((p) => p.axis === "y")
   const header = pads.every((p) => !p.axis)
+  if (header) {
+    const row = foldedHeader({ center, extension }, frame)
+    if (row) yield row
+  }
   const corner = !across && pads.some((p) => p.axis === "y")
   const gaps = [
     tracePitch,
