@@ -19,7 +19,11 @@ import {
   type LandingChoice,
   landingChoices,
 } from "./shared-landing-candidates"
-import { adjacentLandings, rankedLandings } from "./shared-landing-layouts"
+import {
+  adjacentLandings,
+  cost,
+  rankedLandings,
+} from "./shared-landing-layouts"
 import type {
   ConnectionName,
   PcbPortId,
@@ -51,6 +55,31 @@ function allBanksAreValid({
   return validateBoardBranches(input, traces)
 }
 
+interface SurfaceBudget {
+  passes: number
+  expansions: number
+  fromPads: boolean
+}
+
+interface SurfaceTrial extends SurfaceBudget {
+  conflicts: number
+}
+
+// Bound both the number of negotiation passes and the work per layout.
+// Reserve the larger search for the most promising via rows.
+const moveOne = {
+  screen: { passes: 24, expansions: 300_000, fromPads: false },
+  route: { passes: 65, expansions: 1_250_000, fromPads: false },
+  layouts: 4,
+  alternatives: 20,
+}
+const moveTwo = {
+  screen: { passes: 24, expansions: 600_000, fromPads: true },
+  route: { passes: 100, expansions: 5_000_000, fromPads: true },
+  layouts: 2,
+  alternatives: 6,
+}
+
 function* connectLandings({
   choices,
   search,
@@ -59,7 +88,7 @@ function* connectLandings({
 }: {
   choices: LandingChoice[]
   search: BranchSearch
-  trial: { passes: number; conflicts: number }
+  trial: SurfaceTrial
   owners: Map<ConnectionName, NetId>
 }): Generator<void, PlacedBank[] | undefined> {
   const { grid } = search
@@ -76,7 +105,7 @@ function* connectLandings({
         grid,
         site: grid.cell(site),
         pad,
-        fromVia: choices.length > 2,
+        fromVia: !trial.fromPads,
         id,
       })
       const tree = groups.get(id) ?? end
@@ -88,21 +117,16 @@ function* connectLandings({
       legs.set(escape, { tree, index: tree.branches.length - 1 })
     }
   }
-  const pair = choices.length === 2
-  // Screen many alternate layouts cheaply before giving the best ones
-  // the full surface negotiation budget.
-  let expansionLimit = 1_250_000
-  if (pair) expansionLimit = 1_750_000
-  else if (trial.passes <= 24) expansionLimit = 300_000
+  const fromPads = trial.fromPads
   const trees = [...groups.values()]
-  if (pair) trees.reverse()
+  if (fromPads) trees.reverse()
   if (
     !(yield* negotiateSurface({
       trees,
       search,
-      reverse: pair,
+      reverse: fromPads,
       trial,
-      expansionLimit,
+      expansionLimit: trial.expansions,
     }))
   )
     return
@@ -113,7 +137,7 @@ function* connectLandings({
       const escape = escapes[2 * i + 1]
       const { tree, index } = legs.get(escape)!
       const route = tree.routes[index].path
-      const approach = surfacePath(grid, pair ? route : route.toReversed())
+      const approach = surfacePath(grid, fromPads ? route : route.toReversed())
       const points = simplify(padApproach(approach, pad))
       const wire = escape.route[0] as Wire
       escapes[2 * i + 1] = {
@@ -129,6 +153,29 @@ function* connectLandings({
   return result
 }
 
+function* tryLayout(
+  { choices, trial }: { choices: LandingChoice[]; trial: SurfaceTrial },
+  {
+    search,
+    blocked,
+    owners,
+    input,
+    fixed,
+  }: {
+    search: BranchSearch
+    blocked: BoardGrid["blocked"]
+    owners: Map<ConnectionName, NetId>
+    input: SimpleRouteJson
+    fixed: PlacedBank[]
+  },
+): Generator<void, PlacedBank[] | undefined> {
+  search.grid.blocked.set(blocked)
+  const solved = yield* connectLandings({ choices, trial, search, owners })
+  if (!solved) return
+  const placed = [...fixed, ...solved]
+  if (allBanksAreValid({ input, placed })) return placed
+}
+
 // A blocked bank can share a ball grid with a previously completed bank.
 // Keep each trunk intact during the surface search. The final check also
 // includes the banks outside the search window.
@@ -136,18 +183,23 @@ export function* retrySharedLanding({
   request,
   input,
   placed,
+  pending = [],
 }: {
   request: SimpleRouteJson
   input: SimpleRouteJson
   placed: PlacedBank[]
+  pending?: SimpleRouteJson[]
 }): Generator<void, PlacedBank[] | undefined> {
   if (
-    placed.length + 1 !== input.buses?.length ||
+    pending.length > 1 ||
+    placed.length + pending.length + 1 !== input.buses?.length ||
     !input.minViaPadDiameter ||
     !input.defaultObstacleMargin
   )
     return
-  const targets = request.connections.map((c) => c.pointsToConnect[1])
+  const targets = [request, ...pending]
+    .flatMap((r) => r.connections)
+    .map((c) => c.pointsToConnect[1])
   const radius = 8 * input.minViaPadDiameter
   const near = [...nearbyBanks({ request, placed })].at(-1) ?? []
   const moving = near
@@ -159,7 +211,10 @@ export function* retrySharedLanding({
     )
   if (!moving.length) return
   const fixed = placed.filter((b) => !moving.includes(b))
-  const group = [request, ...moving.map((b) => b.request)]
+  const open = [request, ...pending]
+  if (pending.length && moving.length !== 1) return
+  open.sort((a, b) => a.connections.length - b.connections.length)
+  const group = [...open, ...moving.map((b) => b.request)]
   const pads = group.flatMap((r) =>
     r.connections.map((c) => c.pointsToConnect[1]),
   )
@@ -206,6 +261,7 @@ export function* retrySharedLanding({
   for (const t of traces) grid.reserveTrace(t, -1)
   const blocked = grid.blocked.slice()
   const search = new BranchSearch(grid)
+  const twoOpen = pending.length === 1
   const pools: LandingChoice[][] = []
   for (const bank of group) {
     const existing = sharedPadTraces({
@@ -217,47 +273,87 @@ export function* retrySharedLanding({
       input: { ...bank, traces: existing },
       request: bank,
       lattice,
-      aligned: bank === request,
+      aligned: bank === open[0],
+      staggeredLanding: twoOpen,
     })
     if (!options.length) return
     pools.push(options)
   }
+  const context = { blocked, search, owners, input, fixed }
   if (pools.length === 2) {
     const layouts = yield* adjacentLandings(pools)
     for (const { choices } of layouts) {
-      const trial = { passes: 82, conflicts: Infinity }
-      grid.blocked.set(blocked)
-      const solved = yield* connectLandings({ choices, trial, search, owners })
-      if (solved && allBanksAreValid({ input, placed: [...fixed, ...solved] }))
-        return [...fixed, ...solved]
+      const trial = {
+        passes: 82,
+        expansions: 1_750_000,
+        fromPads: true,
+        conflicts: Infinity,
+      }
+      const plan = yield* tryLayout({ choices, trial }, context)
+      if (plan) return plan
     }
     return
   }
-  // Screen distinct pairs of neighboring trunks first. Revisit the open
-  // bank's position only for the layouts with the fewest conflicts.
-  const layouts = yield* rankedLandings(pools)
+
+  // Score each pair of neighboring trunks once. Explore different positions
+  // of the open bank only for the pairs with the fewest surface conflicts.
+  const budget = twoOpen ? moveTwo : moveOne
+  const layouts = yield* rankedLandings(pools, twoOpen)
   const scores = []
   for (const layout of layouts) {
-    const trial = { passes: 24, conflicts: Infinity }
-    grid.blocked.set(blocked)
-    const solved = yield* connectLandings({
-      choices: layout[0].choices,
-      trial,
-      search,
-      owners,
-    })
-    if (solved && allBanksAreValid({ input, placed: [...fixed, ...solved] }))
-      return [...fixed, ...solved]
+    const trial = { ...budget.screen, conflicts: Infinity }
+    const plan = yield* tryLayout(
+      { choices: layout[0].choices, trial },
+      context,
+    )
+    if (plan) return plan
     scores.push({ layout, score: trial.conflicts })
   }
-  const shortlist = scores.sort((a, b) => a.score - b.score).slice(0, 4)
+
+  const shortlist = scores
+    .sort((a, b) => a.score - b.score)
+    .slice(0, budget.layouts)
+  let closest: LandingChoice[] | undefined
+  let conflicts = Infinity
   for (const { layout } of shortlist) {
-    for (const { choices } of layout) {
-      grid.blocked.set(blocked)
-      const trial = { passes: 65, conflicts: Infinity }
-      const solved = yield* connectLandings({ choices, trial, search, owners })
-      if (solved && allBanksAreValid({ input, placed: [...fixed, ...solved] }))
-        return [...fixed, ...solved]
+    for (const { choices } of layout.slice(0, budget.alternatives)) {
+      const trial = { ...budget.route, conflicts: Infinity }
+      const plan = yield* tryLayout({ choices, trial }, context)
+      if (plan) return plan
+      if (trial.conflicts >= conflicts) continue
+      conflicts = trial.conflicts
+      closest = choices
     }
+  }
+
+  // Keep the two incoming rows in place while shifting the existing row.
+  if (!twoOpen || !closest) return
+  const [left, right, refine] = closest
+  const bank = refine.request
+  const existing = sharedPadTraces({
+    request: bank,
+    connections: fixed.flatMap((b) => b.request.connections),
+    traces,
+  })
+  const options = yield* landingChoices({
+    request: bank,
+    input: { ...bank, traces: existing },
+    lattice,
+    aligned: false,
+    staggeredLanding: true,
+    refine,
+  })
+  for (const replacement of options) {
+    if (!Number.isFinite(cost(left, replacement) + cost(right, replacement)))
+      continue
+    const choices = [left, right, replacement]
+    const trial = {
+      passes: 90,
+      conflicts: Infinity,
+      fromPads: true,
+      expansions: 2_400_000,
+    }
+    const plan = yield* tryLayout({ choices, trial }, context)
+    if (plan) return plan
   }
 }
