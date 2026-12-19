@@ -266,10 +266,12 @@ export function* negotiateSurface({
   search,
   trees,
   reverse,
+  expansionLimit,
 }: {
   search: BranchSearch
   trees: Tree[]
   reverse: boolean
+  expansionLimit?: number
 }): Generator<void, boolean> {
   const phase: Phase = {
     passes: 45,
@@ -293,7 +295,7 @@ export function* negotiateSurface({
   search.finishing = false
   // Share the surface search budget across the bank. A crowded landing
   // should not spend one complete grid walk per lane on every retry.
-  search.remainingExpansions = phase.passes * search.grid.area
+  search.remainingExpansions = expansionLimit ?? phase.passes * search.grid.area
   if (!(yield* negotiate({ search, trees, phase }))) return false
   search.remainingExpansions = Infinity
   search.history.fill(0)

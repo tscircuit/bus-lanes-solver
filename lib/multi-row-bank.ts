@@ -471,7 +471,7 @@ export function* surfaceEscapes({
 
 // The branch search works in cells. Rejoin the real pad center with a
 // 45° lead into the first grid segment, keeping its heading and via fixed.
-function padApproach(path: Point[], pad: Point): Point[] {
+export function padApproach(path: Point[], pad: Point): Point[] {
   const [start, next] = path
   if (!next || distance(start, pad) < 1e-7) return path
   const dx = Math.sign(next.x - start.x)
