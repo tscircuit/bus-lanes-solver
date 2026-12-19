@@ -99,16 +99,65 @@ function* joinLegs({
   }
 }
 
+function* corridorLegs({
+  start,
+  end,
+  pitch,
+  radius,
+  wrapsRow,
+  allowReturn,
+}: {
+  start: number
+  end: number
+  pitch: number
+  radius: number
+  wrapsRow?: boolean
+  allowReturn?: boolean
+}): Generator<Bend[]> {
+  const stub = pitch / 8
+  // Shift half a pitch into the channel before a wrapped via row.
+  if (start === end && wrapsRow) {
+    for (const turn of [-1, 1]) {
+      const legs = minimumRuns({
+        start,
+        turns: [turn, -turn, turn, -turn],
+        pitch: stub,
+        radius,
+      })
+      legs[3].run = pitch / Math.SQRT2
+      yield legs
+    }
+  }
+  for (const sequence of turns(start, end))
+    yield minimumRuns({ start, turns: sequence, pitch, radius })
+
+  // A perpendicular bank can turn 270° around the package instead of
+  // crossing its center. Separate the parallel legs by one pitch.
+  const delta = (end - start + 8) % 8
+  if (!allowReturn || (delta !== 2 && delta !== 6)) return
+  const turnsAroundGrid = Array(6).fill(delta === 2 ? -1 : 1)
+  const legs = minimumRuns({
+    start,
+    turns: turnsAroundGrid,
+    pitch: stub,
+    radius,
+  })
+  legs[2].run += pitch - 2 * stub
+  yield legs
+}
+
 export function* directCorridors({
   launch,
   landing,
   pitch,
   radius,
+  allowReturn,
 }: {
   launch: ViaRow
   landing: ViaRow
   pitch: number
   radius: number
+  allowReturn?: boolean
 }): Generator<Corridor> {
   for (const reverse of [0, 4]) {
     const start = (launch.heading + reverse) % 8,
@@ -130,8 +179,14 @@ export function* directCorridors({
           sign: reverse ? -1 : 1,
         }
     }
-    for (const sequence of turns(start, end)) {
-      const legs = minimumRuns({ start, turns: sequence, pitch, radius })
+    for (const legs of corridorLegs({
+      start,
+      end,
+      pitch,
+      radius,
+      wrapsRow: landing.wrapsRow,
+      allowReturn,
+    })) {
       for (const path of joinLegs({
         start: launch.center,
         end: landing.center,

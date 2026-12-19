@@ -1,13 +1,19 @@
 import { directCorridors, type Corridor } from "./bus-corridor"
 import { offsetPath } from "./coupled-pair-routing"
 import { length } from "./geometry"
-import { findViaRows, getGridPitches, type BankContext } from "./find-via-rows"
+import {
+  findViaRows,
+  getGridPitches,
+  rowPads,
+  type BankContext,
+} from "./find-via-rows"
 import { getBusBank } from "./get-bus-bank"
 import { bankViaClearance, type BankLane } from "./project-bus-bank"
-import type { ViaRow } from "./project-via-rows"
+import { blockedSiteCost, getGridDrillSites } from "./grid-drill-sites"
+import { getGridStep, wrappedGridStep, type ViaRow } from "./project-via-rows"
 import { signalWidth } from "./repair-bus-dogbones"
 import { searchBusCorridor } from "./search-bus-corridor"
-import type { SimpleRouteJson } from "./types"
+import type { Point, SimpleRouteJson } from "./types"
 import { fixedCopper, VectorScene } from "./vector-scene"
 
 interface Candidate {
@@ -42,16 +48,17 @@ interface Endpoints {
   launches: ViaRow[]
   landings: ViaRow[]
   radius: number
+  allowReturn: boolean
 }
 
 function* directPaths(
-  { launches, landings, radius }: Endpoints,
+  { launches, landings, radius, allowReturn }: Endpoints,
   pitch: number,
 ): Generator<Corridor | undefined> {
   for (const launch of launches) {
     yield
     for (const landing of landings)
-      yield* directCorridors({ launch, landing, pitch, radius })
+      yield* directCorridors({ launch, landing, pitch, radius, allowReturn })
   }
 }
 
@@ -60,10 +67,12 @@ function* rankCorridors(
     paths,
     scene,
     preferFacing,
+    sites,
   }: {
     paths: Generator<Corridor | undefined>
     scene: VectorScene
     preferFacing: boolean
+    sites: Point[]
   },
   ctx: BankContext,
 ): Generator<void, Candidate[]> {
@@ -95,7 +104,8 @@ function* rankCorridors(
         length(lane.launch) + length(lane.carrier) + length(lane.landing),
     )
     const spread = Math.max(...lengths) - Math.min(...lengths)
-    const score = cost + spread / ctx.pins.length
+    const score =
+      cost + spread / ctx.pins.length + blockedSiteCost({ sites, lanes }, ctx)
     candidates.push({ lanes, facing, score })
     candidates.sort(
       (a, b) => Number(b.facing) - Number(a.facing) || a.score - b.score,
@@ -142,6 +152,22 @@ export function* routeBusBank(
     yield* routeAtPitch({ ...ctx, pitch })
 }
 
+function gridApproach(ctx: BankContext): {
+  sites: Point[]
+  allowReturn: boolean
+} {
+  const pads = rowPads("to", ctx)
+  const wrap = wrappedGridStep(pads)
+  const step = getGridStep(pads) ?? wrap
+  const direct = { sites: [], allowReturn: false }
+  if (!step || Math.abs(Math.hypot(step.x, step.y) - ctx.pitch) > 1e-6)
+    return direct
+  const header = getGridStep(rowPads("from", ctx))
+  if (!header && !wrap) return direct
+  const sites = getGridDrillSites(ctx)
+  return { sites, allowReturn: !!header && sites.length > 0 }
+}
+
 function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
   const { input, pitch, pins, copper, width } = ctx
   const radius = (pitch * (pins.length - 1)) / 2
@@ -154,11 +180,21 @@ function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
   const shifts = [-1, 1].flatMap((sign) =>
     [0.5, 0.75, 1].map((scale) => sign * radius * scale),
   )
+  const { sites, allowReturn } = gridApproach(ctx)
+  if (allowReturn && width > 0) {
+    // Fit a folded launch between adjacent escape channels.
+    for (let i = 1; i < 10; i++) nearby.push((i * pitch) / 10)
+    const increment = Math.max(width / 2, pitch / 16)
+    for (let i = 1; i <= 8; i++) shifts.push(-i * increment, i * increment)
+  }
   const reach = Array.from({ length: 13 }, (_, i) => i * 5 * pitch)
   for (const mode of ["near", "shift", "search"]) {
+    if (allowReturn && mode === "shift") continue
     const extensions = mode === "search" ? reach : nearby
+    let offsets = mode === "shift" ? shifts : [0]
+    if (allowReturn && mode === "near") offsets = [0, ...shifts]
     const launches = yield* findViaRows(
-      { side: "from", extensions, shifts: mode === "shift" ? shifts : [0] },
+      { side: "from", extensions, shifts: offsets },
       ctx,
     )
     if (!launches.length) continue
@@ -167,7 +203,7 @@ function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
       ctx,
     )
     if (!landings.length) continue
-    const ends = { launches, landings, radius }
+    const ends = { launches, landings, radius, allowReturn }
     const paths =
       mode === "search"
         ? searchBusCorridor({
@@ -178,7 +214,7 @@ function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
           })
         : directPaths(ends, pitch)
     const candidates = yield* rankCorridors(
-      { paths, scene, preferFacing: mode !== "search" },
+      { paths, scene, sites, preferFacing: mode !== "search" },
       ctx,
     )
     for (const candidate of candidates) yield candidate.lanes
