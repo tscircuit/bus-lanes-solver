@@ -1,4 +1,9 @@
-import { gridBanks, surfaceEscapes, type GridBank } from "./multi-row-bank"
+import {
+  edgePitches,
+  gridBanks,
+  surfaceEscapes,
+  type GridBank,
+} from "./multi-row-bank"
 import { directCorridors, type Corridor } from "./bus-corridor"
 import { offsetPath } from "./coupled-pair-routing"
 import { length } from "./geometry"
@@ -155,12 +160,20 @@ function getBankContext(input: SimpleRouteJson): BankContext | undefined {
 export function* routeBusBank({
   input,
   reserveBanks,
+  retry,
 }: {
   input: SimpleRouteJson
   reserveBanks: boolean
+  retry?: "shared" | "wider"
 }): Generator<BankLane[] | void> {
   const ctx = getBankContext(input)
   if (!ctx) return
+  if (retry) ctx.repacking = true
+  if (retry === "wider") {
+    const wider = [...edgePitches(ctx)][1]
+    if (!wider) return
+    ctx.pitch = wider
+  }
   yield* routeAtPitch(ctx)
   // A row of BGA pads may only have drill clearance between the balls.
   // Keep both via rows at that pitch so the lanes can still turn together.
