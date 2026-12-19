@@ -75,8 +75,14 @@ export function prioritizeSharedPorts({
   moved: PlacedBank[]
 }): void {
   const ports = placedPorts(moved)
-  const shared = (request: SimpleRouteJson): number =>
-    terminals(request).filter((p) => p.pcb_port_id && ports.has(p.pcb_port_id))
-      .length
-  pending.sort((a, b) => shared(b) - shared(a))
+  pending.sort((a, b) => sharedPortCount(b, ports) - sharedPortCount(a, ports))
+}
+
+function sharedPortCount(
+  request: SimpleRouteJson,
+  ports: Set<PcbPortId>,
+): number {
+  return terminals(request).filter(
+    (pad) => pad.pcb_port_id && ports.has(pad.pcb_port_id),
+  ).length
 }
