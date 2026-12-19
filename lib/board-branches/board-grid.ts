@@ -96,6 +96,11 @@ export class BoardGrid {
     else if (this.blocked[cell] !== owner) this.blocked[cell] = -1
   }
 
+  reserveLanding({ site, owner }: { site: Cell; owner: NetId }): void {
+    const gap = (this.diameter + this.step) / 2 + this.clearance
+    for (const offset of this.offsets(gap)) this.block(site + offset, owner)
+  }
+
   private reserve(shape: Keepout, tight = false): void {
     const { minX, minY } = this.input.bounds
     const { step, clearance, diameter, width } = this

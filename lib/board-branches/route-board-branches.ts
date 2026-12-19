@@ -20,7 +20,10 @@ import {
 } from "./negotiate-branches"
 import { branchTraces } from "./branch-traces"
 
-function supportsGrid(input: SimpleRouteJson): boolean {
+export function supportsGrid(
+  input: SimpleRouteJson,
+  searchBounds = input.bounds,
+): boolean {
   const {
     bounds,
     outline,
@@ -99,8 +102,8 @@ function supportsGrid(input: SimpleRouteJson): boolean {
     return false
   // Bound the dense search workspace before allocating the three planes.
   const cells =
-    (Math.ceil((maxX - minX) / step) + 1) *
-    (Math.ceil((maxY - minY) / step) + 1)
+    (Math.ceil((searchBounds.maxX - searchBounds.minX) / step) + 1) *
+    (Math.ceil((searchBounds.maxY - searchBounds.minY) / step) + 1)
   return cells > 0 && cells <= 1_000_000
 }
 

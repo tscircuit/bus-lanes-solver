@@ -59,7 +59,7 @@ function getPad(
   }
 }
 
-function* rowFrames(pads: Pad[], ctx: BankContext): Generator<RowFrame> {
+export function* rowFrames(pads: Pad[], ctx: BankContext): Generator<RowFrame> {
   const { input, pitch, width } = ctx
   const tracePitch =
     width +
@@ -122,7 +122,7 @@ function approachesConflict(
   return false
 }
 
-function rowIsClear({
+export function rowIsClear({
   row,
   frame,
   scenes,

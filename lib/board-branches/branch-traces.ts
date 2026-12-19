@@ -86,3 +86,9 @@ export function branchTraces(
   }
   return result
 }
+
+export function surfacePath(grid: BoardGrid, path: Cell[]): Point[] {
+  const route = branchRoute(grid, path)
+  chamfer(route, { grid, junctions: new Map() })
+  return route.reverse()
+}
