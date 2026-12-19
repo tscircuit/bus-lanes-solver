@@ -31,7 +31,7 @@ function spanGrid(input: SimpleRouteJson): BoardGrid | undefined {
   return new BoardGrid({ ...input, bounds })
 }
 
-function makeEnd({
+export function makeEnd({
   grid,
   site,
   pad,

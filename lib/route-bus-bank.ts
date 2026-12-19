@@ -61,7 +61,7 @@ interface Endpoints {
   allowReturn: boolean
 }
 
-function* directPaths(
+export function* directPaths(
   { launches, landings, radius, allowReturn }: Endpoints,
   pitch: number,
 ): Generator<Corridor | undefined> {
@@ -72,7 +72,7 @@ function* directPaths(
   }
 }
 
-function* rankCorridors(
+export function* rankCorridors(
   {
     paths,
     scene,
@@ -133,7 +133,9 @@ function* rankCorridors(
   return candidates
 }
 
-function getBankContext(input: SimpleRouteJson): BankContext | undefined {
+export function getBankContext(
+  input: SimpleRouteJson,
+): BankContext | undefined {
   const width = signalWidth(input, input.connections[0])
   if (input.connections.some((c) => signalWidth(input, c) !== width)) return
   const pitch = Math.max(
@@ -197,7 +199,9 @@ export function* routeBusBank({
   }
 }
 
-function* routeMultiRowBank(bank: GridBank): Generator<BankLane[] | void> {
+export function* routeMultiRowBank(
+  bank: GridBank,
+): Generator<BankLane[] | void> {
   const { ctx } = bank
   const { input } = ctx
   // Reserve a complete parallel corridor before searching the local
@@ -217,7 +221,7 @@ function* routeMultiRowBank(bank: GridBank): Generator<BankLane[] | void> {
         launches: bank.launches,
         landings: [landing],
         radius,
-        allowReturn: ctx.slideLaunch ?? false,
+        allowReturn: !!ctx.slideLaunch && !ctx.sharedLanding,
       },
       ctx.width + bankViaClearance(input),
     )
@@ -228,9 +232,12 @@ function* routeMultiRowBank(bank: GridBank): Generator<BankLane[] | void> {
     if (!candidates.length) continue
     // Each landing needs a new surface negotiation. Apply the same
     // shortlist limit to secondary pitches with a reachable corridor.
-    if (bank.compacted && searches >= candidateLimit) return
+    if (!ctx.sharedLanding && bank.compacted && searches >= candidateLimit)
+      return
     searches++
-    const approaches = yield* surfaceEscapes({ bank, landing })
+    const approaches = ctx.sharedLanding
+      ? landing.paths
+      : yield* surfaceEscapes({ bank, landing })
     if (!approaches) continue
     for (const { lanes } of candidates)
       yield lanes.map((lane, i) => ({ ...lane, landing: approaches[i] }))
