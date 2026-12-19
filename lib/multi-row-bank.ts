@@ -281,7 +281,15 @@ function laneTrees(ctx: BankContext, grid: BoardGrid): Tree[] | undefined {
   if (!board) return
   grid.reset(board.padOwners, true)
   // An earlier bank owns both its drills and the full width of its wires.
-  for (const trace of ctx.input.traces ?? []) grid.reserveTrace(trace, -1)
+  for (const trace of ctx.input.traces ?? []) {
+    // During repacking, prior branches at a shared pad carry the
+    // current lane's name. Never apply that alias to caller-owned copper.
+    const owner =
+      ctx.repacking && trace.connection_name
+        ? board.treeByName.get(trace.connection_name)
+        : undefined
+    grid.reserveTrace(trace, owner?.id ?? -1)
+  }
   const result: Tree[] = []
   for (const pin of ctx.pins) {
     const tree = board.treeByName.get(pin.connection.name)
@@ -457,7 +465,18 @@ export function* surfaceEscapes({
   const frame = rowFrames(rowPads("to", ctx), rules).next().value!
   for (const reverse of [false, true]) {
     const order = reverse ? trees.toReversed() : trees
-    if (!(yield* negotiateSurface({ search, trees: order, reverse }))) continue
+    const expansionLimit = ctx.repacking
+      ? Math.min(100_000, grid.area * 6)
+      : undefined
+    if (
+      !(yield* negotiateSurface({
+        search,
+        trees: order,
+        reverse,
+        expansionLimit,
+      }))
+    )
+      continue
     const paths = trees.map((t, i) =>
       simplify(padApproach(surfacePath(grid, t.routes[0].path), pins[i].to)),
     )
@@ -554,7 +573,7 @@ function* edgeLandings({
 
 // A legal minimum drill pitch can leave no space between annuli. Try
 // one and two surface tracks through each gap before giving up.
-function edgePitches({ input, width, pitch }: BankContext): Set<number> {
+export function edgePitches({ input, width, pitch }: BankContext): Set<number> {
   const pitches = new Set([pitch])
   const margin = input.defaultObstacleMargin
   const via = input.minViaPadDiameter
