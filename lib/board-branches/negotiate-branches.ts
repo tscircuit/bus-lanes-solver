@@ -10,6 +10,8 @@ interface Phase {
   increase: number
   initial?: number
   reach?: number
+  ring?: number
+  refreshAll?: boolean
   refresh?: number
   release?: number
   spread?: number
@@ -103,7 +105,7 @@ class Congestion {
     const { grid } = search
     this.nearby = new Uint32Array(3 * grid.area)
     this.reach = grid.offsets(phase.reach ?? 0.82)
-    this.ring = grid.offsets(grid.diameter + grid.step / 5)
+    this.ring = grid.offsets(phase.ring ?? grid.diameter + grid.step / 5)
   }
 
   private conflict(p: number): void {
@@ -165,7 +167,10 @@ class Congestion {
     ) {
       for (const tree of trees) {
         for (const route of tree.routes) {
-          if (route.samples.some((p) => this.nearby[p] >= pass - 1))
+          if (
+            phase.refreshAll ||
+            route.samples.some((p) => this.nearby[p] >= pass - 1)
+          )
             tree.retry = route.retry = true
         }
       }
@@ -179,16 +184,15 @@ class Congestion {
 }
 
 function* negotiate({
-  board,
+  trees,
   phase,
   search,
 }: {
-  board: BoardTrees
+  trees: Tree[]
   phase: Phase
   search: BranchSearch
 }): Generator<void, boolean> {
   const tight = phase.spread !== undefined
-  reset(search, board, tight)
   search.viaLimit = phase.viaLimit
   search.heuristic = phase.heuristic
   const congestion = new Congestion(search, phase)
@@ -198,19 +202,18 @@ function* negotiate({
     search.penalty =
       (phase.initial ?? 2) +
       Math.min(pass, tight ? 70 : Infinity) * phase.increase
-    for (const tree of board.trees) {
+    for (const tree of trees) {
       if (!tree.retry) continue
       yield
       if (!search.route(tree)) return false
     }
-    const count = congestion.measure(board.trees, pass)
+    const count = congestion.measure(trees, pass)
     if (!count) return true
     if (count >= best) continue
     best = count
-    checkpoint = board.trees.map((tree) => tree.routes.slice())
+    checkpoint = trees.map((tree) => tree.routes.slice())
   }
-  for (const [index, tree] of board.trees.entries())
-    tree.routes = checkpoint[index]
+  for (const [index, tree] of trees.entries()) tree.routes = checkpoint[index]
   return false
 }
 
@@ -228,7 +231,8 @@ export function* negotiateBranches({
     ? [gridSearch, gridRelease, resolve]
     : [coarse, release, resolve]
   for (const phase of phases) {
-    if (yield* negotiate({ search, board, phase })) return search
+    reset(search, board, phase.spread !== undefined)
+    if (yield* negotiate({ search, trees: board.trees, phase })) return search
   }
   return null
 }
@@ -238,16 +242,61 @@ export function* shortenBranches(
   board: BoardTrees,
 ): Generator<void, void, void> {
   reset(search, board, true)
+  yield* shorten(search, board.trees)
+}
+
+function* shorten(search: BranchSearch, trees: Tree[]): Generator<void> {
   search.finishing = true
   search.heuristic = 1.14
   const counts = new Int16Array(search.grid.area)
   for (let round = 0; round < 2; round++) {
     let updated = false
-    for (const tree of board.trees) {
+    for (const tree of trees) {
       if (!tree.routes.length) continue
       if (search.shorten(tree, counts)) updated = true
       yield
     }
     if (!updated) break
   }
+}
+
+// Each lane owns one reserved drill. Only the surface paths may move.
+// A blocked run gets a second pass from the other end of the bank.
+export function* negotiateSurface({
+  search,
+  trees,
+  reverse,
+}: {
+  search: BranchSearch
+  trees: Tree[]
+  reverse: boolean
+}): Generator<void, boolean> {
+  const phase: Phase = {
+    passes: 45,
+    heuristic: reverse ? 1.12 : 1.32,
+    viaLimit: 0,
+    history: 3,
+    initial: 3,
+    increase: 1.4,
+    refresh: 9,
+    refreshAll: true,
+    ring: 2.5 * search.grid.step,
+    spread: 0.04,
+  }
+  for (const tree of trees) {
+    tree.retry = true
+    tree.routes = []
+  }
+  search.history.fill(0)
+  search.occupancy.fill(0)
+  search.price.fill(1)
+  search.finishing = false
+  // Share the surface search budget across the bank. A crowded landing
+  // should not spend one complete grid walk per lane on every retry.
+  search.remainingExpansions = phase.passes * search.grid.area
+  if (!(yield* negotiate({ search, trees, phase }))) return false
+  search.remainingExpansions = Infinity
+  search.history.fill(0)
+  yield* shorten(search, trees)
+  return true
 }

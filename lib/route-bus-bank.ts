@@ -1,3 +1,4 @@
+import { prepareGridBank, surfaceEscapes } from "./multi-row-bank"
 import { directCorridors, type Corridor } from "./bus-corridor"
 import { offsetPath } from "./coupled-pair-routing"
 import { length } from "./geometry"
@@ -160,6 +161,43 @@ export function* routeBusBank(
   // Keep both via rows at that pitch so the lanes can still turn together.
   for (const pitch of getGridPitches(ctx))
     yield* routeAtPitch({ ...ctx, pitch })
+  yield* routeMultiRowBank(ctx)
+}
+
+function* routeMultiRowBank(ctx: BankContext): Generator<BankLane[] | void> {
+  const { input } = ctx
+  // Reserve a complete parallel corridor before searching the local
+  // surface escapes. A drill belongs to exactly one lane for the search.
+  const bank = yield* prepareGridBank(ctx)
+  if (!bank) return
+  const { pitch } = bank.ctx
+  const scene = new VectorScene(
+    input,
+    { name: "", pointsToConnect: [{ ...ctx.pins[0].from, layer: "bottom" }] },
+    ctx.width,
+    ctx.copper,
+  )
+  const radius = (pitch * (ctx.pins.length - 1)) / 2
+  for (const landing of bank.landings) {
+    const paths = directPaths(
+      {
+        launches: bank.launches,
+        landings: [landing],
+        radius,
+        allowReturn: false,
+      },
+      ctx.width + bankViaClearance(input),
+    )
+    const candidates = yield* rankCorridors(
+      { paths, scene, sites: [], preferFacing: false },
+      bank.ctx,
+    )
+    if (!candidates.length) continue
+    const approaches = yield* surfaceEscapes({ bank, landing })
+    if (!approaches) continue
+    for (const { lanes } of candidates)
+      yield lanes.map((lane, i) => ({ ...lane, landing: approaches[i] }))
+  }
 }
 
 function gridApproach(ctx: BankContext): {

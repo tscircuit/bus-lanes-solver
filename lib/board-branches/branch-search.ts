@@ -23,6 +23,7 @@ export class BranchSearch {
   private readonly directions: number[]
   private treeId = 0
   private searchId = 0
+  remainingExpansions = Infinity
   penalty = 0
   heuristic = 1
   viaLimit = 0
@@ -146,11 +147,15 @@ export class BranchSearch {
     distance[start] = 0
     seen[start] = stamp
     viaCount[start] = 0
-    let budget = 2 * vias
+    const limit = Math.min(2 * vias, this.remainingExpansions)
+    let budget = limit
     while (heap.length && budget-- > 0) {
       heap.pop()
       const i = heap.id
-      if (tree[i] === this.treeId) return this.backtrack(i)
+      if (tree[i] === this.treeId) {
+        this.remainingExpansions -= limit - budget
+        return this.backtrack(i)
+      }
       const before = previous[i]
       const direction = i - before
       const site = i % area

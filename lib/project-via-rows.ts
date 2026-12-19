@@ -96,8 +96,20 @@ function converge(
   return viaRow({ paths: fan, extension }, frame)
 }
 
+// Spread a connector to the ball pitch with the smallest possible maximum
+// offset. A drill can land at the end of the diagonal if it clears every pad.
+export function compactFan(frame: RowFrame): ViaRow {
+  const { pads, pitch, span, viaMargin } = frame
+  const centers = pads.map((p, i) => p.y - i * pitch + span / 2)
+  const center = (Math.min(...centers) + Math.max(...centers)) / 2
+  return straightRow(
+    { center },
+    { ...frame, pads: pads.map((p) => ({ ...p, reach: p.reach - viaMargin })) },
+  )
+}
+
 function straightRow(
-  { center, extension }: { center: number; extension: number },
+  { center, extension }: { center: number; extension?: number },
   frame: RowFrame,
 ): ViaRow {
   const { pads, pitch, span } = frame
