@@ -507,8 +507,12 @@ export function padApproach(path: Point[], pad: Point): Point[] {
 
 function* launchRows(ctx: BankContext): Generator<void, ViaRow[]> {
   const { pitch } = ctx
+  const shifts = [0]
+  if (ctx.slideLaunch) {
+    for (let i = 1; i <= 4; i++) shifts.push(-i * pitch, i * pitch)
+  }
   return yield* findViaRows(
-    { side: "from", extensions: [0, pitch, 2 * pitch], shifts: [0] },
+    { side: "from", extensions: [0, pitch, 2 * pitch], shifts },
     ctx,
   )
 }
@@ -570,6 +574,11 @@ function* edgeLandings({
         (sum, [site], i) => sum + distance(site, pads[i]),
         0,
       )
+    }
+    if (ctx.slideLaunch) {
+      const source = ctx.pins[0].from
+      for (const row of rows)
+        row.length += distance(source, row.center) * pads.length
     }
     yield* rows.sort((a, b) => a.length - b.length)
   }
