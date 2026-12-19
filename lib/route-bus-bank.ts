@@ -7,6 +7,7 @@ import {
   rowPads,
   type BankContext,
 } from "./find-via-rows"
+import { routedPathIsSelfClear } from "./length-tuning"
 import { getBusBank } from "./get-bus-bank"
 import { bankViaClearance, type BankLane } from "./project-bus-bank"
 import { blockedSiteCost, getGridDrillSites } from "./grid-drill-sites"
@@ -98,7 +99,16 @@ function* rankCorridors(
       if (last.facing === facing && cost > last.score) continue
     }
     const lanes = expandCorridor(corridor, ctx)
-    if (!lanes.every((lane) => scene.pathVisible(lane.carrier))) continue
+    // Offsetting a tight return can pinch the innermost lane. Reject
+    // that corridor here while the planner can still try another one.
+    if (
+      !lanes.every(
+        ({ carrier }) =>
+          scene.pathVisible(carrier) &&
+          routedPathIsSelfClear(carrier, ctx.width / 2 + scene.margin),
+      )
+    )
+      continue
     const lengths = lanes.map(
       (lane) =>
         length(lane.launch) + length(lane.carrier) + length(lane.landing),
@@ -168,6 +178,26 @@ function gridApproach(ctx: BankContext): {
   return { sites, allowReturn: !!header && sites.length > 0 }
 }
 
+// When the BGA supplies the lane order, leave toward the other package
+// first. Crossing behind the row can block escapes from the inner balls.
+function launchRows(launches: ViaRow[], ctx: BankContext): ViaRow[][] {
+  const grid = getGridStep(rowPads("from", ctx))
+  if (!grid || Math.abs(Math.hypot(grid.x, grid.y) - ctx.pitch) > 1e-6)
+    return [launches]
+  if (getGridStep(rowPads("to", ctx))) return [launches]
+
+  const { from, to } = ctx.pins[0]
+  const axis = grid.x ? "y" : "x"
+  const facing: ViaRow[] = []
+  const opposite: ViaRow[] = []
+  for (const row of launches) {
+    const direction = row.center[axis] - from[axis]
+    if (direction * (to[axis] - from[axis]) > 0) facing.push(row)
+    else opposite.push(row)
+  }
+  return [facing, opposite].filter((rows) => rows.length)
+}
+
 function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
   const { input, pitch, pins, copper, width } = ctx
   const radius = (pitch * (pins.length - 1)) / 2
@@ -203,20 +233,27 @@ function* routeAtPitch(ctx: BankContext): Generator<BankLane[] | void> {
       ctx,
     )
     if (!landings.length) continue
-    const ends = { launches, landings, radius, allowReturn }
-    const paths =
-      mode === "search"
-        ? searchBusCorridor({
-            ...ends,
-            scene: new VectorScene(input, carrier, 2 * radius + width, copper),
-            pitch,
-            limit: 180000,
-          })
-        : directPaths(ends, pitch)
-    const candidates = yield* rankCorridors(
-      { paths, scene, sites, preferFacing: mode !== "search" },
-      ctx,
-    )
-    for (const candidate of candidates) yield candidate.lanes
+    for (const rows of launchRows(launches, ctx)) {
+      const ends = { launches: rows, landings, radius, allowReturn }
+      const paths =
+        mode === "search"
+          ? searchBusCorridor({
+              ...ends,
+              scene: new VectorScene(
+                input,
+                carrier,
+                2 * radius + width,
+                copper,
+              ),
+              pitch,
+              limit: 180000,
+            })
+          : directPaths(ends, pitch)
+      const candidates = yield* rankCorridors(
+        { paths, scene, sites, preferFacing: mode !== "search" },
+        ctx,
+      )
+      for (const candidate of candidates) yield candidate.lanes
+    }
   }
 }

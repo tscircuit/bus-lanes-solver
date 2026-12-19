@@ -385,6 +385,53 @@ function* wrappedGrid(frame: RowFrame): Generator<ViaRow> {
   yield { ...viaRow({ paths, straight: true }, frame), wrapsRow: true }
 }
 
+// Two balls on the next row can leave in opposite channels. Turn the
+// preceding row around the outside of the package instead of running
+// the two crossovers through the drill sites of every intervening ball.
+function foldedGrid(frame: RowFrame): ViaRow | undefined {
+  const { pads, pitch, tracePitch } = frame
+  if (pads.length < 4) return
+  const front = pads.slice(0, -2)
+  const [first, second] = pads.slice(-2)
+  const step = getGridStep(front)
+  const next = getGridStep([first, second])
+  if (!step || !next || distance(step, next) > 1e-6) return
+  const spacing = -step.y
+  if (spacing <= pitch || first.y <= front[0].y) return
+  if (Math.abs(front[0].x - first.x - spacing) > 1e-6) return
+
+  const half = spacing / 2
+  const viaX = front[0].x + half
+  const viaY = first.y + half
+  const paths: Point[][] = front.map((pad, index) => {
+    const lane = viaY + index * pitch
+    const exit = pad.y + half
+    // Clear the outer pad row and leave room for its escape drills.
+    const turn = pad.x + 2 * spacing + index * tracePitch
+    return [
+      pad,
+      { x: pad.x + half, y: exit },
+      { x: turn, y: exit },
+      { x: turn + tracePitch, y: exit + tracePitch },
+      { x: turn + tracePitch, y: lane - tracePitch },
+      { x: turn, y: lane },
+      { x: viaX, y: lane },
+    ]
+  })
+  for (const pad of [first, second]) {
+    const turn = pad === first ? pad.x + half : pad.x - half
+    const lane = viaY + paths.length * pitch
+    paths.push([
+      pad,
+      { x: turn, y: pad.y + half },
+      { x: turn, y: lane - tracePitch },
+      { x: turn + tracePitch, y: lane },
+      { x: viaX, y: lane },
+    ])
+  }
+  return viaRow({ paths }, frame)
+}
+
 // In this frame +Y follows the lane order. A half-pitch diagonal
 // ends in the gap between four pads on a square grid.
 function* gridDogbones(frame: RowFrame): Generator<ViaRow> {
@@ -398,6 +445,26 @@ function* gridDogbones(frame: RowFrame): Generator<ViaRow> {
       { x: x + half, y: y + offset },
     ])
     yield viaRow({ paths, straight: true }, frame)
+  }
+}
+
+function* foldedFans(center: number, frame: RowFrame): Generator<ViaRow> {
+  // A folded row may need to keep channel pitch until the last unused
+  // pad, then flare out just before the via row.
+  const { pitch, tracePitch } = frame
+  if (pitch <= 2 * tracePitch) return
+  for (let run = pitch / 2; run <= pitch + 1e-6; run += tracePitch / 2) {
+    const fan = acrossRows(
+      {
+        gap: tracePitch,
+        center,
+        outer: 0,
+        channelExtension: run,
+        extension: -pitch / 2,
+      },
+      frame,
+    )
+    if (fan) yield fan
   }
 }
 
@@ -421,6 +488,8 @@ export function* projectViaRows(
     if (!extension && !shift) {
       yield* gridDogbones(frame)
       yield* wrappedGrid(frame)
+      const fold = foldedGrid(frame)
+      if (fold) yield fold
     }
     const row = foldedHeader({ center: center + shift, extension }, frame)
     if (row) yield row
@@ -434,6 +503,8 @@ export function* projectViaRows(
     (tracePitch + pitch) / 2,
     pitch,
   ]
+  if (across && !extension && !channelExtension)
+    yield* foldedFans(center, frame)
   if (across || header) {
     for (const gap of gaps) {
       const row = acrossRows(
