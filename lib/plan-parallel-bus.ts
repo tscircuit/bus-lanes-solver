@@ -1,3 +1,4 @@
+import { sharedField, routeSharedField } from "./route-mixed-landing"
 import { sharedEdge, sharedPortPlans } from "./shared-port-rows"
 import { assembleBank, sharedPadTraces } from "./assemble-bank"
 import { bankCopper, crossingCount, relocateBusRow } from "./relocate-bus-row"
@@ -295,7 +296,10 @@ function* planInterleavedBanks(
   input: SimpleRouteJson,
   requests: SimpleRouteJson[],
 ): Generator<void, RepairedBusDogbones | undefined> {
-  const group = interleavedBanks(requests)
+  const field = sharedField(requests)
+  const group = field
+    ? [field.inner.input, field.edge.input]
+    : interleavedBanks(requests)
   if (!group) return
   const others = requests.filter((r) => !group.includes(r))
   const fieldInput = {
@@ -303,7 +307,9 @@ function* planInterleavedBanks(
     buses: group.flatMap((b) => b.buses!),
     connections: group.flatMap((b) => b.connections),
   }
-  const seed = yield* routeFieldBanks({ input: fieldInput, requests: group })
+  let seed: RepairedBusDogbones | undefined
+  if (field) seed = yield* routeSharedField({ input: fieldInput, field })
+  else seed = yield* routeFieldBanks({ input: fieldInput, requests: group })
   if (!seed || !others.length) return seed
   // Keep the shared escape intact while trying the existing bank orders.
   // Give long wide corridors the first opportunity to pass the field.

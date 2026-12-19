@@ -2,6 +2,7 @@ import type { Connection, ConnectionName, PcbPortId, Trace } from "../types"
 import type { BoardGrid, Cell, NetId } from "./board-grid"
 
 export interface Branch {
+  siblingKeepout?: Cell[]
   start: Cell
   target: Cell
   attached: Cell[]

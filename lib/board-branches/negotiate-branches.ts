@@ -293,11 +293,21 @@ export function* negotiateSurface({
   search.closedSet = Boolean(trial)
   if (trial) {
     phase.passes = trial.passes
-    phase.heuristic = reverse ? 1.55 : 1.6
-    phase.history = trial.dense ? 2 : 1.5
-    phase.initial = 4
-    phase.increase = trial.dense ? 1.5 : 0.6
     phase.trial = trial
+    // A branch that must go around its sibling drills has few exits.
+    // Discourage repeated crossings before raising the congestion penalty.
+    if (trees.some((tree) => tree.branches[0]?.siblingKeepout)) {
+      phase.history = 3.5
+      phase.refresh = 12
+      phase.spread = 0.09
+      phase.initial = 9
+      phase.increase = 0.3
+    } else {
+      phase.heuristic = reverse ? 1.55 : 1.6
+      phase.history = trial.dense ? 2 : 1.5
+      phase.initial = 4
+      phase.increase = trial.dense ? 1.5 : 0.6
+    }
   }
   for (const tree of trees) {
     tree.retry = true

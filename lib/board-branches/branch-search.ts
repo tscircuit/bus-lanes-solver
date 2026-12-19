@@ -119,7 +119,20 @@ export class BranchSearch {
     return this.finishing ? 45 : 25
   }
 
-  private find(
+  // Shared branches may overlap on the surface, but the pad owner also
+  // owns the drill reservations. Hide the other drills for this walk.
+  private find(branch: Branch, owner: NetId): BranchRoute | undefined {
+    const cells = branch.siblingKeepout
+    if (!cells) return this.walk(branch, owner)
+    for (const cell of cells) this.grid.blocked[cell] = -1
+    try {
+      return this.walk(branch, owner)
+    } finally {
+      for (const cell of cells) this.grid.blocked[cell] = owner
+    }
+  }
+
+  private walk(
     { start, target }: Branch,
     owner: NetId,
   ): BranchRoute | undefined {

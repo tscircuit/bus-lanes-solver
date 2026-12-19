@@ -159,6 +159,19 @@ export function getBankContext(
   return { input, pins, pitch, width, copper: fixedCopper(input) }
 }
 
+// Keep the ordering provided by either end of the bank while presenting
+// the package end consistently to the surface search.
+export function packageBank(input: SimpleRouteJson): BankContext | undefined {
+  const bank = getBankContext(input)
+  if (!bank) return
+  const pins = bank.pins.map(({ connection }) => ({
+    connection,
+    from: connection.pointsToConnect[0],
+    to: connection.pointsToConnect[1],
+  }))
+  return { ...bank, pins }
+}
+
 export function* routeBusBank({
   input,
   reserveBanks,

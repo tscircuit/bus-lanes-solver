@@ -1,3 +1,4 @@
+import { followFieldRun } from "./follow-field-run"
 import { turnedRuns } from "./turned-bus-runs"
 import { assembleBank } from "./assemble-bank"
 import { offsetPath } from "./coupled-pair-routing"
@@ -8,7 +9,7 @@ import { bankViaClearance } from "./project-bus-bank"
 import type { ViaRow } from "./project-via-rows"
 import { directPaths, rankCorridors } from "./route-bus-bank"
 import { meanPoint, routeSites, siteSearch } from "./route-site-row"
-import type { Point } from "./types"
+import type { Point, Trace } from "./types"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import { VectorScene } from "./vector-scene"
 
@@ -101,6 +102,8 @@ interface FieldEnd {
   bank: BankContext
   sites: Point[]
   approaches: Point[][]
+  track?: Trace
+  outward?: boolean
   bend?: boolean
   launch?: Point[][]
   reserved: Point[]
@@ -110,7 +113,9 @@ export function* extendFieldRow({
   sites,
   approaches,
   reserved,
+  track,
   bend,
+  outward,
   launch,
 }: FieldEnd): Generator<void, RepairedBusDogbones | undefined> {
   const { input, pitch, pins, width } = bank
@@ -129,8 +134,13 @@ export function* extendFieldRow({
       })),
     ],
   )
+  if (track) {
+    const runs = followFieldRun({ bank, sites, track })
+    const plan = yield* connectRuns({ bank, approaches, scene, runs, limit: 6 })
+    if (plan) return plan
+  }
   if (bend) {
-    const runs = turnedRuns({ bank, sites, launch })
+    const runs = turnedRuns({ bank, sites, launch, outward })
     const plan = yield* connectRuns({ bank, approaches, scene, runs, limit: 6 })
     if (plan) return plan
   }

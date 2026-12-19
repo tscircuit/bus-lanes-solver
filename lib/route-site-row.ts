@@ -1,5 +1,5 @@
 import type { Tree } from "./board-branches/connection-trees"
-import { BoardGrid } from "./board-branches/board-grid"
+import { BoardGrid, type Cell } from "./board-branches/board-grid"
 import { BranchSearch } from "./board-branches/branch-search"
 import { surfacePath } from "./board-branches/branch-traces"
 import { negotiateSurface } from "./board-branches/negotiate-branches"
@@ -66,6 +66,29 @@ export interface SiteSearch {
   fixed: Int32Array
   pads: Terminal[]
 }
+// Same-pad wires may share copper. When walking from a via to that pad,
+// only the branch starting at that via may pass over its drill.
+function reserveSiblingDrills({
+  tree,
+  grid,
+}: {
+  tree: Tree
+  grid: BoardGrid
+}): void {
+  const offsets = grid.offsets((grid.step + grid.diameter) / 2 + grid.clearance)
+  for (const branch of tree.branches) {
+    const cells = new Set<Cell>()
+    for (const other of tree.branches) {
+      if (other === branch) continue
+      for (const offset of offsets) {
+        const cell = other.start + offset
+        if (grid.blocked[cell] === tree.id) cells.add(cell)
+      }
+    }
+    branch.siblingKeepout = Array.from(cells)
+  }
+}
+
 export function* routeSites({
   state,
   sites,
@@ -111,7 +134,27 @@ export function* routeSites({
     return { tree, pad, branch: tree.branches.length - 1 }
   })
   const trees = Array.from(owners.values())
+
   const order = fromPads ? trees.toReversed() : trees
+  if (!fromPads && trees.some((t) => t.separateEnds)) {
+    for (const tree of trees) {
+      if (tree.separateEnds) reserveSiblingDrills({ tree, grid })
+    }
+    // Let the edge pins claim their exits before the innermost contact.
+    const xs = pads.map((p) => p.x)
+    const ys = pads.map((p) => p.y)
+    const center = {
+      x: (Math.min(...xs) + Math.max(...xs)) / 2,
+      y: (Math.min(...ys) + Math.max(...ys)) / 2,
+    }
+    const nearest = trees.reduce((a, b) =>
+      distance(pads[a.id - 1], center) <= distance(pads[b.id - 1], center)
+        ? a
+        : b,
+    )
+    order.splice(order.indexOf(nearest), 1)
+    order.push(nearest)
+  }
   if (
     !(yield* negotiateSurface({
       trees: order,
