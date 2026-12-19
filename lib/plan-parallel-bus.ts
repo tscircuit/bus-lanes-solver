@@ -15,6 +15,7 @@ import { signalWidth, type RepairedBusDogbones } from "./repair-bus-dogbones"
 import { hasLengthConstraints } from "./route-lengths"
 import type {
   ConnectionName,
+  PcbPortId,
   Connection,
   SimpleRouteJson,
   Point,
@@ -266,6 +267,25 @@ export function* planParallelBuses(
   }
 }
 
+// Two branches on the same physical pad may leave it in different banks.
+// Scope the alias to this search and keep both original trace IDs.
+function withSharedPadOwner({
+  connection,
+  ownerByPort,
+}: {
+  connection: Connection
+  ownerByPort: Map<PcbPortId, ConnectionName>
+}): Connection {
+  if (connection.netConnectionName || connection.parentConnectionName)
+    return connection
+  for (const { pcb_port_id } of connection.pointsToConnect) {
+    if (!pcb_port_id) continue
+    const owner = ownerByPort.get(pcb_port_id)
+    if (owner) return { ...connection, netConnectionName: owner }
+  }
+  return connection
+}
+
 function* planBanksInOrder({
   input,
   requests,
@@ -276,12 +296,21 @@ function* planBanksInOrder({
   const escapes: Trace[] = []
   const traces: Trace[] = []
   const connections: Connection[] = []
+  const ownerByPort = new Map<PcbPortId, ConnectionName>()
   for (const request of requests) {
     const plan = yield* planBank({
       ...request,
+      connections: request.connections.map((connection) =>
+        withSharedPadOwner({ connection, ownerByPort }),
+      ),
       traces: [...(input.traces ?? []), ...escapes, ...traces],
     })
     if (!plan) return { blocked: request }
+    for (const connection of request.connections) {
+      for (const { pcb_port_id } of connection.pointsToConnect) {
+        if (pcb_port_id) ownerByPort.set(pcb_port_id, connection.name)
+      }
+    }
     connections.push(...plan.input.connections)
     escapes.push(...plan.escapes)
     traces.push(...plan.traces)

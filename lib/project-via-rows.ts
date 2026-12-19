@@ -432,6 +432,36 @@ function foldedGrid(frame: RowFrame): ViaRow | undefined {
   return viaRow({ paths }, frame)
 }
 
+// Leave a ball row through the gaps between adjacent pads and turn
+// toward a common via column beside the package. The inner track exits
+// directly. Each preceding track wraps around it one pad pitch farther out.
+function sideGridRow(frame: RowFrame, extension: number): ViaRow | undefined {
+  const { pads, pitch, tracePitch } = frame
+  const step = getGridStep(pads)
+  if (!step || step.x <= pitch + 1e-6) return
+  const half = step.x / 2
+  const edge = pads.at(-1)!.x + half
+  const channel = pads[0].y - half
+  const bevel = tracePitch / 2
+  const paths: Point[][] = pads.map((pad, index) => {
+    const depth = pads.length - 1 - index
+    const exit = { x: pad.x + half, y: channel }
+    if (!depth) return [pad, exit]
+    const turn = edge + depth * pitch
+    const y = channel - depth * step.x - pitch
+    const endY = channel - depth * pitch
+    return [
+      pad,
+      exit,
+      { x: exit.x, y: y + bevel },
+      { x: exit.x + bevel, y },
+      { x: turn, y },
+      { x: turn + (endY - y), y: endY },
+    ]
+  })
+  return viaRow({ paths, extension }, frame)
+}
+
 // In this frame +Y follows the lane order. A half-pitch diagonal
 // ends in the gap between four pads on a square grid.
 function* gridDogbones(frame: RowFrame): Generator<ViaRow> {
@@ -490,6 +520,10 @@ export function* projectViaRows(
       yield* wrappedGrid(frame)
       const fold = foldedGrid(frame)
       if (fold) yield fold
+    }
+    if (!shift) {
+      const side = sideGridRow(frame, extension)
+      if (side) yield side
     }
     const row = foldedHeader({ center: center + shift, extension }, frame)
     if (row) yield row
