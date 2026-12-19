@@ -33,7 +33,6 @@ export function supportsGrid(
   if (
     input.layerCount !== 2 ||
     !input.buses?.length ||
-    input.traces?.length ||
     input.pendingRoutingAccess?.length
   )
     return false
@@ -144,6 +143,7 @@ export function* routeBoardBranches(
   if (
     options.fanout === "none" ||
     options.goal === "connectivity" ||
+    input.traces?.length ||
     !supportsGrid(input)
   )
     return null

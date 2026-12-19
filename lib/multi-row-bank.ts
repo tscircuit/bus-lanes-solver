@@ -14,11 +14,17 @@ import {
   rowIsClear,
   type BankContext,
 } from "./find-via-rows"
-import { compactFan, type Pad, type ViaRow } from "./project-via-rows"
+import {
+  channelRow,
+  compactFan,
+  type Pad,
+  type ViaRow,
+} from "./project-via-rows"
 import { routedPathIsSelfClear } from "./length-tuning"
 import type { Point } from "./types"
 
-interface GridBank {
+export interface GridBank {
+  compacted?: boolean
   fixed: Int32Array
   starts: Cell[]
   ctx: BankContext
@@ -68,20 +74,38 @@ function orderedRows(
   }
 }
 
-function spreadLaunches(ctx: BankContext): ViaRow[] {
+function spreadLaunches(ctx: BankContext): {
+  straight: ViaRow[]
+  turned: ViaRow[]
+} {
   const pads = rowPads("from", ctx)
-  if (!pads.length) return []
+  const straight: ViaRow[] = []
+  const turned: ViaRow[] = []
+  if (!pads.length) return { straight, turned }
   const scenes = ctx.pins.map(
     (pin) => new VectorScene(ctx.input, pin.connection, ctx.width, ctx.copper),
   )
   const index = new CopperIndex(ctx.copper)
-  const launches: ViaRow[] = []
   for (const frame of rowFrames(pads, ctx)) {
-    if (frame.order < 0 || frame.pads.some((p) => p.axis !== "x")) continue
-    const row = compactFan(frame)
-    if (rowIsClear({ row, frame, scenes, index })) launches.push(row)
+    if (frame.order > 0 && frame.pads.every((p) => p.axis === "x")) {
+      const row = compactFan(frame)
+      if (rowIsClear({ row, frame, scenes, index })) straight.push(row)
+    }
+    // A full-pitch turn needs no extra run for spreading the lanes.
+    if (!frame.pads.every((p) => p.axis === "y")) continue
+    const run =
+      Math.max(...frame.pads.map((p) => p.x)) +
+      frame.viaMargin +
+      frame.tracePitch
+    for (const sign of [-1, 1]) {
+      const row = channelRow(
+        { sign, gap: frame.pitch, extension: 0, run },
+        frame,
+      )
+      if (rowIsClear({ row, frame, scenes, index })) turned.push(row)
+    }
   }
-  return launches
+  return { straight, turned }
 }
 
 // A landing runs either between the ball rows or along a column. Snap
@@ -126,7 +150,15 @@ interface BallArray {
 // When the entire via bank fits along the edge of the array, the
 // connector can keep its normal drill pitch. Put the row outside the
 // balls and negotiate only the individual escapes on the package layer.
-function* outsideRows(array: BallArray, pitch: number): Generator<ViaRow> {
+function* outsideRows({
+  array,
+  pitch,
+  approach,
+}: {
+  array: BallArray
+  pitch: number
+  approach?: Point
+}): Generator<ViaRow> {
   const { center, pads, turn } = array
   for (const vertical of [false, true]) {
     const along = vertical ? "y" : "x"
@@ -142,16 +174,20 @@ function* outsideRows(array: BallArray, pitch: number): Generator<ViaRow> {
     ) {
       distances.push(extent + gap)
     }
-    for (const offset of [...distances, ...distances.map((x) => -x)]) {
+    // For a narrower retry, keep the ball order and try the side facing
+    // the connector first. The full-pitch search already tried both orders.
+    const offsets = [...distances, ...distances.map((x) => -x)]
+    const sign = approach && approach[across] < center[across] ? -1 : 1
+    for (const offset of offsets) {
       for (const shift of [0, -pitch, pitch]) {
         const at = {
           ...center,
-          [across]: center[across] + offset,
+          [across]: center[across] + sign * offset,
           [along]: center[along] + shift,
         }
         const row = landingRow({ at, vertical, turn, pads, pitch })
         yield row
-        yield opposite(row)
+        if (!approach) yield opposite(row)
       }
     }
   }
@@ -242,26 +278,43 @@ function snapToPitch({
 
 function laneTrees(ctx: BankContext, grid: BoardGrid): Tree[] | undefined {
   const board = collectTrees(grid, [])
-  if (!board || board.trees.length !== ctx.pins.length) return
+  if (!board) return
   grid.reset(board.padOwners, true)
+  // An earlier bank owns both its drills and the full width of its wires.
+  for (const trace of ctx.input.traces ?? []) grid.reserveTrace(trace, -1)
   const result: Tree[] = []
   for (const pin of ctx.pins) {
     const tree = board.treeByName.get(pin.connection.name)
-    if (!tree || tree.terminals.size !== 2) return
-    result.push(tree)
+    if (!tree) return
+    // Shared electrical nets still need one path per assigned drill.
+    result.push({ ...tree })
   }
   return result
 }
 
-export function* prepareGridBank(
-  original: BankContext,
-): Generator<void, GridBank | undefined> {
+export function* gridBanks(original: BankContext): Generator<void | GridBank> {
   const { input } = original
-  if (input.layerCount !== 2 || input.traces?.length) return
+  if (input.layerCount !== 2) return
   const to = rowPads("to", original)
   if (!to.length) return
   const rows = orderedRows(to)
-  if (!rows || rows.pitch <= original.pitch) return
+  if (rows && rows.pitch > original.pitch) {
+    yield* arrayBanks({ original, rows, to })
+    return
+  }
+  yield* edgeBanks(original)
+}
+
+function* arrayBanks({
+  original,
+  rows,
+  to,
+}: {
+  original: BankContext
+  rows: NonNullable<ReturnType<typeof orderedRows>>
+  to: Pad[]
+}): Generator<void | GridBank> {
+  const { input } = original
   const { pads, pitch, turn } = rows
   const xs = pads.map((p) => p.x)
   const center = {
@@ -283,38 +336,99 @@ export function* prepareGridBank(
     maxY: Math.min(origin.y + reach, maxY),
   }
   if (!supportsGrid(input, bounds)) return
-  let launches: ViaRow[]
-  if (compact) {
-    const rows = yield* findViaRows(
-      { side: "from", extensions: [0, ctx.pitch, 2 * ctx.pitch], shifts: [0] },
-      ctx,
-    )
-    // Keep a direct exit where it fits. Folded headers may need a bend
-    // before the shared via row to clear the other connector pads.
-    launches = rows.filter((row) => row.straight)
-    if (!launches.length) launches = rows
-  } else {
-    launches = spreadLaunches(ctx)
-  }
-  if (!launches.length) return
   const grid = new BoardGrid({ ...input, bounds })
+  if (to.some((p) => distance(grid.point(grid.cell(p)), p) > 1e-6)) return
+  const array = { pads, pitch, center, edge, turn }
+  if (compact) {
+    const rows = yield* launchRows(ctx)
+    if (!rows.length) return
+    const straight = rows.filter((row) => row.straight)
+    const launches = straight.length ? straight : rows
+    yield createGridBank({
+      ctx,
+      grid,
+      launches,
+      landings: outsideRows({ array, pitch: ctx.pitch }),
+    })
+    return
+  }
+  const { straight, turned } = spreadLaunches(ctx)
+  if (straight.length) {
+    const landings = landingSites(array, rotate(straight[0].center, turn))
+    yield createGridBank({ ctx, grid, launches: straight, landings })
+  }
+  // A folded exit can reach a different side of the array. Keep both
+  // via rows at the ball pitch even when landing beyond the last ball.
+  const launches = [...turned, ...(yield* launchRows(ctx))]
+  if (launches.length) {
+    const outside = edgeLandings({ ctx, pads: to, compact: false })
+    yield createGridBank({ ctx, grid, launches, landings: outside })
+    const landings = landingSites(array, rotate(launches[0].center, turn))
+    yield createGridBank({ ctx, grid, launches, landings })
+  }
+
+  // Outside the ball array the row can close up to fit a narrower channel.
+  // Keep the same pitch at both ends so every lane follows one spine.
+  for (const spacing of [...edgePitches(original)].reverse()) {
+    if (spacing >= pitch - 1e-6) continue
+    const bank = { ...original, pitch: spacing }
+    const { straight, turned } = spreadLaunches(bank)
+    const rows = [...straight, ...turned, ...(yield* launchRows(bank))]
+    if (!rows.length) continue
+    const candidate = createGridBank({
+      ctx: bank,
+      grid,
+      launches: rows,
+      landings: outsideRows({
+        array,
+        pitch: spacing,
+        approach: rotate(rows[0].center, turn),
+      }),
+    })
+    if (candidate) yield { ...candidate, compacted: true }
+  }
+}
+
+function createGridBank({
+  ctx,
+  grid,
+  launches,
+  landings,
+}: Pick<GridBank, "ctx" | "grid" | "launches" | "landings">):
+  | GridBank
+  | undefined {
   const trees = laneTrees(ctx, grid)
   if (!trees) return
-  if (to.some((p) => distance(grid.point(grid.cell(p)), p) > 1e-6)) return
-  const search = new BranchSearch(grid)
-  const array = { pads, pitch, center, edge, turn }
-  const landings = compact
-    ? outsideRows(array, ctx.pitch)
-    : landingSites(array, rotate(launches[0].center, turn))
+  const fixed = grid.blocked.slice()
   return {
     ctx,
     grid,
-    search,
+    search: new BranchSearch(grid),
     trees,
     launches,
-    landings,
-    fixed: grid.blocked.slice(),
-    starts: to.map((p) => grid.cell(p)),
+    landings: clearLandings({ grid, fixed, landings }),
+    fixed,
+    starts: ctx.pins.map(({ to }) => grid.cell(to)),
+  }
+}
+
+// A blocked drill rules out the entire row before corridor search.
+function* clearLandings({
+  grid,
+  fixed,
+  landings,
+}: Pick<GridBank, "grid" | "fixed" | "landings">): Generator<ViaRow> {
+  for (const row of landings) {
+    const clear = row.paths.every(([site]) => {
+      const cell = grid.cell(site)
+      return (
+        cell >= 0 &&
+        cell < grid.area &&
+        !fixed[cell + grid.vias] &&
+        distance(grid.point(cell), site) <= 1e-6
+      )
+    })
+    if (clear) yield row
   }
 }
 
@@ -328,16 +442,6 @@ export function* surfaceEscapes({
   const { grid, trees, search, ctx } = bank
   const { input, pins, width, copper } = ctx
   const ends = landing.paths.map(([p]) => grid.cell(p))
-  if (
-    ends.some(
-      (e, i) =>
-        e < 0 ||
-        e >= grid.area ||
-        bank.fixed[e + grid.vias] ||
-        distance(grid.point(e), landing.paths[i][0]) > 1e-6,
-    )
-  )
-    return
   grid.blocked.set(bank.fixed)
   for (const [i, site] of ends.entries()) {
     grid.reserveLanding({ site, owner: trees[i].id })
@@ -354,8 +458,8 @@ export function* surfaceEscapes({
   for (const reverse of [false, true]) {
     const order = reverse ? trees.toReversed() : trees
     if (!(yield* negotiateSurface({ search, trees: order, reverse }))) continue
-    const paths = trees.map((t) =>
-      simplify(surfacePath(grid, t.routes[0].path)),
+    const paths = trees.map((t, i) =>
+      simplify(padApproach(surfacePath(grid, t.routes[0].path), pins[i].to)),
     )
     const row = { ...landing, paths }
     if (!paths.every((p) => routedPathIsSelfClear(p, width + grid.clearance)))
@@ -363,4 +467,168 @@ export function* surfaceEscapes({
     if (!rowIsClear({ row, frame, scenes, index })) continue
     return paths
   }
+}
+
+// The branch search works in cells. Rejoin the real pad center with a
+// 45° lead into the first grid segment, keeping its heading and via fixed.
+function padApproach(path: Point[], pad: Point): Point[] {
+  const [start, next] = path
+  if (!next || distance(start, pad) < 1e-7) return path
+  const dx = Math.sign(next.x - start.x)
+  const dy = Math.sign(next.y - start.y)
+  const x = pad.x - start.x
+  const y = pad.y - start.y
+  const along = x * dx + y * dy
+  const across = Math.abs(x * dy - y * dx)
+  const run = (along + across) / (dx * dx + dy * dy)
+  const turn = { x: start.x + run * dx, y: start.y + run * dy }
+  return [pad, turn, ...path.slice(1)]
+}
+
+function* launchRows(ctx: BankContext): Generator<void, ViaRow[]> {
+  const { pitch } = ctx
+  return yield* findViaRows(
+    { side: "from", extensions: [0, pitch, 2 * pitch], shifts: [0] },
+    ctx,
+  )
+}
+
+// Irregular pad rows cannot be projected onto a single package edge.
+// Try both lane orders on each side, starting with the shortest escapes.
+function* edgeRows(
+  { pads, vertical, shift }: { pads: Pad[]; vertical: boolean; shift: boolean },
+  { pitch, width }: BankContext,
+): Generator<ViaRow> {
+  const along = vertical ? "y" : "x"
+  const across = vertical ? "x" : "y"
+  const slots = pads.map((pad) => pad[along])
+  const center = snapToPitch({
+    position: (Math.min(...slots) + Math.max(...slots)) / 2,
+    origin: ((pads.length - 1) * pitch) / 2,
+    pitch: width,
+  })
+  for (const gap of [2 * pitch, 4 * pitch]) {
+    // Keep the displacement small so the outer lanes can turn together.
+    const offsetAlong = pitch + gap / 2
+    const deltas = shift ? [-offsetAlong, offsetAlong] : [0]
+    for (const side of [1, -1]) {
+      const edge = Math.max(...pads.map((p) => side * p[across] + p.reach))
+      const offset = side * Math.ceil((edge + gap) / width) * width
+      for (const delta of deltas) {
+        const at = { x: 0, y: 0 }
+        at[across] = offset
+        at[along] = center + delta
+        const row = landingRow({ at, vertical, turn: 0, pads, pitch })
+        yield row
+        yield opposite(row)
+      }
+    }
+  }
+}
+
+function* edgeLandings({
+  ctx,
+  pads,
+  compact,
+}: {
+  ctx: BankContext
+  pads: Pad[]
+  compact: boolean
+}): Generator<ViaRow> {
+  // Move the entire bank sideways only if a centered row failed.
+  const shifts = compact ? [false, true] : [false]
+  for (const shift of shifts) {
+    const rows = [
+      ...edgeRows({ pads, vertical: true, shift }, ctx),
+      ...edgeRows({ pads, vertical: false, shift }, ctx),
+    ]
+    for (const row of rows) {
+      row.length = row.paths.reduce(
+        (sum, [site], i) => sum + distance(site, pads[i]),
+        0,
+      )
+    }
+    yield* rows.sort((a, b) => a.length - b.length)
+  }
+}
+
+// A legal minimum drill pitch can leave no space between annuli. Try
+// one and two surface tracks through each gap before giving up.
+function edgePitches({ input, width, pitch }: BankContext): Set<number> {
+  const pitches = new Set([pitch])
+  const margin = input.defaultObstacleMargin
+  const via = input.minViaPadDiameter
+  if (!margin || !via || width <= 0) return pitches
+  for (const tracks of [1, 2]) {
+    const required = via + margin + tracks * (width + margin)
+    const spacing = Math.ceil(required / width - 1e-6) * width
+    if (spacing > pitch + 1e-6) pitches.add(spacing)
+  }
+  return pitches
+}
+
+function* edgeBanks(original: BankContext): Generator<void | GridBank> {
+  // Either end can supply the launch. Keep lane order and ownership.
+  const reverse = original.pins.map(({ from, to, connection }) => ({
+    from: to,
+    to: from,
+    connection,
+  }))
+  for (const pitch of edgePitches(original)) {
+    for (const pins of [original.pins, reverse]) {
+      const ctx = { ...original, pins, pitch }
+      const launches = yield* launchRows(ctx)
+      if (!launches.length) continue
+      const bank = edgeBank({
+        ctx,
+        launches,
+        compact: pitch === original.pitch,
+      })
+      if (bank) yield bank
+    }
+  }
+}
+
+function edgeBank({
+  ctx,
+  launches,
+  compact,
+}: {
+  ctx: BankContext
+  launches: ViaRow[]
+  compact: boolean
+}): GridBank | undefined {
+  const { pitch, width, input } = ctx
+  const cells = pitch / width
+  if (Math.abs(cells - Math.round(cells)) > 1e-6) return
+  const pads = rowPads("to", ctx)
+  if (!pads.length) return
+  const xs = pads.map((p) => p.x)
+  const ys = pads.map((p) => p.y)
+  const span = (pads.length - 1) * pitch
+  const margin = span / 2 + 5 * pitch + Math.max(...pads.map((p) => p.reach))
+  const bounds = {
+    minX:
+      Math.ceil(Math.max(input.bounds.minX, Math.min(...xs) - margin) / width) *
+      width,
+    maxX:
+      Math.floor(
+        Math.min(input.bounds.maxX, Math.max(...xs) + margin) / width,
+      ) * width,
+    minY:
+      Math.ceil(Math.max(input.bounds.minY, Math.min(...ys) - margin) / width) *
+      width,
+    maxY:
+      Math.floor(
+        Math.min(input.bounds.maxY, Math.max(...ys) + margin) / width,
+      ) * width,
+  }
+  if (!supportsGrid(input, bounds)) return
+  const grid = new BoardGrid({ ...input, bounds })
+  return createGridBank({
+    ctx,
+    grid,
+    launches,
+    landings: edgeLandings({ ctx, pads, compact }),
+  })
 }
