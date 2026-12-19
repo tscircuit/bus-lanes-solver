@@ -11,7 +11,7 @@ import { siteSearch } from "./route-site-row"
 import { ballLattice } from "./shared-landing-candidates"
 import type { SimpleRouteJson } from "./types"
 
-function landsOnBalls(request: SimpleRouteJson): boolean {
+export function landsOnBalls(request: SimpleRouteJson): boolean {
   return request.connections.every(({ pointsToConnect: [, pad] }) =>
     request.obstacles.some(
       (o) =>
