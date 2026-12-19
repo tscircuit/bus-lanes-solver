@@ -3,6 +3,7 @@ import { BranchSearch } from "./branch-search"
 import type { BoardTrees, BranchRoute, Tree } from "./connection-trees"
 
 interface Phase {
+  trial?: { passes: number; conflicts: number }
   passes: number
   heuristic: number
   viaLimit: number
@@ -208,6 +209,8 @@ function* negotiate({
       if (!search.route(tree)) return false
     }
     const count = congestion.measure(trees, pass)
+    if (phase.trial)
+      phase.trial.conflicts = Math.min(phase.trial.conflicts, count)
     if (!count) return true
     if (count >= best) continue
     best = count
@@ -267,10 +270,12 @@ export function* negotiateSurface({
   trees,
   reverse,
   expansionLimit,
+  trial,
 }: {
   search: BranchSearch
   trees: Tree[]
   reverse: boolean
+  trial?: { passes: number; conflicts: number }
   expansionLimit?: number
 }): Generator<void, boolean> {
   const phase: Phase = {
@@ -284,6 +289,15 @@ export function* negotiateSurface({
     refreshAll: true,
     ring: 2.5 * search.grid.step,
     spread: 0.04,
+  }
+  search.closedSet = Boolean(trial)
+  if (trial) {
+    phase.passes = trial.passes
+    phase.heuristic = reverse ? 1.55 : 1.6
+    phase.history = 1.5
+    phase.initial = 4
+    phase.increase = 0.6
+    phase.trial = trial
   }
   for (const tree of trees) {
     tree.retry = true

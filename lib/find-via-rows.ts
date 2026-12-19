@@ -16,6 +16,7 @@ import type { Point, SimpleRouteJson, Terminal } from "./types"
 import { copperTooClose, VectorScene, type Copper } from "./vector-scene"
 
 export interface BankContext {
+  sharedLanding?: boolean
   slideLaunch?: boolean
   repacking?: boolean
   outside?: boolean

@@ -16,7 +16,7 @@ export class BranchSearch {
   private readonly tree: Uint32Array
   private readonly drills: Uint32Array
   private readonly previous: Int32Array
-  private readonly seen: Uint32Array
+  private readonly seen: Int32Array
   private readonly distance: Float64Array
   private readonly viaCount: Uint8Array
   private readonly heap: GridHeap
@@ -27,6 +27,7 @@ export class BranchSearch {
   penalty = 0
   heuristic = 1
   viaLimit = 0
+  closedSet = false
   finishing = false
 
   constructor(readonly grid: BoardGrid) {
@@ -37,7 +38,7 @@ export class BranchSearch {
     this.tree = new Uint32Array(3 * area)
     this.drills = new Uint32Array(area)
     this.previous = new Int32Array(vias)
-    this.seen = new Uint32Array(vias)
+    this.seen = new Int32Array(vias)
     this.distance = new Float64Array(vias)
     this.viaCount = new Uint8Array(vias)
     this.heap = new GridHeap(vias)
@@ -152,6 +153,8 @@ export class BranchSearch {
     while (heap.length && budget-- > 0) {
       heap.pop()
       const i = heap.id
+      // A negative stamp closes an expanded cell for this surface search.
+      if (this.closedSet) seen[i] = -stamp
       if (tree[i] === this.treeId) {
         this.remainingExpansions -= limit - budget
         return this.backtrack(i)
@@ -173,7 +176,12 @@ export class BranchSearch {
           j = i + directions[n]
           cost = n >= 4 ? DIAGONAL_COST : 1
         }
-        if (j === before || (blocked[j] && blocked[j] !== owner)) continue
+        if (
+          (this.closedSet && seen[j] === -stamp) ||
+          j === before ||
+          (blocked[j] && blocked[j] !== owner)
+        )
+          continue
         if (this.finishing && (occupancy[j] || (via && occupancy[site + vias])))
           continue
         cost += heap.g
@@ -216,6 +224,7 @@ export class BranchSearch {
         this.tree[route.path[0]] !== this.treeId ||
         this.drillConflict(route)
       ) {
+        if (tree.separateEnds) this.startTree([branch.target])
         const fresh = this.find(branch, tree.id)
         if (!fresh) return false
         route = fresh
@@ -276,6 +285,7 @@ export class BranchSearch {
       if (route.path.length > 1 && !hasTap) {
         this.countDrills(route, { counts, change: -1 })
         this.viaLimit = route.samples.length - route.path.length
+        if (tree.separateEnds) this.startTree([branch.target])
         const fresh = this.find(branch, tree.id)
         if (fresh && this.cost(fresh) < this.cost(route) - 1e-5) {
           tree.routes[i] = fresh
