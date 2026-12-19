@@ -140,6 +140,7 @@ function landingRow({
 }
 
 interface BallArray {
+  staggeredLanding?: boolean
   sharedLanding?: boolean
   pads: Point[]
   pitch: number
@@ -180,7 +181,14 @@ function* outsideRows({
     const offsets = [...distances, ...distances.map((x) => -x)]
     const sign = approach && approach[across] < center[across] ? -1 : 1
     for (const offset of offsets) {
-      for (const shift of [0, -pitch, pitch]) {
+      const shifts = [0, -pitch, pitch]
+      if (array.staggeredLanding && approach) {
+        shifts.length = 0
+        const direction = Math.sign(approach[along] - center[along])
+        for (let i = 2; i * pitch <= array.edge + 2 * pitch; i++)
+          shifts.push(i * pitch * direction)
+      }
+      for (const shift of shifts) {
         const at = {
           ...center,
           [across]: center[across] + sign * offset,
@@ -365,6 +373,7 @@ function* arrayBanks({
     edge,
     turn,
     sharedLanding: original.sharedLanding,
+    staggeredLanding: original.staggeredLanding,
   }
   if (compact) {
     const rows = yield* launchRows(ctx)
@@ -440,7 +449,7 @@ function createGridBank({
 }
 
 // A blocked drill rules out the entire row before corridor search.
-function* clearLandings({
+export function* clearLandings({
   grid,
   fixed,
   landings,

@@ -413,8 +413,10 @@ function* repackBanks({
     } else {
       next = yield* fitBank({ request, placed })
     }
-    if (!next && !allowTurn)
-      next = yield* retrySharedLanding({ request, placed, input })
+    if (!next && !allowTurn) {
+      next = yield* retrySharedLanding({ request, placed, input, pending })
+      if (next) pending.length = 0
+    }
     if (!next) return
     const moved = next.filter((bank) => !placed.includes(bank))
     prioritizeSharedPorts({ pending, moved })
