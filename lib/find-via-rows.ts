@@ -5,6 +5,7 @@ import { getConnectionCopperOwners } from "./get-connection-copper-owners"
 import { bankViaClearance } from "./project-bus-bank"
 import {
   getGridStep,
+  wrappedGridStep,
   projectViaRows,
   type Pad,
   type RowFrame,
@@ -182,7 +183,8 @@ function rowPads(side: "from" | "to", ctx: BankContext): Pad[] {
 export function getGridPitches(ctx: BankContext): Set<number> {
   const pitches = new Set<number>()
   for (const side of ["from", "to"] as const) {
-    const step = getGridStep(rowPads(side, ctx))
+    const pads = rowPads(side, ctx)
+    const step = getGridStep(pads) ?? wrappedGridStep(pads)
     if (!step) continue
     const pitch = Math.hypot(step.x, step.y)
     if (pitch > ctx.pitch) pitches.add(pitch)
