@@ -195,6 +195,7 @@
     "tests/repros/orangecrab-reference.test.ts": 0.1,
     "tests/repros/rounded-pair-clearance.test.ts": 0.4,
     "tests/repros/routing-positive-control.test.ts": 0.2,
+    "tests/repros/small-ball-grid-ddr3-bus.test.ts": 1000,
     "tests/retarget-generated-escape.test.ts": 0,
     "tests/retarget-multi-via-owned-approach.test.ts": 0,
     "tests/round-coupled-return-bends.test.ts": 0.2,
