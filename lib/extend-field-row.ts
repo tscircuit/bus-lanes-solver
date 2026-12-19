@@ -28,15 +28,16 @@ export function headingOf(sites: Point[]): number {
 
 // Translate the entire bank with one common diagonal between two parallel
 // runs. The turn must leave positive straight lengths on the inside lane.
-function* translatedRuns({
+export function* translatedRuns({
   bank,
   sites,
+  unit = Math.round(bank.pitch / bank.width + 2) * bank.width,
 }: {
   bank: BankContext
   sites: Point[]
+  unit?: number
 }): Generator<OffsetRun> {
   const { pins, pitch, width } = bank
-  const unit = Math.round(pitch / width + 2) * width
   const center = meanPoint(sites)
   const target = meanPoint(pins.map((p) => p.from))
   const dx = Math.sign(sites[1].x - sites[0].x),

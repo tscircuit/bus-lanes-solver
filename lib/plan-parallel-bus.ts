@@ -1,3 +1,4 @@
+import { routeBlocked } from "./retry-rows"
 import { routePackageRows } from "./route-package-rows"
 import { sharedCorners } from "./corner-banks"
 import { routeCornerBanks } from "./route-corner-banks"
@@ -174,6 +175,14 @@ export function* planParallelBuses(
       placed: banks,
     })
     if (!("blocked" in packed)) return packed
+    if (canMoveRows && banks === placed) {
+      const retry = yield* routeBlocked({
+        input,
+        requests: widestFirst,
+        placed,
+      })
+      if (retry) return retry
+    }
     if (
       banks.length > withoutWidest.length &&
       !banks.some((b) => b.request === widestFirst[0])
