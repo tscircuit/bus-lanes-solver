@@ -220,11 +220,15 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
   if (!remaining.size) return requests
 }
 
-function* planBank(
-  input: SimpleRouteJson,
-): Generator<void, RepairedBusDogbones | undefined> {
+function* planBank({
+  input,
+  reserveBanks = false,
+}: {
+  input: SimpleRouteJson
+  reserveBanks?: boolean
+}): Generator<void, RepairedBusDogbones | undefined> {
   const surface = input.connections[0].pointsToConnect[0].layer
-  for (const bank of routeBusBank(input)) {
+  for (const bank of routeBusBank({ input, reserveBanks })) {
     if (!bank) {
       yield
       continue
@@ -252,15 +256,39 @@ export function* planParallelBuses(
       const plan = assembleBank({ input, bank, surface })
       if (plan) return plan
     }
-    return yield* planBank(input)
+    return yield* planBank({ input })
   }
 
+  const first = yield* tryBankOrder({ input, requests: requests.slice() })
+  if (first || input.traces?.length) return first
+  // A blocked bank can cycle back to the front while another wide bank
+  // remains last. Give the widest corridors first choice on that retry.
+  const widestFirst = requests.sort(
+    (a, b) => b.connections.length - a.connections.length,
+  )
+  return yield* tryBankOrder({
+    input,
+    requests: widestFirst,
+    reserveBanks: true,
+  })
+}
+
+interface BankOrder {
+  input: SimpleRouteJson
+  requests: SimpleRouteJson[]
+  reserveBanks?: boolean
+}
+
+function* tryBankOrder(
+  order: BankOrder,
+): Generator<void, RepairedBusDogbones | undefined> {
   // A narrow bank can take the only corridor that fits a wider one.
   // Retry with the blocked bank first, at most once per bank.
+  const { requests } = order
   const triedFirst = new Set<SimpleRouteJson>()
   while (!triedFirst.has(requests[0])) {
     triedFirst.add(requests[0])
-    const result = yield* planBanksInOrder({ input, requests })
+    const result = yield* planBanksInOrder(order)
     if (!("blocked" in result)) return result
     requests.splice(requests.indexOf(result.blocked), 1)
     requests.unshift(result.blocked)
@@ -289,22 +317,24 @@ function withSharedPadOwner({
 function* planBanksInOrder({
   input,
   requests,
-}: {
-  input: SimpleRouteJson
-  requests: SimpleRouteJson[]
-}): Generator<void, RepairedBusDogbones | { blocked: SimpleRouteJson }> {
+  reserveBanks,
+}: BankOrder): Generator<
+  void,
+  RepairedBusDogbones | { blocked: SimpleRouteJson }
+> {
   const escapes: Trace[] = []
   const traces: Trace[] = []
   const connections: Connection[] = []
   const ownerByPort = new Map<PcbPortId, ConnectionName>()
   for (const request of requests) {
-    const plan = yield* planBank({
+    const inputForBank = {
       ...request,
       connections: request.connections.map((connection) =>
         withSharedPadOwner({ connection, ownerByPort }),
       ),
       traces: [...(input.traces ?? []), ...escapes, ...traces],
-    })
+    }
+    const plan = yield* planBank({ input: inputForBank, reserveBanks })
     if (!plan) return { blocked: request }
     for (const connection of request.connections) {
       for (const { pcb_port_id } of connection.pointsToConnect) {

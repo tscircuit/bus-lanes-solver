@@ -1,4 +1,4 @@
-import { prepareGridBank, surfaceEscapes } from "./multi-row-bank"
+import { gridBanks, surfaceEscapes, type GridBank } from "./multi-row-bank"
 import { directCorridors, type Corridor } from "./bus-corridor"
 import { offsetPath } from "./coupled-pair-routing"
 import { length } from "./geometry"
@@ -17,6 +17,9 @@ import { signalWidth } from "./repair-bus-dogbones"
 import { searchBusCorridor } from "./search-bus-corridor"
 import type { Point, SimpleRouteJson } from "./types"
 import { fixedCopper, VectorScene } from "./vector-scene"
+
+// Bound the shortlist before running the more expensive copper checks.
+const candidateLimit = 20
 
 interface Candidate {
   lanes: BankLane[]
@@ -79,8 +82,6 @@ function* rankCorridors(
   ctx: BankContext,
 ): Generator<void, Candidate[]> {
   const candidates: Candidate[] = []
-  // Keep a bounded shortlist for the full drill and board checks.
-  const limit = 20
   for (const corridor of paths) {
     if (!corridor) {
       yield
@@ -95,7 +96,7 @@ function* rankCorridors(
       ctx.pitch * (path.length - 2)
     const facing = preferFacing && facesSource(corridor, ctx)
     const last = candidates.at(-1)
-    if (last && candidates.length === limit) {
+    if (last && candidates.length === candidateLimit) {
       if (last.facing && !facing) continue
       if (last.facing === facing && cost > last.score) continue
     }
@@ -121,8 +122,8 @@ function* rankCorridors(
     candidates.sort(
       (a, b) => Number(b.facing) - Number(a.facing) || a.score - b.score,
     )
-    if (candidates.length > limit) candidates.pop()
-    if (!preferFacing && candidates.length === limit) break
+    if (candidates.length > candidateLimit) candidates.pop()
+    if (!preferFacing && candidates.length === candidateLimit) break
   }
   return candidates
 }
@@ -151,9 +152,13 @@ function getBankContext(input: SimpleRouteJson): BankContext | undefined {
   return { input, pins, pitch, width, copper: fixedCopper(input) }
 }
 
-export function* routeBusBank(
-  input: SimpleRouteJson,
-): Generator<BankLane[] | void> {
+export function* routeBusBank({
+  input,
+  reserveBanks,
+}: {
+  input: SimpleRouteJson
+  reserveBanks: boolean
+}): Generator<BankLane[] | void> {
   const ctx = getBankContext(input)
   if (!ctx) return
   yield* routeAtPitch(ctx)
@@ -161,16 +166,19 @@ export function* routeBusBank(
   // Keep both via rows at that pitch so the lanes can still turn together.
   for (const pitch of getGridPitches(ctx))
     yield* routeAtPitch({ ...ctx, pitch })
-  yield* routeMultiRowBank(ctx)
+  if (input.traces?.length && !reserveBanks) return
+  for (const bank of gridBanks(ctx)) {
+    if (!bank) yield
+    else yield* routeMultiRowBank(bank)
+  }
 }
 
-function* routeMultiRowBank(ctx: BankContext): Generator<BankLane[] | void> {
+function* routeMultiRowBank(bank: GridBank): Generator<BankLane[] | void> {
+  const { ctx } = bank
   const { input } = ctx
   // Reserve a complete parallel corridor before searching the local
   // surface escapes. A drill belongs to exactly one lane for the search.
-  const bank = yield* prepareGridBank(ctx)
-  if (!bank) return
-  const { pitch } = bank.ctx
+  const { pitch } = ctx
   const scene = new VectorScene(
     input,
     { name: "", pointsToConnect: [{ ...ctx.pins[0].from, layer: "bottom" }] },
@@ -178,6 +186,7 @@ function* routeMultiRowBank(ctx: BankContext): Generator<BankLane[] | void> {
     ctx.copper,
   )
   const radius = (pitch * (ctx.pins.length - 1)) / 2
+  let searches = 0
   for (const landing of bank.landings) {
     const paths = directPaths(
       {
@@ -190,9 +199,13 @@ function* routeMultiRowBank(ctx: BankContext): Generator<BankLane[] | void> {
     )
     const candidates = yield* rankCorridors(
       { paths, scene, sites: [], preferFacing: false },
-      bank.ctx,
+      ctx,
     )
     if (!candidates.length) continue
+    // Each landing needs a new surface negotiation. Apply the same
+    // shortlist limit to secondary pitches with a reachable corridor.
+    if (bank.compacted && searches >= candidateLimit) return
+    searches++
     const approaches = yield* surfaceEscapes({ bank, landing })
     if (!approaches) continue
     for (const { lanes } of candidates)

@@ -239,11 +239,16 @@ function acrossRows(
 
 // A turn in the space between packages can use trace pitch before
 // spreading to the wider pitch of the via row.
-function channelRow(
-  { sign, gap, extension }: { sign: number; gap: number; extension: number },
+export function channelRow(
+  {
+    sign,
+    gap,
+    extension,
+    run,
+  }: { sign: number; gap: number; extension: number; run: number },
   frame: RowFrame,
 ): ViaRow {
-  const { pads, pitch, span, viaMargin } = frame
+  const { pads, pitch, viaMargin } = frame
   const firstY =
     sign *
     Math.max(
@@ -254,7 +259,6 @@ function channelRow(
     { x, y: firstY + i * gap - sign * viaMargin },
     { x: x + viaMargin, y: firstY + i * gap },
   ])
-  const run = Math.max(...pads.map((p) => p.x)) + span + 4 * pitch
   const shift = sign === 1 ? 0 : (pads.length - 1) * (gap - pitch)
   return converge({ paths, firstY: firstY + shift, run, extension }, frame)
 }
@@ -570,8 +574,11 @@ export function* projectViaRows(
   if (channelExtension) return
   if (corner) yield* insideCorner(extension, frame)
   for (const sign of [-1, 1]) {
-    if (across)
-      for (const gap of gaps) yield channelRow({ sign, gap, extension }, frame)
+    if (across) {
+      const run = Math.max(...pads.map((p) => p.x)) + frame.span + 4 * pitch
+      for (const gap of gaps)
+        yield channelRow({ sign, gap, extension, run }, frame)
+    }
     if (corner) yield* aroundCorner({ sign, extension }, frame)
     const bent = bentRow({ sign, extension }, frame)
     if (bent) yield bent
