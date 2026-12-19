@@ -133,14 +133,16 @@ function foldedHeader(
       continue
     }
     const direction = Math.sign(middle - i)
-    if (direction * shift < 2 * pitch) return
+    if (direction * shift <= 0) return
+    // For a short shift the two 45° bends meet in one diagonal.
+    const jog = Math.min(pitch, Math.abs(shift) / 2)
     const x = pad.x + pad.reach + (Math.ceil(Math.abs(i - middle)) - 1) * pitch
     paths.push([
       pad,
       { x, y: pad.y },
-      { x: x + pitch, y: pad.y + direction * pitch },
-      { x: x + pitch, y: target - direction * pitch },
-      { x: x + 2 * pitch, y: target },
+      { x: x + jog, y: pad.y + direction * jog },
+      { x: x + jog, y: target - direction * jog },
+      { x: x + 2 * jog, y: target },
     ])
   }
   return viaRow({ paths, extension }, frame)
