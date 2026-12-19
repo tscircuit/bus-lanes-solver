@@ -1,4 +1,4 @@
-import { distance } from "./geometry"
+import { distance, length, pointSegmentDistanceToPoints } from "./geometry"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import type { PcbPortId, Terminal, SimpleRouteJson } from "./types"
 
@@ -85,4 +85,39 @@ function sharedPortCount(
   return terminals(request).filter(
     (pad) => pad.pcb_port_id && ports.has(pad.pcb_port_id),
   ).length
+}
+
+// A long surface detour can seal a row of pads even when none of its
+// bends is close to them. Measure the segments before moving a via row.
+export function blockingDetour({
+  placed,
+  request,
+}: {
+  placed: PlacedBank[]
+  request: SimpleRouteJson
+}): PlacedBank | undefined {
+  const pads = terminals(request)
+  const pitch =
+    (request.minViaPadDiameter ?? 0.6) + (request.defaultObstacleMargin ?? 0)
+  let longest = 0
+  let blocker: PlacedBank | undefined
+  for (const bank of placed) {
+    for (const { route } of bank.plan.escapes) {
+      const direct = distance(route[0], route.at(-1)!)
+      const extra = length(route) - direct
+      if (extra <= direct || extra <= longest) continue
+      const crosses = route.some(
+        (p, i) =>
+          i > 0 &&
+          pads.some(
+            (pad) =>
+              pointSegmentDistanceToPoints(pad, route[i - 1], p) < 2 * pitch,
+          ),
+      )
+      if (!crosses) continue
+      longest = extra
+      blocker = bank
+    }
+  }
+  return blocker
 }

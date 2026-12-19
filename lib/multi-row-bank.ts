@@ -305,6 +305,7 @@ export function* gridBanks(original: BankContext): Generator<void | GridBank> {
   if (input.layerCount !== 2) return
   const to = rowPads("to", original)
   if (!to.length) return
+  if (original.outside) return yield* edgeBanks(original)
   const rows = orderedRows(to)
   if (rows && rows.pitch > original.pitch) {
     yield* arrayBanks({ original, rows, to })
@@ -516,7 +517,7 @@ function* launchRows(ctx: BankContext): Generator<void, ViaRow[]> {
 // Try both lane orders on each side, starting with the shortest escapes.
 function* edgeRows(
   { pads, vertical, shift }: { pads: Pad[]; vertical: boolean; shift: boolean },
-  { pitch, width }: BankContext,
+  { pitch, width, outside }: BankContext,
 ): Generator<ViaRow> {
   const along = vertical ? "y" : "x"
   const across = vertical ? "x" : "y"
@@ -526,9 +527,12 @@ function* edgeRows(
     origin: ((pads.length - 1) * pitch) / 2,
     pitch: width,
   })
-  for (const gap of [2 * pitch, 4 * pitch]) {
+  for (const offset of [2 * pitch, 4 * pitch]) {
+    // When a surface wrap blocks a neighboring bus, move the row
+    // beyond the ordinary two- and four-pitch landing positions.
+    const gap = outside ? offset + 4 * pitch : offset
     // Keep the displacement small so the outer lanes can turn together.
-    const offsetAlong = pitch + gap / 2
+    const offsetAlong = pitch + offset / 2
     const deltas = shift ? [-offsetAlong, offsetAlong] : [0]
     for (const side of [1, -1]) {
       const edge = Math.max(...pads.map((p) => side * p[across] + p.reach))
@@ -625,7 +629,10 @@ function edgeBank({
   const xs = pads.map((p) => p.x)
   const ys = pads.map((p) => p.y)
   const span = (pads.length - 1) * pitch
-  const margin = span / 2 + 5 * pitch + Math.max(...pads.map((p) => p.reach))
+  const margin =
+    span / 2 +
+    (ctx.outside ? 8 : 5) * pitch +
+    Math.max(...pads.map((p) => p.reach))
   const bounds = {
     minX:
       Math.ceil(Math.max(input.bounds.minX, Math.min(...xs) - margin) / width) *
