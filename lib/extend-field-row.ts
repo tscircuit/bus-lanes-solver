@@ -105,6 +105,7 @@ interface FieldEnd {
   track?: Trace
   outward?: boolean
   bend?: boolean
+  runs?: Generator<OffsetRun>
   launch?: Point[][]
   reserved: Point[]
 }
@@ -117,6 +118,7 @@ export function* extendFieldRow({
   bend,
   outward,
   launch,
+  runs,
 }: FieldEnd): Generator<void, RepairedBusDogbones | undefined> {
   const { input, pitch, pins, width } = bank
   const scene = new VectorScene(
@@ -134,6 +136,16 @@ export function* extendFieldRow({
       })),
     ],
   )
+  if (runs) {
+    const plan = yield* connectRuns({
+      bank,
+      approaches,
+      scene,
+      runs,
+      limit: 32,
+    })
+    if (plan) return plan
+  }
   if (track) {
     const runs = followFieldRun({ bank, sites, track })
     const plan = yield* connectRuns({ bank, approaches, scene, runs, limit: 6 })
@@ -181,7 +193,7 @@ export function* extendFieldRow({
   })
 }
 
-function* connectRuns({
+export function* connectRuns({
   bank,
   approaches,
   scene,
@@ -191,7 +203,7 @@ function* connectRuns({
   bank: BankContext
   approaches: Point[][]
   scene: VectorScene
-  runs: Generator<OffsetRun>
+  runs: Iterable<OffsetRun>
   limit: number
 }): Generator<void, RepairedBusDogbones | undefined> {
   const { pins, input, pitch, width } = bank
