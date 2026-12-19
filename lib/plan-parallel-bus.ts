@@ -1,7 +1,10 @@
+import { routeParallelSpan } from "./route-parallel-span"
+import { joinSignalEscapes } from "./join-signal-escapes"
+import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
 import { busLaneViolation } from "./bus-lane-violation"
 import { routeBusBank } from "./route-bus-bank"
 import { getBusBank } from "./get-bus-bank"
-import { simplify } from "./geometry"
+import { distance, simplify } from "./geometry"
 import { boardSegmentIsClear } from "./board-outline"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
@@ -266,16 +269,55 @@ export function* planParallelBuses(
   const widestFirst = requests.sort(
     (a, b) => b.connections.length - a.connections.length,
   )
-  return yield* tryBankOrder({
+  const direct = yield* tryBankOrder({
     input,
-    requests: widestFirst,
+    requests: widestFirst.slice(),
     reserveBanks: true,
   })
+  if (direct) return direct
+
+  // Defer blocked banks until we know which straight channels remain.
+  for (const order of bankOrders(widestFirst)) {
+    const packed = yield* planBanksInOrder({
+      input,
+      requests: order,
+      reserveBanks: true,
+      deferBlocked: true,
+    })
+    if (!("blocked" in packed)) return packed
+  }
+}
+
+// Short, wide banks have little room to fan out. Long, wide banks need
+// the most free space. Prefer each in turn if width alone is insufficient.
+function* bankOrders(widest: SimpleRouteJson[]): Generator<SimpleRouteJson[]> {
+  yield widest
+  const banks = widest.map((request) => {
+    const width = request.connections.length
+    const span = Math.max(
+      ...request.connections.map(({ pointsToConnect: [a, b] }) =>
+        distance(a, b),
+      ),
+    )
+    return {
+      request,
+      density: width / Math.max(span, request.minTraceWidth),
+      weightedArea: width * width * span,
+    }
+  })
+  for (const key of ["density", "weightedArea"] as const) {
+    const order = banks
+      .slice()
+      .sort((a, b) => b[key] - a[key])
+      .map(({ request }) => request)
+    if (order.some((bank, i) => bank !== widest[i])) yield order
+  }
 }
 
 interface BankOrder {
   input: SimpleRouteJson
   requests: SimpleRouteJson[]
+  deferBlocked?: boolean
   reserveBanks?: boolean
 }
 
@@ -314,10 +356,64 @@ function withSharedPadOwner({
   return connection
 }
 
+function* spanPlan(
+  input: SimpleRouteJson,
+): Generator<void, RepairedBusDogbones | undefined> {
+  for (const bank of routeParallelSpan(input)) {
+    if (!bank) {
+      yield
+      continue
+    }
+    const plan = assembleBank({ input, bank, surface: "top" })
+    if (!plan) continue
+    const valid = plan.traces.every((t) =>
+      joinedSignalGeometryIsValid({
+        input,
+        trace: joinSignalEscapes(
+          t,
+          plan.escapes.filter((e) => e.connection_name === t.connection_name),
+        ),
+      }),
+    )
+    if (valid) return plan
+  }
+}
+
+// Several banks may branch at one physical port. Resolve every earlier
+// branch when reserving its copper, without changing the emitted trace IDs.
+function sharedPadTraces({
+  request,
+  connections,
+  traces,
+}: {
+  request: SimpleRouteJson
+  connections: Connection[]
+  traces: Trace[]
+}): Trace[] {
+  const owners = new Map<PcbPortId, ConnectionName>()
+  for (const c of request.connections) {
+    for (const p of c.pointsToConnect)
+      if (p.pcb_port_id) owners.set(p.pcb_port_id, c.name)
+  }
+  const shared = new Map<ConnectionName, ConnectionName>()
+  for (const c of connections) {
+    for (const p of c.pointsToConnect) {
+      const alias = p.pcb_port_id && owners.get(p.pcb_port_id)
+      if (alias) shared.set(c.name, alias)
+    }
+  }
+  return traces.map((t) => {
+    const alias = t.connection_name && shared.get(t.connection_name)
+    if (!alias) return t
+    return { ...t, connection_name: alias }
+  })
+}
+
 function* planBanksInOrder({
   input,
   requests,
   reserveBanks,
+  deferBlocked,
 }: BankOrder): Generator<
   void,
   RepairedBusDogbones | { blocked: SimpleRouteJson }
@@ -326,6 +422,8 @@ function* planBanksInOrder({
   const traces: Trace[] = []
   const connections: Connection[] = []
   const ownerByPort = new Map<PcbPortId, ConnectionName>()
+  const original: Connection[] = []
+  const pending: SimpleRouteJson[] = []
   for (const request of requests) {
     const inputForBank = {
       ...request,
@@ -335,12 +433,30 @@ function* planBanksInOrder({
       traces: [...(input.traces ?? []), ...escapes, ...traces],
     }
     const plan = yield* planBank({ input: inputForBank, reserveBanks })
-    if (!plan) return { blocked: request }
+    if (!plan) {
+      if (!deferBlocked) return { blocked: request }
+      pending.push(request)
+      continue
+    }
+    original.push(...request.connections)
     for (const connection of request.connections) {
       for (const { pcb_port_id } of connection.pointsToConnect) {
         if (pcb_port_id) ownerByPort.set(pcb_port_id, connection.name)
       }
     }
+    connections.push(...plan.input.connections)
+    escapes.push(...plan.escapes)
+    traces.push(...plan.traces)
+  }
+  for (const request of pending) {
+    const fixed = sharedPadTraces({
+      request,
+      connections: original,
+      traces: [...escapes, ...traces],
+    })
+    const plan = yield* spanPlan({ ...request, traces: fixed })
+    if (!plan) return { blocked: request }
+    original.push(...request.connections)
     connections.push(...plan.input.connections)
     escapes.push(...plan.escapes)
     traces.push(...plan.traces)
