@@ -17,6 +17,7 @@ import { copperTooClose, VectorScene, type Copper } from "./vector-scene"
 
 export interface BankContext {
   repacking?: boolean
+  outside?: boolean
   input: SimpleRouteJson
   pins: BusBank["pins"]
   pitch: number

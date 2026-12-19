@@ -164,10 +164,17 @@ export function* routeBusBank({
 }: {
   input: SimpleRouteJson
   reserveBanks: boolean
-  retry?: "shared" | "wider"
+  retry?: "shared" | "wider" | "outside"
 }): Generator<BankLane[] | void> {
   const ctx = getBankContext(input)
   if (!ctx) return
+  if (retry === "outside") {
+    for (const bank of gridBanks({ ...ctx, outside: true })) {
+      if (bank) yield* routeMultiRowBank(bank)
+      else yield
+    }
+    return
+  }
   if (retry) ctx.repacking = true
   if (retry === "wider") {
     const wider = [...edgePitches(ctx)][1]
