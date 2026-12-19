@@ -1,4 +1,10 @@
+import { sharedEdge, sharedPortPlans } from "./shared-port-rows"
 import { assembleBank, sharedPadTraces } from "./assemble-bank"
+import {
+  interleavedBanks,
+  routeFieldBanks,
+  finishBanks,
+} from "./route-field-banks"
 import { retrySharedLanding } from "./retry-shared-landing"
 import {
   blockingDetour,
@@ -106,16 +112,36 @@ export function* planParallelBuses(
       const plan = assembleBank({ input, bank, surface })
       if (plan) return plan
     }
-    return yield* planBank({ input })
+    const plan = yield* planBank({ input })
+    if (plan) return plan
+    return yield* spanPlan(input)
   }
 
+  const widestFirst = requests
+    .slice()
+    .sort((a, b) => b.connections.length - a.connections.length)
+  const canMoveRows = Boolean(
+    input.defaultObstacleMargin &&
+      requests.every(
+        (r) => r.connections[0].pointsToConnect[0].layer === "top",
+      ) &&
+      input.minViaPadDiameter &&
+      !input.traces?.length &&
+      !input.pendingRoutingAccess?.length &&
+      !input.differentialPairs?.length &&
+      !input.allowedLayers &&
+      !input.buses?.some((bus) => bus.allowedLayers),
+  )
+  if (canMoveRows) {
+    const taps = yield* planSharedPorts(input, widestFirst)
+    if (taps) return taps
+    const field = yield* planInterleavedBanks(input, widestFirst)
+    if (field) return field
+  }
   const first = yield* tryBankOrder({ input, requests: requests.slice() })
   if (first || input.traces?.length) return first
   // A blocked bank can cycle back to the front while another wide bank
   // remains last. Give the widest corridors first choice on that retry.
-  const widestFirst = requests.sort(
-    (a, b) => b.connections.length - a.connections.length,
-  )
   const direct = yield* tryBankOrder({
     input,
     requests: widestFirst.slice(),
@@ -145,13 +171,77 @@ export function* planParallelBuses(
   }
   // With one or two blocked banks, keep the best alternate packing.
   // Put the smaller bank back first, leaving the wide one room to turn.
-  if (alternative.length && requests.length - alternative.length <= 2)
-    return yield* repackBanks({
+  if (alternative.length && requests.length - alternative.length <= 2) {
+    const packed = yield* repackBanks({
       input,
       placed: alternative,
       requests: widestFirst.toReversed(),
       allowTurn: true,
     })
+    if (packed) return packed
+  }
+}
+
+function* planSharedPorts(
+  input: SimpleRouteJson,
+  requests: SimpleRouteJson[],
+): Generator<void, RepairedBusDogbones | undefined> {
+  const edge = sharedEdge(requests)
+  if (!edge) return
+  const original = yield* planBank({
+    input: edge.taps[0].bank.input,
+    reserveBanks: true,
+  })
+  if (!original) return
+  const others = requests.filter(
+    (r) => !edge.taps.some((t) => t.bank.input === r),
+  )
+  for (const seed of sharedPortPlans({ input, edge, original })) {
+    if (!seed) {
+      yield
+      continue
+    }
+    if (!others.length) return seed
+    const complete = yield* planBanksInOrder({
+      input,
+      requests: others,
+      reserveBanks: true,
+      seed,
+    })
+    if ("blocked" in complete) continue
+    const checked = finishBanks(input, [complete])
+    if (checked) return checked
+  }
+}
+
+function* planInterleavedBanks(
+  input: SimpleRouteJson,
+  requests: SimpleRouteJson[],
+): Generator<void, RepairedBusDogbones | undefined> {
+  const group = interleavedBanks(requests)
+  if (!group) return
+  const others = requests.filter((r) => !group.includes(r))
+  const fieldInput = {
+    ...input,
+    buses: group.flatMap((b) => b.buses!),
+    connections: group.flatMap((b) => b.connections),
+  }
+  const seed = yield* routeFieldBanks({ input: fieldInput, requests: group })
+  if (!seed || !others.length) return seed
+  // Keep the shared escape intact while trying the existing bank orders.
+  // Give long wide corridors the first opportunity to pass the field.
+  for (const order of Array.from(bankOrders(others)).reverse()) {
+    const complete = yield* planBanksInOrder({
+      input,
+      requests: order,
+      reserveBanks: true,
+      deferBlocked: true,
+      seed,
+    })
+    if ("blocked" in complete) continue
+    const checked = finishBanks(input, [complete])
+    if (checked) return checked
+  }
 }
 
 // Short, wide banks have little room to fan out. Long, wide banks need
@@ -181,6 +271,7 @@ function* bankOrders(widest: SimpleRouteJson[]): Generator<SimpleRouteJson[]> {
 }
 
 interface BankOrder {
+  seed?: RepairedBusDogbones
   placed?: PlacedBank[]
   input: SimpleRouteJson
   requests: SimpleRouteJson[]
@@ -252,14 +343,15 @@ function* planBanksInOrder({
   requests,
   reserveBanks,
   deferBlocked,
+  seed,
   placed,
 }: BankOrder): Generator<
   void,
   RepairedBusDogbones | { blocked: SimpleRouteJson }
 > {
-  const escapes: Trace[] = []
-  const traces: Trace[] = []
-  const connections: Connection[] = []
+  const escapes: Trace[] = seed?.escapes.slice() ?? []
+  const traces: Trace[] = seed?.traces.slice() ?? []
+  const connections: Connection[] = seed?.input.connections.slice() ?? []
   const ownerByPort = new Map<PcbPortId, ConnectionName>()
   const original: Connection[] = []
   const pending: SimpleRouteJson[] = []

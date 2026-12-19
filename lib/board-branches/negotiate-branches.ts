@@ -3,7 +3,7 @@ import { BranchSearch } from "./branch-search"
 import type { BoardTrees, BranchRoute, Tree } from "./connection-trees"
 
 interface Phase {
-  trial?: { passes: number; conflicts: number }
+  trial?: { passes: number; conflicts: number; dense?: boolean }
   passes: number
   heuristic: number
   viaLimit: number
@@ -275,7 +275,7 @@ export function* negotiateSurface({
   search: BranchSearch
   trees: Tree[]
   reverse: boolean
-  trial?: { passes: number; conflicts: number }
+  trial?: { passes: number; conflicts: number; dense?: boolean }
   expansionLimit?: number
 }): Generator<void, boolean> {
   const phase: Phase = {
@@ -294,9 +294,9 @@ export function* negotiateSurface({
   if (trial) {
     phase.passes = trial.passes
     phase.heuristic = reverse ? 1.55 : 1.6
-    phase.history = 1.5
+    phase.history = trial.dense ? 2 : 1.5
     phase.initial = 4
-    phase.increase = 0.6
+    phase.increase = trial.dense ? 1.5 : 0.6
     phase.trial = trial
   }
   for (const tree of trees) {
