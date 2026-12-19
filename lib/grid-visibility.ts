@@ -125,6 +125,10 @@ export interface GridRoutingAccess {
     neighbor: GridRoutingAccess["neighbors"][number],
   ): boolean
   softEdgeIsClear(a: Point, b: Point): boolean
+  softEdgeIsClearAt(
+    id: number,
+    neighbor: GridRoutingAccess["neighbors"][number],
+  ): boolean
 }
 
 interface HardGrid {
@@ -393,6 +397,21 @@ export class GridVisibilitySearch extends GridHistoryProjector {
       },
       softEdgeIsClear: (a, b) =>
         this.edgeClear(a.x, a.y, b.x, b.y, this.softBuckets),
+      softEdgeIsClearAt: (id, neighbor) => {
+        if (!this.softBuckets) return true
+        if (!this.accessSoftKnown) {
+          this.accessSoftKnown = new Uint8Array(this.cellCount)
+          this.accessSoftBlocked = new Uint8Array(this.cellCount)
+        }
+        if (!(this.accessSoftKnown[id] & neighbor.bit)) {
+          this.accessSoftKnown[id] |= neighbor.bit
+          const a = this.point(id),
+            b = this.point(id + neighbor.offset)
+          if (!this.edgeClear(a.x, a.y, b.x, b.y, this.softBuckets))
+            this.accessSoftBlocked![id] |= neighbor.bit
+        }
+        return !(this.accessSoftBlocked![id] & neighbor.bit)
+      },
     }
   }
   expanded = 0
@@ -417,6 +436,8 @@ export class GridVisibilitySearch extends GridHistoryProjector {
   private blocked: Uint8Array
   private softMargin: number
   private softBuckets?: CopperBuckets
+  private accessSoftKnown?: Uint8Array
+  private accessSoftBlocked?: Uint8Array
   private readonly hasSoftCopper: boolean
   private softEdgeKnown: Uint8Array = emptyEdgeBytes
   private softMemoLease?: { active: boolean }

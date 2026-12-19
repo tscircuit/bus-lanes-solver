@@ -273,7 +273,7 @@ export class NativeCarrierRouter {
           if (penalty >= 0 && frontier.dominated(ni, minimumCost, travelled))
             continue
           if (!grid.hardEdgeIsClear(cell, n)) continue
-          const softCost = grid.softEdgeIsClear(a, b) ? 0 : penalty
+          const softCost = grid.softEdgeIsClearAt(cell, n) ? 0 : penalty
           if (options.strict && softCost) continue
           if (travelled + remaining(ni) <= cap + 1e-8)
             frontier.add(
@@ -397,20 +397,14 @@ export class NativeCarrierRouter {
         })
         let cost =
           500 *
-          softGroups.reduce(
-            (sum, copper) =>
-              sum +
-              Number(
-                !!this.conflicts.firstConflict(
-                  actual,
-                  copper,
-                  (input.minTraceToPadEdgeClearance ??
-                    input.defaultObstacleMargin ??
-                    0.075) - 1e-8,
-                ),
-              ),
-            0,
-          )
+          this.conflicts.countConflictingGroups({
+            first: actual,
+            groups: softGroups,
+            clearance:
+              (input.minTraceToPadEdgeClearance ??
+                input.defaultObstacleMargin ??
+                0.075) - 1e-8,
+          })
         for (let i = 1; i < candidate.route.length; i++) {
           const a = candidate.route[i - 1],
             b = candidate.route[i],
