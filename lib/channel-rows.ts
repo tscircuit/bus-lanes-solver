@@ -36,7 +36,10 @@ function channelPoint(
 // A trunk and a branch can share a pad without using the same drill.
 // Turn the trunk inside the package at wire pitch. This keeps the entire
 // outer pad edge clear for the branch vias.
-function throughChannel(frame: Frame, end: CornerRow): RoutedRow | undefined {
+export function throughChannel(
+  frame: Frame,
+  end: CornerRow,
+): RoutedRow | undefined {
   const { bank, sites } = end
   const { side, along, sx, sy, center } = frame
   const spacing = bank.width + bankViaClearance(bank.input)
@@ -44,10 +47,13 @@ function throughChannel(frame: Frame, end: CornerRow): RoutedRow | undefined {
   const approaches = []
   for (const [i, { to }] of bank.pins.entries()) {
     const lane = center + sx * (i * spacing - radius)
-    const entry = center + sx * Math.max(radius, i * spacing - radius + spacing)
-    const bend = to[along] + sy * sx * (entry - lane)
+    const edge = Math.sign(to[side] - center)
+    const entry =
+      center + edge * Math.max(radius, edge * (lane - center) + spacing)
+    const bend = to[along] + sy * Math.abs(entry - lane)
     const finish = sites[i][along]
-    if (sx * (to[side] - entry) <= 0 || sy * (finish - bend) <= spacing) return
+    if (edge * (to[side] - entry) <= 0 || sy * (finish - bend) <= spacing)
+      return
     approaches.push([
       channelPoint([to[side], to[along]], side),
       channelPoint([entry, to[along]], side),
