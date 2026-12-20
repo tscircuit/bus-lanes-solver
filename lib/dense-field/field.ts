@@ -54,6 +54,11 @@ export function leadEnd(t: Leg): XY {
   return t.path.at(-1)!
 }
 
+function bankDistance(bank: BallField["banks"][number]): number {
+  const { from, to } = bank.pins[0]
+  return (from.x - to.x) ** 2 + (from.y - to.y) ** 2
+}
+
 export function columnGroups(context: BallField): PackageRows | undefined {
   const { banks, height } = context
 
@@ -74,7 +79,14 @@ export function columnGroups(context: BallField): PackageRows | undefined {
   const [through, adjacent, edge] = runs
   const shared = all.filter((a) => a.length < height / 2)
 
+  // On a shared pad column the lowest tap starts the fold. Place the
+  // nearer connector first when two banks share the same terminals.
   const branches = shared.filter((q) => onColumn(edge[0].pad[0], q))
+  branches.sort(
+    (a, b) =>
+      a[0].pad[1] - b[0].pad[1] ||
+      bankDistance(banks[a[0].i]) - bankDistance(banks[b[0].i]),
+  )
   const split = through.at(-1)!.pad[0]
   const arms = shared.filter((q) => onColumn(split, q))
   const outside = all

@@ -415,40 +415,50 @@ export function* placeBridge(
   const pads = bank.pins.map((p) => p.to)
   const board = withCopper(bank.input, placed)
   const owners = new Map(bank.pins.map((p, i) => [p.connection.name, i + 1]))
-  const target = siteSearch({ input: board, pads, margin: 34, owners })
-  const source = siteSearch({
-    input: board,
-    pads: bank.pins.map((p) => p.from),
-    margin: 34,
-  })
   const span = bank.pins.length
   const gap = Math.ceil(
     (input.minViaPadDiameter! + input.defaultObstacleMargin!) / unit - 1e-6,
   )
   const reach = turnBound({ bank, bounds }, context)
+  if (reach <= 0) return
   const height =
     gap *
     (Math.floor(
       Math.max(...bank.pins.map((p) => toGrid(p.from, context)[1])) / gap,
     ) +
       span)
-  const turn = -reach
+  // Both ends need enough space to reach the entire drill row, including
+  // the turn outside the farthest via. Compute that span in board units.
+  const from = bank.pins.map((p) => p.from)
+  const ys = [...from, ...pads].map((p) => p.y)
+  const low = toBoard([0, height], context).y
+  const high = toBoard([0, height + (span - 1) * gap], context).y
+  const margin = Math.ceil(
+    Math.max(high, ...ys) - Math.min(low, ...ys) + context.pitch,
+  )
+  const target = siteSearch({ input: board, pads, margin, owners })
+  const source = siteSearch({ input: board, pads: from, margin })
+  if (!source || !target) return
+  // Try the landing row just beyond the package edge first, then
+  // neighboring columns in pitch order up to a full bank width away.
+  const edge = Math.ceil((-Math.min(...bounds) - reach) / gap)
+  const columns = Array.from({ length: span + edge }, (_, i) => i)
+  columns.sort((a, b) => Math.abs(a - edge) - Math.abs(b - edge))
   const options = {
     modes: [rotatePad, fromPad, fromDenseRow, rotateRow],
     limit: 4700000,
     passes: 68,
   }
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i <= Math.floor(span / 2); i++) {
     const src = bridgeSites(
       { x: reach - i * gap, count: pads.length, height, gap },
       context,
     )
-    if (!source || !target) return
     const launch = yield* routeLaunch({ state: source, sites: src, options })
     if (!launch) continue
-    for (const n of [2, 0, 1, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    for (const n of columns) {
       const dst = bridgeSites(
-        { x: turn - n * gap, count: pads.length, height, gap },
+        { x: -reach - n * gap, count: pads.length, height, gap },
         context,
       )
       const approach = yield* routeLaunch({

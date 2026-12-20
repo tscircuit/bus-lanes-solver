@@ -59,9 +59,8 @@ export class ConnectorRows {
       groups.outer,
       groups.top,
     ].map((group) => rows[group[0].i])
-    const [innerFacing, outerFacing, southRail, cornerTap] = groups.southTap
-      .map((group) => rows[group[0].i])
-      .sort((a, b) => b.sites.length - a.sites.length || a.i - b.i)
+    const [innerFacing, outerFacing, southRail, cornerTap] =
+      groups.southTap.map((group) => rows[group[0].i])
     const [innerReturn, outerReturn] = groups.rows.map(
       (group) => rows[group[0].i],
     )

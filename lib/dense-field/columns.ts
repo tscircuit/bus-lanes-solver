@@ -12,17 +12,16 @@ import {
   placeBridge,
 } from "./project"
 import { finishOuterBank } from "./finish"
-import type { BallField, PlacedBank, PackageRows } from "./model"
-import type { RepairedBusDogbones } from "../repair-bus-dogbones"
+import { padKey, type PadKey } from "./pad-array"
+import type { BankContext, BallField, PlacedBank, PackageRows } from "./model"
 import { placeBank } from "../row-ends"
 import { packageBank } from "../route-bus-bank"
-import { finishBanks } from "../route-field-banks"
 
 export function* planColumns(
   groups: PackageRows,
   context: BallField,
-): Generator<void, RepairedBusDogbones | undefined> {
-  const { requests, input } = context
+): Generator<void, PlacedBank[] | undefined> {
+  const { requests } = context
 
   const leads = yield* columnExits(groups, context)
   if (!leads) return
@@ -155,35 +154,46 @@ export function* planColumns(
     .filter((r) => !placed.some((p) => p.request === r))
     .map(packageBank)
     .filter((b) => b !== undefined)
-  const back = others.find((b) => toGrid(b.pins[0].from, context)[0] > 0)
-  if (!back) return
-  const left = others.flatMap((b) =>
-    b.pins.map((p) => toGrid(p.to, context)[0]),
-  )
-  const pending = others.filter((b) => b !== back)
-
-  // Route the widest remaining connectors before closing the crossing.
-  const before = pending.filter((b) => b.pins.length >= crossing.sites.length)
-  const after = pending.filter((b) => b.pins.length < crossing.sites.length)
-  for (const b of [...before, back, ...after]) {
-    if (b === back) {
-      if (!(yield* placeBridge({ placed, bank: b, bounds: left }, context)))
-        return
-      continue
-    }
-    if (
-      b.pins.length === south.sites.length &&
-      (yield* finishOuterBank({ placed, b }, context))
-    )
-      continue
-    if (!(yield* placeBank(placed, b))) return
-  }
-  return finishBanks(
-    input,
-    placed.map((p) => p.plan),
-  )
+  if (!(yield* placeConnectors({ placed, others }, context))) return
+  return placed
 }
 
 function snapToPitch(x: number): number {
   return Math.round(x / 4) * 4
+}
+
+// Preserve the local exits before a crossing can fence them in. A tap
+// whose pads are all served can share the established fanout afterwards.
+function* placeConnectors(
+  { placed, others }: { placed: PlacedBank[]; others: BankContext[] },
+  context: BallField,
+): Generator<void, boolean> {
+  const served = new Set<PadKey>()
+  const crossings: BankContext[] = []
+  const taps: BankContext[] = []
+  const { x } = context.origin
+  for (const bank of others) {
+    if (bank.pins.every(({ from, to }) => from.x > x && to.x < x)) {
+      crossings.push(bank)
+      continue
+    }
+    if (bank.pins.every((p) => served.has(padKey(p.to)))) {
+      taps.push(bank)
+      continue
+    }
+    if (!(yield* placeBank(placed, bank))) return false
+    for (const pin of bank.pins) served.add(padKey(pin.to))
+  }
+  const bounds = others.flatMap((bank) =>
+    bank.pins.map((p) => toGrid(p.to, context)[0]),
+  )
+  for (const bank of crossings) {
+    if (yield* placeBridge({ placed, bank, bounds }, context)) continue
+    if (!(yield* placeBank(placed, bank))) return false
+  }
+  for (const b of taps) {
+    if (yield* finishOuterBank({ placed, b }, context)) continue
+    if (!(yield* placeBank(placed, b))) return false
+  }
+  return true
 }

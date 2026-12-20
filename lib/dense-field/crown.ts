@@ -21,14 +21,20 @@ export function branchGroups(context: BallField): Subgroups | undefined {
   if (!column) return
   const top = field.find((q) => q.length >= width && q[0].pad[1] >= height * 2)
   const outer = field.find((q) => q.length > width && q[0].pad[1] === 0)
-  if (!column || !top || !outer) return
+  if (!top || !outer) return
   const upperTap = field
     .filter((q) => q[0].pad[1] > top[0].pad[1])
     .sort((a, b) => a[0].pad[1] - b[0].pad[1])
   const rows = field
     .filter((q) => q.length < width && q[0].pad[1] === column[0].pad[1])
     .sort((a, b) => b[0].pad[0] - a[0].pad[0])
+  // Order equal-width banks from the returning edge inwards.
   const southTap = field.filter((q) => q !== outer && q[0].pad[1] === 0)
+  southTap.sort(
+    (a, b) =>
+      b.length - a.length ||
+      banks[b[0].i].pins[0].from.x - banks[a[0].i].pins[0].from.x,
+  )
   // The parallel layout has two opposed pairs and four taps along
   // the bottom edge. Reject ambiguous roles before laying out any copper.
   if (upperTap.length !== 2 || rows.length !== 2 || southTap.length !== 4)

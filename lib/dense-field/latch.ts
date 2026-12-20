@@ -21,13 +21,11 @@ export function lockBranches(
   const tapColumn = Math.round(
     Math.max(...banks[b].pins.map((p) => toGrid(p.from, context)[0])),
   )
-  const small = southTap.toSorted(
-    (a, b) => b.length - a.length || a[0].i - b[0].i,
-  )
-  const d = via * small.length
+
+  const d = via * southTap.length
   const top = south - (outerRail.length - 1) * 2 - 1 - via - gap
 
-  const outer = small[0].length
+  const outer = southTap[0].length
   const base = top - d * outer
   const reaches = r.gates.filter(
     (t) => t.i !== b || (t.j > outer && t.j < outer * 2 - via),
@@ -69,7 +67,7 @@ export function lockBranches(
       const u = tapColumn + 2 + m + (m >= reaches.length - 2 ? 3 : 0)
       path.push([turn, edge], [turn, above])
       let floor = above
-      if (prev < small[small.length - 1].length) {
+      if (prev < southTap[southTap.length - 1].length) {
         floor -= 0.5
         path.push([tapColumn - 0.75, above], [tapColumn - 1.25, floor])
       }
@@ -92,7 +90,7 @@ export function lockBranches(
     } else {
       prev = t.j
       path.push([turn, edge], [turn, site[1]], site)
-      for (const [n, tap] of small.entries()) {
+      for (const [n, tap] of southTap.entries()) {
         const q = tap.find(
           (q) => padPosition(q, context) === padPosition(t, context),
         )
@@ -102,7 +100,7 @@ export function lockBranches(
         const branch = path.slice(0, -1)
         let site2 = [tapColumn + via, site[1] - n * via]
         if (n > 0) branch.push([tapColumn + via, site[1]])
-        if (n === small.length - 1) {
+        if (n === southTap.length - 1) {
           const turnY = site[1] - gap
           branch.push([tapColumn + via, turnY])
           site2 = [tapColumn - via, turnY - 2 * via]

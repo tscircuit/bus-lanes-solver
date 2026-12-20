@@ -6,26 +6,19 @@ import {
   rotatePad,
 } from "./project"
 import { type ConnectorRows, connectorPads } from "./crossbar"
-import type { RepairedBusDogbones } from "../repair-bus-dogbones"
-import type { SimpleRouteJson, Search } from "./model"
-import { finishBanks } from "../route-field-banks"
+import type { PlacedBank, Search } from "./model"
 
 // The two facing banks compete for the same opening. Reserve their via
 // rows together so neither approach can block the other one's pads.
-export function* finishConnectorRows({
-  input,
-  bundle,
-}: {
-  input: SimpleRouteJson
-  bundle: ConnectorRows
-}): Generator<void, RepairedBusDogbones | undefined> {
+export function* finishConnectorRows(
+  bundle: ConnectorRows,
+): Generator<void, PlacedBank[] | undefined> {
   const {
     innerFacing: inner,
     outerFacing: outer,
     southRail,
     cornerTap,
   } = bundle.rails
-  const { placed } = bundle
   const basic: Search = {
     modes: [fromDenseRow, rotateRow, fromPad],
     passes: 131,
@@ -51,8 +44,5 @@ export function* finishConnectorRows({
   const split = inner.sites.length
   if (!bundle.add(inner, paths.slice(0, split))) return
   if (!bundle.add(outer, paths.slice(split))) return
-  return finishBanks(
-    input,
-    placed.map(({ plan }) => plan),
-  )
+  return bundle.placed
 }
