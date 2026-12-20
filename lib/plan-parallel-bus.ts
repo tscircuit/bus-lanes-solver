@@ -1,4 +1,5 @@
 import {
+  blockingDetour,
   nearbyBanks,
   type PlacedBank,
   prioritizeSharedPorts,
@@ -235,7 +236,7 @@ function* planBank({
 }: {
   input: SimpleRouteJson
   reserveBanks?: boolean
-  retry?: "shared" | "wider"
+  retry?: "shared" | "wider" | "outside"
 }): Generator<void, RepairedBusDogbones | undefined> {
   const surface = input.connections[0].pointsToConnect[0].layer
   // Cap the work per alternative so a single projected bank cannot
@@ -497,15 +498,16 @@ function* insertBank({
   request,
   placed,
   moving,
-  wideFirst,
+  strategy,
 }: {
   request: SimpleRouteJson
   placed: PlacedBank[]
   moving: PlacedBank[]
-  wideFirst: boolean
+  strategy: "incoming" | "wider" | "outside"
 }): Generator<void, PlacedBank[] | undefined> {
   const next = placed.filter((bank) => !moving.includes(bank))
   const displaced = moving.map((bank) => bank.request)
+  const wideFirst = strategy !== "incoming"
   const order = wideFirst ? [...displaced, request] : [request, ...displaced]
   for (const current of order) {
     const traces = sharedPadTraces({
@@ -518,8 +520,10 @@ function* insertBank({
     })
     const input = { ...current, traces }
     let plan: RepairedBusDogbones | undefined
-    if (wideFirst && current !== request)
-      plan = yield* planBank({ input, reserveBanks: true, retry: "wider" })
+    if (strategy !== "incoming" && current !== request) {
+      plan = yield* planBank({ input, reserveBanks: true, retry: strategy })
+      if (!plan && strategy === "outside") return
+    }
     plan ??= yield* planBank({ input, reserveBanks: true, retry: "shared" })
     const local = moving.length > 1 || wideFirst
     plan ??= yield* spanPlan(input, local ? "local" : "initial")
@@ -541,15 +545,23 @@ function* fitBank({
     request,
     placed,
     moving: [],
-    wideFirst: false,
+    strategy: "incoming",
   })
   if (direct) return direct
   for (const moving of nearbyBanks({ request, placed })) {
-    for (const wideFirst of [true, false]) {
-      const next = yield* insertBank({ request, placed, moving, wideFirst })
+    for (const strategy of ["wider", "incoming"] as const) {
+      const next = yield* insertBank({ request, placed, moving, strategy })
       if (next) return next
     }
   }
+  const blocker = blockingDetour({ placed, request })
+  if (blocker)
+    return yield* insertBank({
+      request,
+      placed,
+      moving: [blocker],
+      strategy: "outside",
+    })
 }
 
 function* repackBanks({
