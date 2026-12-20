@@ -1,3 +1,4 @@
+import type { FailedSurfaceRows } from "./failed-surface-rows"
 import { assembleBank } from "./assemble-bank"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import type { SimpleRouteJson } from "./types"
@@ -9,18 +10,20 @@ export function* planBank({
   input,
   reserveBanks = false,
   retry,
+  failedRows,
   bounded = Boolean(retry),
 }: {
   bounded?: boolean
   input: SimpleRouteJson
   reserveBanks?: boolean
+  failedRows?: FailedSurfaceRows
   retry?: "shared" | "wider" | "outside" | "turn"
 }): Generator<void, RepairedBusDogbones | undefined> {
   const surface = input.connections[0].pointsToConnect[0].layer
   // Cap the work per alternative so a single projected bank cannot
   // exhaust the search before trying a straight span.
   let remaining = 1_600
-  for (const bank of routeBusBank({ input, reserveBanks, retry })) {
+  for (const bank of routeBusBank({ input, reserveBanks, retry, failedRows })) {
     if (bounded && remaining-- <= 0) return
     if (!bank) {
       yield

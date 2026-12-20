@@ -1,6 +1,8 @@
 import type { Point, SimpleRouteJson, Trace, Via, Wire } from "../types"
 import { pointSegmentDistanceToPoints } from "../geometry"
 
+export const MAX_GRID_CELLS = 1_000_000
+
 export type Cell = number
 export type NetId = number
 
