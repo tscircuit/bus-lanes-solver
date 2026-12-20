@@ -174,10 +174,12 @@ type Layout =
   | "columns"
   | "adjacent"
   | "inside"
+  | "dense"
 
 // Work inward on opposed edges. At shared corners search out from the
 // drills and leave already clear approaches alone during a local retry.
 const surfaceOrder = {
+  dense: { dense: true },
   inside: { heuristic: 1.05, localRefresh: true },
   corner: { heuristic: 1.05, localRefresh: true },
   perimeter: { heuristic: 1.16, localRefresh: true },
@@ -214,7 +216,10 @@ export function* escapeRows({
     sites: rows.flatMap((r) => r.sites),
     padIndices,
     fromPads:
-      layout === "columns" || layout === "opposed" || layout === "inside",
+      layout === "columns" ||
+      layout === "opposed" ||
+      layout === "inside" ||
+      layout === "dense",
     trial: { conflicts: Infinity, passes: 210, ...surfaceOrder[layout] },
     expansions: 25_200_000,
   })

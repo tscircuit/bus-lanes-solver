@@ -36,7 +36,7 @@ export function crossingCount(bank: PlacedBank, other: Copper[]): number {
   return count
 }
 
-function viaRow(paths: Point[][]): ViaRow {
+export function viaRow(paths: Point[][]): ViaRow {
   const sites = paths.map((path) => path.at(-1)!)
   return {
     paths,

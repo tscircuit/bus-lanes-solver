@@ -1,3 +1,5 @@
+import { routeOpposingRows } from "./route-opposing-rows"
+import { routeFacingRows } from "./route-facing-rows"
 import { routeBlocked } from "./retry-rows"
 import { routePackageRows } from "./route-package-rows"
 import { sharedCorners } from "./corner-banks"
@@ -19,6 +21,7 @@ import {
   placedPorts,
   type PlacedBank,
   prioritizeSharedPorts,
+  prioritizeCoveredPads,
 } from "./nearby-banks"
 import { routeParallelSpan, type SpanSearch } from "./route-parallel-span"
 import { joinSignalEscapes } from "./join-signal-escapes"
@@ -164,6 +167,7 @@ export function* planParallelBuses(
   // Defer blocked banks until we know which straight channels remain.
   const placed: PlacedBank[] = []
   let alternative: PlacedBank[] = []
+  const previous = new Map<SimpleRouteJson, PlacedBank>()
   let withoutWidest: PlacedBank[] = []
   for (const order of bankOrders(widestFirst)) {
     const banks = order === widestFirst ? placed : []
@@ -175,6 +179,9 @@ export function* planParallelBuses(
       placed: banks,
     })
     if (!("blocked" in packed)) return packed
+    for (const bank of banks) {
+      if (!previous.has(bank.request)) previous.set(bank.request, bank)
+    }
     if (canMoveRows && banks === placed) {
       const retry = yield* routeBlocked({
         input,
@@ -223,6 +230,68 @@ export function* planParallelBuses(
     })
     if (packed) return packed
   }
+  if (!canMoveRows) return
+  const split = yield* routeOpposingRows({
+    input,
+    requests: widestFirst,
+    previous: [...previous.values()],
+  })
+  if (split) return yield* finishRows({ input, ...split })
+  if (!withoutWidest.length) return
+  return yield* retryFacingRows({
+    input,
+    requests: widestFirst,
+    first: withoutWidest[0],
+  })
+}
+
+function* retryFacingRows({
+  input,
+  requests,
+  first,
+}: {
+  input: SimpleRouteJson
+  requests: SimpleRouteJson[]
+  first: PlacedBank
+}): Generator<void, RepairedBusDogbones | undefined> {
+  const [widest, ...rest] = requests
+  const placed = [first]
+  const plan = yield* routeFacingRows(withCopper(widest, placed))
+  if (!plan) return
+  placed.push({ request: widest, plan })
+  const pending = rest.filter((r) => r !== first.request)
+  return yield* finishRows({ input, placed, pending, prioritize: true })
+}
+
+function* finishRows({
+  input,
+  placed,
+  pending,
+  prioritize = false,
+}: {
+  input: SimpleRouteJson
+  placed: PlacedBank[]
+  pending: SimpleRouteJson[]
+  prioritize?: boolean
+}): Generator<void, RepairedBusDogbones | undefined> {
+  let prioritized = !prioritize
+  while (pending.length) {
+    const request = pending.shift()!
+    const board = withCopper(request, placed)
+    let next = yield* planBank({ input: board, reserveBanks: true })
+    if (!next && !prioritized) {
+      prioritizeCoveredPads({ pending, placed })
+      prioritized = true
+    }
+    next ??= yield* spanPlan(board, "local")
+    next ??= yield* spanPlan(board, "fromVia")
+    if (!next) return
+    placed.push({ request, plan: next })
+  }
+  return finishBanks(
+    input,
+    placed.map((b) => b.plan),
+  )
 }
 
 function* retryCrossing({

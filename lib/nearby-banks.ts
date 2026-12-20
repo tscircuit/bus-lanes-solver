@@ -121,3 +121,34 @@ export function blockingDetour({
   }
   return blocker
 }
+
+// A pad over a carrier cannot drill straight through it. Once an aligned
+// landing fails, give banks with fewer open pad exits the first free span.
+export function prioritizeCoveredPads({
+  pending,
+  placed,
+}: {
+  pending: SimpleRouteJson[]
+  placed: PlacedBank[]
+}): void {
+  const traces = placed.flatMap((b) => b.plan.traces)
+  const scores = new Map<SimpleRouteJson, number>()
+  for (const request of pending) {
+    const clearance =
+      request.defaultObstacleMargin! +
+      (request.minViaPadDiameter! + request.minTraceWidth) / 2
+    let covered = 0
+    for (const pad of terminals(request)) {
+      const blocked = traces.some(({ route }) =>
+        route.some(
+          (p, i) =>
+            i > 0 &&
+            pointSegmentDistanceToPoints(pad, route[i - 1], p) < clearance,
+        ),
+      )
+      if (blocked) covered++
+    }
+    scores.set(request, covered / request.connections.length)
+  }
+  pending.sort((a, b) => scores.get(b)! - scores.get(a)!)
+}
