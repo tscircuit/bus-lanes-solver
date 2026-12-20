@@ -1,0 +1,73 @@
+{
+  "name": "@tscircuit/bus-lanes-solver",
+  "version": "0.0.96",
+  "type": "module",
+  "module": "dist/index.js",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "start": "cosmos",
+    "build:site": "cosmos-export",
+    "build": "tsup && dts-bundle-generator --config dts-bundle.config.json",
+    "test:package": "bun run build && bun scripts/check-package.ts",
+    "benchmark:shared-pairs": "bun scripts/benchmark-am3352-shared-pairs.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.15",
+    "@flatten-js/core": "1.6.2",
+    "@tscircuit/alphabet": "0.0.25",
+    "@tscircuit/am3352-fanout-generator": "github:tscircuit/fanout-solver#e202cef0a97f59bb9a72357e8eeb5e9f1349529e",
+    "@tscircuit/checks": "0.0.264",
+    "@tscircuit/circuit-json-util": "0.0.119",
+    "@tscircuit/dogbone-solver": "https://jscdn.tscircuit.com/@tscircuit/dogbone-solver/0.0.5.tgz",
+    "@tscircuit/fanout-solver": "github:tscircuit/fanout-solver#8a0e3271cee4fdbe48b4b093d952711085789fad",
+    "@tscircuit/math-utils": "^0.0.38",
+    "@tscircuit/solver-utils": "^0.0.21",
+    "@types/bun": "latest",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "bun-match-svg": "0.0.17",
+    "circuit-json": "0.0.538",
+    "circuit-json-to-connectivity-map": "^0.0.30",
+    "circuit-to-svg": "0.0.453",
+    "dts-bundle-generator": "^9.5.1",
+    "format-si-unit": "^0.0.14",
+    "graphics-debug": "^0.0.95",
+    "react": "^19",
+    "react-cosmos": "^7.0.0",
+    "react-cosmos-plugin-vite": "^7.0.0",
+    "react-dom": "^19",
+    "schematic-symbols": "0.0.248",
+    "svgo": "4.0.1",
+    "transformation-matrix": "^3.1.0",
+    "tsup": "^8.5.0",
+    "typescript": "5.9.3",
+    "vite": "^7.3.0",
+    "yalps": "0.6.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tscircuit/bus-lanes-solver.git"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "overrides": {
+    "typescript": "5.9.3"
+  }
+}
