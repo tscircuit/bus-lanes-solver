@@ -176,11 +176,13 @@ type Layout =
   | "inside"
   | "dense"
   | "shared"
+  | "tap"
   | "inward"
 
 // Work inward on opposed edges. At shared corners search out from the
 // drills and leave already clear approaches alone during a local retry.
 const surfaceOrder = {
+  tap: { dense: true, heuristic: 1.25, localRefresh: true },
   dense: { dense: true },
   shared: { dense: true, avoidSiblingDrills: true },
   inward: { dense: true },
@@ -226,6 +228,7 @@ export function* escapeRows({
       layout === "opposed" ||
       layout === "inside" ||
       layout === "dense" ||
+      layout === "tap" ||
       layout === "shared",
     trial: { conflicts: Infinity, passes: 210, ...surfaceOrder[layout] },
     expansions: 25_200_000,
