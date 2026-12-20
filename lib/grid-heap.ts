@@ -1,152 +1,144 @@
-/** Numeric A* queue: lowest f, then largest g (closest to the goal), then
- * insertion order. Progress breaks equal-cost plateaus without weighting h. */
+const INITIAL_CAPACITY = 1024
+
+/**
+ * Indexed A* queue. Each cell keeps a stable leaf until it is popped.
+ * Internal nodes store the winner of their two children, so a change only
+ * replays comparisons along one path. Zero denotes an empty slot.
+ */
 export class GridHeap {
-  private ids = new Int32Array(1024)
-  private costs = new Float64Array(1024)
-  private priorities = new Float64Array(1024)
-  private sequences = new Float64Array(1024)
+  private readonly positions: Int32Array
+  private ids = new Int32Array(INITIAL_CAPACITY + 1)
+  private costs = new Float64Array(INITIAL_CAPACITY + 1)
+  private priorities = new Float64Array(INITIAL_CAPACITY + 1)
+  private sequences = new Float64Array(INITIAL_CAPACITY + 1)
+  private winners = new Int32Array(2 * INITIAL_CAPACITY)
+  private free = 0
+  private last = 0
   private size = 0
-  private positions: Int32Array
-  constructor(cellCount: number) {
-    this.positions = new Int32Array(cellCount)
-  }
   private sequence = 0
   id = 0
   g = 0
-  get length() {
+
+  constructor(cellCount: number) {
+    this.positions = new Int32Array(cellCount)
+    this.priorities[0] = Infinity
+    this.costs[0] = -Infinity
+    this.sequences[0] = Infinity
+  }
+
+  get length(): number {
     return this.size
   }
-  get storageBytes() {
+  get storageBytes(): number {
     return (
       this.positions.byteLength +
       this.ids.byteLength +
       this.costs.byteLength +
       this.priorities.byteLength +
-      this.sequences.byteLength
+      this.sequences.byteLength +
+      this.winners.byteLength
     )
   }
-  clear() {
-    // Removed cells already have a zero position. Clear only queued cells so
-    // a completed or canceled search can reuse its buffers without a grid fill.
-    for (let i = 0; i < this.size; i++) this.positions[this.ids[i]] = 0
+
+  clear(): void {
+    for (let slot = 1; slot <= this.last; slot++) {
+      const id = this.ids[slot]
+      if (id >= 0) this.positions[id] = 0
+    }
+    // Reset only the occupied prefix at each level. A short search after a
+    // wide one should not clear a full board or the previous peak capacity.
+    let count = this.last
+    for (let start = this.winners.length / 2; start >= 1; start /= 2) {
+      this.winners.fill(0, start, start + count)
+      count = (count + 1) >> 1
+    }
+    this.last = 0
+    this.free = 0
     this.size = 0
     this.sequence = 0
     this.id = 0
     this.g = 0
   }
-  push(id: number, g: number, f: number) {
-    const seq = this.sequence++
-    const previous = this.positions[id]
-    if (
-      previous &&
-      (f > this.priorities[previous - 1] ||
-        (f === this.priorities[previous - 1] && g <= this.costs[previous - 1]))
-    ) {
-      this.sink(previous - 1, id, g, f, seq)
-      return
+
+  private grow(): void {
+    const capacity = this.winners.length
+    const ids = new Int32Array(capacity + 1)
+    const costs = new Float64Array(capacity + 1)
+    const priorities = new Float64Array(capacity + 1)
+    const sequences = new Float64Array(capacity + 1)
+    ids.set(this.ids)
+    costs.set(this.costs)
+    priorities.set(this.priorities)
+    sequences.set(this.sequences)
+    // The old tree becomes the left half of the new tree.
+    const winners = new Int32Array(2 * capacity)
+    for (let level = 1; level < capacity; level *= 2) {
+      winners.set(this.winners.subarray(level, 2 * level), 2 * level)
     }
-    let i = previous ? previous - 1 : this.size++
-    if (i === this.ids.length) {
-      const ids = new Int32Array(i * 2),
-        costs = new Float64Array(i * 2),
-        priorities = new Float64Array(i * 2),
-        sequences = new Float64Array(i * 2)
-      ids.set(this.ids)
-      costs.set(this.costs)
-      priorities.set(this.priorities)
-      sequences.set(this.sequences)
-      this.ids = ids
-      this.costs = costs
-      this.priorities = priorities
-      this.sequences = sequences
-    }
-    const { ids, positions, costs, priorities, sequences } = this
-    while (i > 0) {
-      const p = (i - 1) >> 2
-      const pf = priorities[p]
-      if (
-        f > pf ||
-        (f === pf && (g < costs[p] || (g === costs[p] && seq >= sequences[p])))
-      )
-        break
-      ids[i] = ids[p]
-      positions[ids[i]] = i + 1
-      costs[i] = costs[p]
-      priorities[i] = pf
-      sequences[i] = sequences[p]
-      i = p
-    }
-    ids[i] = id
-    positions[id] = i + 1
-    costs[i] = g
-    priorities[i] = f
-    sequences[i] = seq
+    winners[1] = winners[2]
+    this.winners = winners
+    this.ids = ids
+    this.costs = costs
+    this.priorities = priorities
+    this.sequences = sequences
   }
-  pop() {
-    const { ids, positions, costs, priorities, sequences } = this
-    this.id = ids[0]
-    this.g = costs[0]
-    positions[this.id] = 0
-    const n = --this.size
-    const id = ids[n],
-      g = costs[n],
-      f = priorities[n],
-      seq = sequences[n]
-    if (!n) return
-    this.sink(0, id, g, f, seq)
+
+  private allocate(): number {
+    if (!this.free) {
+      if (this.last + 1 === this.ids.length) this.grow()
+      return ++this.last
+    }
+    const slot = this.free
+    this.free = -this.ids[slot] - 1
+    return slot
   }
-  private sink(i: number, id: number, g: number, f: number, seq: number) {
-    const n = this.size
-    const start = i
-    const { ids, costs, priorities, sequences, positions } = this
-    // Descend the hole to a leaf, then place the replacement upwards. Popping
-    // a near-largest leaf avoids a replacement comparison at every level.
-    while (i * 4 + 1 < n) {
-      let child = i * 4 + 1
-      let cf = priorities[child],
-        cg = costs[child],
-        cs = sequences[child]
-      const end = Math.min(child + 4, n)
-      for (let other = child + 1; other < end; other++) {
-        const of = priorities[other]
-        if (
-          of < cf ||
-          (of === cf &&
-            (costs[other] > cg ||
-              (costs[other] === cg && sequences[other] < cs)))
-        ) {
-          child = other
-          cf = of
-          cg = costs[other]
-          cs = sequences[other]
-        }
-      }
-      ids[i] = ids[child]
-      positions[ids[i]] = i + 1
-      costs[i] = cg
-      priorities[i] = cf
-      sequences[i] = cs
-      i = child
+
+  push(id: number, g: number, f: number): void {
+    let slot = this.positions[id]
+    if (!slot) {
+      slot = this.allocate()
+      this.positions[id] = slot
+      this.ids[slot] = id
+      this.size++
     }
-    while (i > start) {
-      const p = (i - 1) >> 2
-      const pf = priorities[p]
+    this.costs[slot] = g
+    this.priorities[slot] = f
+    this.sequences[slot] = this.sequence++
+    this.update(slot, slot)
+  }
+
+  pop(): void {
+    const slot = this.winners[1]
+    this.id = this.ids[slot]
+    this.g = this.costs[slot]
+    this.positions[this.id] = 0
+    this.size--
+    // Grid IDs are nonnegative. Recycle vacant slots as a free list.
+    this.ids[slot] = -this.free - 1
+    this.free = slot
+    this.update(slot, 0)
+  }
+
+  private update(slot: number, winner: number): void {
+    const { winners, priorities, costs, sequences } = this
+    let node = winners.length / 2 + slot - 1
+    winners[node] = winner
+    while (node > 1) {
+      const other = winners[node ^ 1]
+      node >>= 1
+      // Lowest f, then highest g, then earliest insertion.
       if (
-        f > pf ||
-        (f === pf && (g < costs[p] || (g === costs[p] && seq >= sequences[p])))
+        priorities[other] < priorities[winner] ||
+        (priorities[other] === priorities[winner] &&
+          (costs[other] > costs[winner] ||
+            (costs[other] === costs[winner] &&
+              sequences[other] < sequences[winner])))
       )
-        break
-      ids[i] = ids[p]
-      positions[ids[i]] = i + 1
-      costs[i] = costs[p]
-      priorities[i] = pf
-      sequences[i] = sequences[p]
-      i = p
+        winner = other
+      // A replacement can keep its slot but change its score. Stop only
+      // if an unchanged competitor still wins this subtree.
+      if (winner !== slot && winners[node] === winner) return
+      winners[node] = winner
     }
-    ids[i] = id
-    positions[id] = i + 1
-    costs[i] = g
-    priorities[i] = f
-    sequences[i] = seq
   }
 }
