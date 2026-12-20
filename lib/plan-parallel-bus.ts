@@ -1,3 +1,4 @@
+import { routeBallFold } from "./route-ball-fold"
 import { routeChannelBanks } from "./route-channel-banks"
 import { withCopper } from "./reconnect-bank"
 import { routeAdjacentEdges } from "./route-adjacent-edges"
@@ -124,6 +125,8 @@ export function* planParallelBuses(
       !input.buses?.some((bus) => bus.allowedLayers),
   )
   if (canMoveRows) {
+    const folded = yield* routeBallFold(input, widestFirst)
+    if (folded) return folded
     const split = yield* routePackageRows(input, widestFirst)
     if (split) return split
     const corner = yield* planCorners(input, widestFirst)
