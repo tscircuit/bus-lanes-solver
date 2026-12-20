@@ -236,7 +236,7 @@ function* planBank({
 }: {
   input: SimpleRouteJson
   reserveBanks?: boolean
-  retry?: "shared" | "wider" | "outside"
+  retry?: "shared" | "wider" | "outside" | "turn"
 }): Generator<void, RepairedBusDogbones | undefined> {
   const surface = input.connections[0].pointsToConnect[0].layer
   // Cap the work per alternative so a single projected bank cannot
@@ -290,18 +290,33 @@ export function* planParallelBuses(
 
   // Defer blocked banks until we know which straight channels remain.
   const placed: PlacedBank[] = []
+  let alternative: PlacedBank[] = []
   for (const order of bankOrders(widestFirst)) {
+    const banks = order === widestFirst ? placed : []
     const packed = yield* planBanksInOrder({
       input,
       requests: order,
       reserveBanks: true,
       deferBlocked: true,
-      placed: order === widestFirst ? placed : undefined,
+      placed: banks,
     })
     if (!("blocked" in packed)) return packed
+    if (banks !== placed && banks.length >= alternative.length)
+      alternative = banks
   }
-  if (placed.length)
-    return yield* repackBanks({ input, placed, requests: widestFirst })
+  if (placed.length) {
+    const plan = yield* repackBanks({ input, placed, requests: widestFirst })
+    if (plan) return plan
+  }
+  // With one or two blocked banks, keep the best alternate packing.
+  // Put the smaller bank back first, leaving the wide one room to turn.
+  if (alternative.length && requests.length - alternative.length <= 2)
+    return yield* repackBanks({
+      input,
+      placed: alternative,
+      requests: widestFirst.toReversed(),
+      allowTurn: true,
+    })
 }
 
 // Short, wide banks have little room to fan out. Long, wide banks need
@@ -503,11 +518,11 @@ function* insertBank({
   request: SimpleRouteJson
   placed: PlacedBank[]
   moving: PlacedBank[]
-  strategy: "incoming" | "wider" | "outside"
+  strategy: "incoming" | "wider" | "outside" | "turn"
 }): Generator<void, PlacedBank[] | undefined> {
   const next = placed.filter((bank) => !moving.includes(bank))
   const displaced = moving.map((bank) => bank.request)
-  const wideFirst = strategy !== "incoming"
+  const wideFirst = strategy === "wider" || strategy === "outside"
   const order = wideFirst ? [...displaced, request] : [request, ...displaced]
   for (const current of order) {
     const traces = sharedPadTraces({
@@ -520,7 +535,12 @@ function* insertBank({
     })
     const input = { ...current, traces }
     let plan: RepairedBusDogbones | undefined
-    if (strategy !== "incoming" && current !== request) {
+    if (strategy === "turn" && current === request) {
+      plan = yield* planBank({ input, reserveBanks: true, retry: "turn" })
+      if (!plan) return
+    } else if (strategy === "turn") {
+      plan = yield* planBank({ input, reserveBanks: true })
+    } else if (strategy !== "incoming" && current !== request) {
       plan = yield* planBank({ input, reserveBanks: true, retry: strategy })
       if (!plan && strategy === "outside") return
     }
@@ -565,6 +585,7 @@ function* fitBank({
 }
 
 function* repackBanks({
+  allowTurn = false,
   input,
   placed,
   requests,
@@ -572,13 +593,21 @@ function* repackBanks({
   input: SimpleRouteJson
   placed: PlacedBank[]
   requests: SimpleRouteJson[]
+  allowTurn?: boolean
 }): Generator<void, RepairedBusDogbones | undefined> {
   const pending = requests.filter(
     (request) => !placed.some((b) => b.request === request),
   )
   while (pending.length) {
     const request = pending.shift()!
-    const next = yield* fitBank({ request, placed })
+    let next: PlacedBank[] | undefined
+    if (allowTurn && !pending.length) {
+      const moving = nearbyBanks({ request, placed }).next().value
+      if (moving)
+        next = yield* insertBank({ request, placed, moving, strategy: "turn" })
+    } else {
+      next = yield* fitBank({ request, placed })
+    }
     if (!next) return
     const moved = next.filter((bank) => !placed.includes(bank))
     prioritizeSharedPorts({ pending, moved })

@@ -164,12 +164,16 @@ export function* routeBusBank({
 }: {
   input: SimpleRouteJson
   reserveBanks: boolean
-  retry?: "shared" | "wider" | "outside"
+  retry?: "shared" | "wider" | "outside" | "turn"
 }): Generator<BankLane[] | void> {
   const ctx = getBankContext(input)
   if (!ctx) return
-  if (retry === "outside") {
-    for (const bank of gridBanks({ ...ctx, outside: true })) {
+  if (retry === "outside" || retry === "turn") {
+    for (const bank of gridBanks({
+      ...ctx,
+      outside: retry === "outside",
+      slideLaunch: retry === "turn",
+    })) {
       if (bank) yield* routeMultiRowBank(bank)
       else yield
     }
@@ -213,7 +217,7 @@ function* routeMultiRowBank(bank: GridBank): Generator<BankLane[] | void> {
         launches: bank.launches,
         landings: [landing],
         radius,
-        allowReturn: false,
+        allowReturn: ctx.slideLaunch ?? false,
       },
       ctx.width + bankViaClearance(input),
     )
