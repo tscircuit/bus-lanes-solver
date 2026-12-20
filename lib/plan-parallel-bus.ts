@@ -1,3 +1,4 @@
+import { planDense } from "./dense-field/plan-dense"
 import { routeInterlockingColumns } from "./route-interlocking-columns"
 import { routeBallFold } from "./route-ball-fold"
 import { routeChannelBanks } from "./route-channel-banks"
@@ -126,6 +127,8 @@ export function* planParallelBuses(
       !input.buses?.some((bus) => bus.allowedLayers),
   )
   if (canMoveRows) {
+    const dense = yield* planDense(input, widestFirst)
+    if (dense) return dense
     const folded = yield* routeBallFold(input, widestFirst)
     if (folded) return folded
     const split = yield* routePackageRows(input, widestFirst)

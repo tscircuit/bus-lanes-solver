@@ -42,14 +42,16 @@ export function makeEnd({
   pad,
   fromVia,
   id,
+  wireOnly,
 }: {
+  wireOnly?: boolean
   grid: BoardGrid
   site: Cell
   pad: Terminal
   fromVia: boolean
   id: NetId
 }): Tree {
-  grid.reserveLanding({ site, owner: id })
+  grid.reserveLanding({ site, owner: id, wireOnly })
   const terminal = grid.cell(pad)
   const start = fromVia ? site : terminal
   const target = fromVia ? terminal : site
