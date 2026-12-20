@@ -1,5 +1,5 @@
 import type { BankContext } from "./find-via-rows"
-import { distance } from "./geometry"
+import { distance, length } from "./geometry"
 import { bankViaClearance } from "./project-bus-bank"
 import { meanPoint } from "./route-site-row"
 import type { Point } from "./types"
@@ -103,5 +103,73 @@ export function* turnedRuns({
           yield { path, sign, score, launch }
       }
     }
+  }
+}
+
+// A bank tapped on the far side of a package can start by heading away
+// from the connector, then come back across the edge on a long diagonal.
+export function* returnRuns({
+  bank,
+  sites,
+}: {
+  bank: BankContext
+  sites: Point[]
+}): Generator<OffsetRun> {
+  const { pins, pitch, width } = bank
+  const along = sites[0].x === sites[1].x ? "x" : "y"
+  const across = along === "x" ? "y" : "x"
+  const start = meanPoint(sites)
+  const target = meanPoint(pins.map((p) => p.from))
+  const head = Math.sign(start[along] - target[along])
+  const direction = Math.sign(target[across] - start[across])
+  if (!head || !direction) return
+  const orientation = Math.sign(sites[1][across] - sites[0][across])
+  const sign = along === "x" ? head * orientation : -head * orientation
+  const radius = ((pins.length - 1) * pitch) / 2
+  const tangent = Math.ceil((radius * (Math.SQRT2 - 1) + width) / width) * width
+  const chamfer = Math.ceil((Math.SQRT2 * tangent) / width) * width
+  const snap = (n: number) => +(Math.round(n / width) * width).toFixed(6)
+  const span = Math.abs(target[across] - start[across])
+  const depth = Math.min(32, Math.floor(span / (2 * pitch)))
+  for (let inset = depth - 2; inset <= Math.min(depth + 6, 32); inset++) {
+    for (let shift = pins.length - 1; shift <= 2 * (pins.length - 1); shift++) {
+      const end = { ...target }
+      end[along] = snap(target[along] + head * shift * pitch)
+      end[across] = snap(target[across] - direction * inset * pitch)
+      for (const run of [tangent, tangent + width, tangent + 2 * width]) {
+        const turn: Turn = { start, end, along, head, run, tangent }
+        for (const path of returnPaths(turn, chamfer))
+          yield { path, sign, score: distance(target, end) + length(path) / 2 }
+      }
+    }
+  }
+}
+
+function* returnPaths(
+  { start, end, along, head, run, tangent }: Turn,
+  chamfer: number,
+): Generator<Point[]> {
+  const across = along === "x" ? "y" : "x"
+  const direction = Math.sign(end[across] - start[across])
+  const first = { ...start, [along]: start[along] + head * run }
+  const turn = {
+    ...first,
+    [along]: first[along] + head * chamfer,
+    [across]: first[across] + direction * chamfer,
+  }
+  const delta = head * (turn[along] - end[along])
+  if (delta <= 0) return
+  for (const step of [2, 3, 4, 5]) {
+    const base = turn[across] + direction * step * tangent
+    const lead = base + direction * delta
+    if (direction * (end[across] - lead) < tangent) continue
+    yield [
+      start,
+      first,
+      turn,
+      { ...turn, [across]: base },
+      { ...end, [across]: lead },
+      end,
+    ]
   }
 }
