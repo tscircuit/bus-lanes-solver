@@ -1,3 +1,6 @@
+import { sharedPadTraces } from "./assemble-bank"
+import { branchRows } from "./branch-rows"
+import { crossingRows } from "./crossing-rows"
 import {
   type Approach,
   adjacentRows,
@@ -75,6 +78,7 @@ function* extendRow({
   approach: Approach
   reserved: Point[]
 }): Generator<void, RepairedBusDogbones | undefined> {
+  if (approach === "extended") return yield* freeEnd(row, "extended")
   if (approach === "free") return yield* freeEnd(row, true)
   if (approach === "wide") return yield* freeEnd(row)
   let runs: Generator<OffsetRun> | undefined
@@ -102,8 +106,15 @@ function* appendEdge({
   group: EdgeLayout
   placed: PlacedBank[]
 }): Generator<void, boolean> {
-  const traces = placed.flatMap(({ plan }) => [...plan.traces, ...plan.escapes])
   const { rows, layout, order } = group
+  const traces = sharedPadTraces({
+    request: {
+      ...input,
+      connections: rows.flatMap((r) => r.bank.input.connections),
+    },
+    connections: placed.flatMap((p) => p.request.connections),
+    traces: placed.flatMap(({ plan }) => [...plan.traces, ...plan.escapes]),
+  })
   const routes = yield* escapeRows({
     input: { ...input, traces },
     rows,
@@ -162,4 +173,59 @@ export function* routeBlocked({
     input,
     keep.map((b) => b.plan),
   )
+}
+
+export function* routeBranchRows({
+  input,
+  requests,
+  placed,
+}: {
+  input: SimpleRouteJson
+  requests: SimpleRouteJson[]
+  placed: PlacedBank[]
+}): Generator<
+  void,
+  { placed: PlacedBank[]; pending: SimpleRouteJson[] } | undefined
+> {
+  const banks: BankContext[] = []
+  for (const request of requests) {
+    const bank = packageBank(request)
+    if (!bank) return
+    banks.push(bank)
+  }
+  const open = banks.filter((b) => !placed.some((p) => p.request === b.input))
+  const branches = branchRows({ banks, pending: open, placed })
+  if (!branches) return
+  const groups = [...branches]
+  for (const bank of open) {
+    const crossing = crossingRows(banks, bank)
+    if (crossing) groups.push(...crossing)
+  }
+  const moving = new Set(groups.flatMap((g) => g.rows.map((r) => r.bank.input)))
+  const keep = placed.filter((p) => !moving.has(p.request))
+  // Leave buried contacts until the escape rows around them have been reserved.
+  const buried = branches[1].rows[1].bank.pins.map((p) => p.to)
+  const xs = buried.map((p) => p.x),
+    ys = buried.map((p) => p.y)
+  const margin =
+    Math.min(
+      Math.max(...xs) - Math.min(...xs),
+      Math.max(...ys) - Math.min(...ys),
+    ) / 2
+  const fixed = keep.filter(
+    (p) =>
+      !p.request.connections.every((c) => {
+        const pad = c.pointsToConnect[1]
+        return (
+          pad.x >= Math.min(...xs) - margin &&
+          pad.x <= Math.max(...xs) + margin &&
+          pad.y >= Math.min(...ys) - margin &&
+          pad.y <= Math.max(...ys) + margin
+        )
+      }),
+  )
+  for (const group of groups)
+    if (!(yield* appendEdge({ input, group, placed: fixed }))) return
+  const pending = requests.filter((r) => !fixed.some((p) => p.request === r))
+  return { placed: fixed, pending }
 }

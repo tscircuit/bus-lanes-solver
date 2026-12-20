@@ -12,10 +12,11 @@ export type Approach =
   | "return"
   | "translate"
   | "wide"
+  | "extended"
 
 export interface EdgeLayout {
   rows: CornerRow[]
-  layout: "corner" | "adjacent" | "opposed" | "inside"
+  layout: "dense" | "inward" | "corner" | "adjacent" | "opposed" | "inside"
   order: { row: CornerRow; approach: Approach }[]
 }
 

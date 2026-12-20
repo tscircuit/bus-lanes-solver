@@ -10,7 +10,7 @@ import { supportsGrid } from "./board-branches/route-board-branches"
 import { distance, simplify } from "./geometry"
 import { padApproach } from "./multi-row-bank"
 import { makeEnd } from "./route-parallel-span"
-import type { Point, SimpleRouteJson, Terminal } from "./types"
+import type { ConnectionName, Point, SimpleRouteJson, Terminal } from "./types"
 
 export function meanPoint(pads: Point[]): Point {
   let x = 0,
@@ -27,10 +27,12 @@ export function siteSearch({
   input,
   pads,
   margin,
+  owners,
 }: {
   input: SimpleRouteJson
   pads: Terminal[]
   margin: number
+  owners?: ReadonlyMap<ConnectionName, number>
 }): SiteSearch | undefined {
   const xs = pads.map((p) => p.x),
     ys = pads.map((p) => p.y)
@@ -55,7 +57,10 @@ export function siteSearch({
     }),
     true,
   )
-  for (const trace of input.traces ?? []) grid.reserveTrace(trace, -1)
+  for (const trace of input.traces ?? []) {
+    const owner = trace.connection_name && owners?.get(trace.connection_name)
+    grid.reserveTrace(trace, owner || -1)
+  }
   return {
     input,
     search: new BranchSearch(grid),

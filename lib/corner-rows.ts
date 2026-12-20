@@ -4,7 +4,7 @@ import { distance, simplify } from "./geometry"
 import { bankViaClearance } from "./project-bus-bank"
 import { routeSites, siteSearch } from "./route-site-row"
 import { turnClearance } from "./turned-bus-runs"
-import type { Point, SimpleRouteJson, Terminal } from "./types"
+import type { ConnectionName, Point, SimpleRouteJson, Terminal } from "./types"
 
 export interface CornerRow {
   bank: BankContext
@@ -175,11 +175,13 @@ type Layout =
   | "adjacent"
   | "inside"
   | "dense"
+  | "inward"
 
 // Work inward on opposed edges. At shared corners search out from the
 // drills and leave already clear approaches alone during a local retry.
 const surfaceOrder = {
   dense: { dense: true },
+  inward: { dense: true },
   inside: { heuristic: 1.05, localRefresh: true },
   corner: { heuristic: 1.05, localRefresh: true },
   perimeter: { heuristic: 1.16, localRefresh: true },
@@ -201,15 +203,17 @@ export function* escapeRows({
 }): Generator<void, RoutedRow[] | undefined> {
   const pads: Terminal[] = []
   const padIndices: number[] = []
+  const owners = new Map<ConnectionName, number>()
   for (const { bank } of rows)
-    for (const { to } of bank.pins) {
+    for (const { to, connection } of bank.pins) {
       let i = pads.findIndex(
         (p) => p.pcb_port_id === to.pcb_port_id && distance(p, to) < 1e-6,
       )
       if (i < 0) i = pads.push(to) - 1
       padIndices.push(i)
+      owners.set(connection.name, i + 1)
     }
-  const state = siteSearch({ input, pads, margin })
+  const state = siteSearch({ input, pads, margin, owners })
   if (!state) return
   const paths = yield* routeSites({
     state,
