@@ -1,5 +1,6 @@
 import { sharedEdge, sharedPortPlans } from "./shared-port-rows"
 import { assembleBank, sharedPadTraces } from "./assemble-bank"
+import { bankCopper, crossingCount, relocateBusRow } from "./relocate-bus-row"
 import {
   interleavedBanks,
   routeFieldBanks,
@@ -152,6 +153,7 @@ export function* planParallelBuses(
   // Defer blocked banks until we know which straight channels remain.
   const placed: PlacedBank[] = []
   let alternative: PlacedBank[] = []
+  let withoutWidest: PlacedBank[] = []
   for (const order of bankOrders(widestFirst)) {
     const banks = order === widestFirst ? placed : []
     const packed = yield* planBanksInOrder({
@@ -162,8 +164,30 @@ export function* planParallelBuses(
       placed: banks,
     })
     if (!("blocked" in packed)) return packed
+    if (
+      banks.length > withoutWidest.length &&
+      !banks.some((b) => b.request === widestFirst[0])
+    )
+      withoutWidest = banks
     if (banks !== placed && banks.length >= alternative.length)
       alternative = banks
+  }
+  // If dropping the widest bank freed several others, keep that packing
+  // and try passing the widest corridor under their escape rows.
+  const widest = placed.find((b) => b.request === widestFirst[0])
+  if (
+    canMoveRows &&
+    widest &&
+    withoutWidest.length > placed.length &&
+    requests.length - withoutWidest.length <= 2
+  ) {
+    const plan = yield* retryCrossing({
+      input,
+      widest,
+      banks: withoutWidest,
+      requests: widestFirst,
+    })
+    if (plan) return plan
   }
   if (placed.length) {
     const plan = yield* repackBanks({ input, placed, requests: widestFirst })
@@ -180,6 +204,59 @@ export function* planParallelBuses(
     })
     if (packed) return packed
   }
+}
+
+function* retryCrossing({
+  input,
+  widest,
+  banks,
+  requests,
+}: {
+  input: SimpleRouteJson
+  widest: PlacedBank
+  banks: PlacedBank[]
+  requests: SimpleRouteJson[]
+}): Generator<void, RepairedBusDogbones | undefined> {
+  // Use the widest corridor from one ordering and preserve all banks
+  // from the other ordering that don't touch it.
+  const fixed = bankCopper(widest)
+  const ranked = banks
+    .map((bank) => ({ bank, count: crossingCount(bank, fixed) }))
+    .sort((a, b) => b.count - a.count)
+  const moving = ranked.filter((b) => b.count > 0)
+  if (!moving.length || moving[0].count < widest.request.connections.length)
+    return
+  const placed = banks.filter((b) => !moving.some((m) => m.bank === b))
+  placed.push(widest)
+  const pending = requests.filter(
+    (r) => r !== widest.request && !banks.some((b) => b.request === r),
+  )
+  for (const request of [...moving.map((m) => m.bank.request), ...pending]) {
+    const traces = sharedPadTraces({
+      request,
+      connections: placed.flatMap((b) => b.request.connections),
+      traces: placed.flatMap((b) => [...b.plan.traces, ...b.plan.escapes]),
+    })
+    const board = { ...request, traces }
+    const old = moving.find((m) => m.bank.request === request)
+    let plan: RepairedBusDogbones | undefined
+    if (old && old.count >= request.connections.length) {
+      plan = yield* relocateBusRow({
+        input: board,
+        previous: old.bank.plan,
+        acrossBank: widest.plan,
+      })
+    }
+    plan ??= yield* planBank({ input: board, reserveBanks: true })
+    plan ??= yield* spanPlan(board)
+    plan ??= yield* spanPlan(board, "fromVia")
+    if (!plan) return
+    placed.push({ request, plan })
+  }
+  return finishBanks(
+    input,
+    placed.map((b) => b.plan),
+  )
 }
 
 function* planSharedPorts(
