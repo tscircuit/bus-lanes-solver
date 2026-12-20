@@ -1,3 +1,4 @@
+import { routePackageRows } from "./route-package-rows"
 import { sharedCorners } from "./corner-banks"
 import { routeCornerBanks } from "./route-corner-banks"
 import { sharedField, routeSharedField } from "./route-mixed-landing"
@@ -139,6 +140,8 @@ export function* planParallelBuses(
       !input.buses?.some((bus) => bus.allowedLayers),
   )
   if (canMoveRows) {
+    const split = yield* routePackageRows(input, widestFirst)
+    if (split) return split
     const corner = yield* planCorners(input, widestFirst)
     if (corner) return corner
     const taps = yield* planSharedPorts(input, widestFirst)
