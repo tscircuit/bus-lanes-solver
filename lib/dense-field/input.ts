@@ -1,13 +1,6 @@
-import type {
-  Setup,
-  Point,
-  Span,
-  BallField,
-  Cut,
-  SimpleRouteJson,
-  Pin,
-} from "./model"
+import type { Setup, Point, Span, BallField, Cut, Pin } from "./model"
 
+import { padKey, type PadArray } from "./pad-array"
 import { packageBank } from "../route-bus-bank"
 import { toP, uv, escapes, corners, external, stride } from "./cuts"
 type GridOrigin = Pick<BallField, "x" | "y" | "pitch">
@@ -27,27 +20,30 @@ function canBridge({
   left,
   right,
   grid,
-  input,
+  pads,
 }: {
   left: number
   right: number
   grid: BallField["grid"]
-  input: SimpleRouteJson
+  pads: PadArray["pads"]
 }): boolean {
   const a = grid.get(left)
   const b = grid.get(right)
   if (!a || !b) return false
-  return [a, b].every(({ to }) =>
-    input.obstacles.some(
-      (pad) =>
-        Math.hypot(pad.center.x - to.x, pad.center.y - to.y) < 1e-6 &&
-        pad.connectedTo.includes(a.connection.name) &&
-        pad.connectedTo.includes(b.connection.name),
-    ),
-  )
+  return [a, b].every(({ to }) => {
+    const pad = pads.get(padKey(to))
+    return (
+      pad?.connectedTo.includes(a.connection.name) &&
+      pad.connectedTo.includes(b.connection.name)
+    )
+  })
 }
 
-export function ballGrid({ input, requests }: Setup): BallField | undefined {
+export function ballGrid(
+  { input, requests }: Setup,
+  array: PadArray,
+): BallField | undefined {
+  const { pads, x, y, pitch, width, height } = array
   const banks = requests
     .map((r) => packageBank(r))
     .filter((b) => b !== undefined)
@@ -57,84 +53,28 @@ export function ballGrid({ input, requests }: Setup): BallField | undefined {
   )
     return
   const pins = banks.flatMap((b) => b.pins)
-  // Only try the flow cut when most destinations occupy a single
-  // regular package. A missing ball is not an available terminal.
-  const neighborhood = 8 * input.minTraceWidth * 8
-  const matched = pins
-    .map((p) => p.to)
-    .filter(
-      (t) =>
-        pins.filter(
-          (p) =>
-            Math.abs(p.to.x - t.x) < neighborhood &&
-            Math.abs(p.to.y - t.y) < neighborhood,
-        ).length >
-        pins.length * 0.5,
-    )
-  if (!matched.length) return
-  const steps = matched.flatMap((p) =>
-    matched
-      .map((q) => Math.hypot(p.x - q.x, p.y - q.y))
-      .filter((x) => x > 1e-6),
-  )
-  const pitch = +Math.min(...steps).toFixed(6)
-  if (
-    !pitch ||
-    !Number.isFinite(pitch) ||
-    Math.abs(pitch - 8 * input.minTraceWidth) > 1e-6
-  )
-    return
-  const pads = input.obstacles
-    .filter(
-      (p) =>
-        p.layers.length === 1 &&
-        p.width === p.height &&
-        p.width < pitch * 0.8 &&
-        matched.some(
-          (m) =>
-            Math.abs(m.x - p.center.x) < pitch * 1.01 &&
-            Math.abs(m.y - p.center.y) < pitch * 1.01,
-        ),
-    )
-    .map((p) => p.center)
-  if (!pads.length) return
-  const x = Math.min(...pads.map((p) => p.x)),
-    y = Math.min(...pads.map((p) => p.y))
-  const width = 1 + Math.round((Math.max(...pads.map((p) => p.x)) - x) / pitch)
-  const height = 1 + Math.round((Math.max(...pads.map((p) => p.y)) - y) / pitch)
-  if (
-    width !== height ||
-    width < 5 ||
-    2 * width + 1 >= stride / 2 ||
-    pads.length < width * height * 0.8
-  )
-    return
   const originGrid = { x, y, pitch }
   const grid = new Map<number, (typeof pins)[number]>()
   for (const p of pins)
-    if (pads.some((q) => Math.hypot(q.x - p.to.x, q.y - p.to.y) < 1e-6))
-      grid.set(packPoint(p.to, originGrid), p)
+    if (pads.has(padKey(p.to))) grid.set(packPoint(p.to, originGrid), p)
   const interior = [...grid.keys()].filter(
     (p) => !external(p, { width, height }),
   )
   const bridges: number[][] = []
-  for (const p of interior) {
-    const q = bridges.find((b) => b.at(-1)! === p - 2)
+  const inside = new Set(interior)
+  for (const p of interior.toSorted((a, b) => a - b)) {
+    const q = bridges.at(-1)
     if (
       grid.has(p - 2) &&
-      interior.includes(p - 2) &&
-      canBridge({ left: p - 2, right: p, grid, input })
+      inside.has(p - 2) &&
+      canBridge({ left: p - 2, right: p, grid, pads })
     ) {
-      if (q) q.push(p)
+      if (q?.at(-1) === p - 2) q.push(p)
       else bridges.push([p - 2, p])
     }
   }
-  const banksInField = banks.filter((b) =>
-    b.pins.every(
-      (p) =>
-        grid.get(packPoint(p.to, originGrid))?.to.pcb_port_id ===
-        p.to.pcb_port_id,
-    ),
+  const banksInField = banks.filter((bank) =>
+    bank.pins.every((p) => pads.has(padKey(p.to))),
   )
   if (
     banksInField.length < 3 ||
@@ -165,6 +105,7 @@ export function ballGrid({ input, requests }: Setup): BallField | undefined {
     },
   }
 }
+
 // A bank can only occupy a corridor if every interior drill is in a
 // corner gap of its own pad. Stop at the first incompatible placement.
 function span(
