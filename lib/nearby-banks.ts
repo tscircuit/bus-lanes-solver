@@ -55,7 +55,9 @@ function terminals(request: SimpleRouteJson): Terminal[] {
   return request.connections.flatMap((c) => c.pointsToConnect)
 }
 
-export function placedPorts(banks: PlacedBank[]): Set<PcbPortId> {
+export function placedPorts(
+  banks: Pick<PlacedBank, "request">[],
+): Set<PcbPortId> {
   const ports = new Set<PcbPortId>()
   for (const bank of banks) {
     for (const { pcb_port_id } of terminals(bank.request)) {

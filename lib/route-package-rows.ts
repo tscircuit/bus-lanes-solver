@@ -26,7 +26,7 @@ function stretchColumns(rows: RoutedRow[]): RoutedRow[] | undefined {
 
 export function* freeEnd(
   { bank, sites, approaches }: RoutedRow,
-  compact = false,
+  compact: boolean | "extended" = false,
 ): Generator<void, RepairedBusDogbones | undefined> {
   const scene = new VectorScene(
     bank.input,

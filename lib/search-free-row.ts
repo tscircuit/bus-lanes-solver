@@ -66,7 +66,7 @@ export function* searchFreeRow(
   row: CornerRow,
   scale: number,
   thin: VectorScene,
-  compact: boolean,
+  compact: boolean | "extended",
 ): Generator<void, OffsetRun[]> {
   const { bank, sites } = row
   const { pins, pitch, width } = bank
@@ -88,6 +88,8 @@ export function* searchFreeRow(
   if (compact) {
     lead = tangent
     reach = 32 * pitch
+    // Use the full surface search window when a nearby row blocks a shorter landing.
+    if (compact === "extended") reach = 40 * pitch
   }
   const queue = new MinHeap<Step>()
   const best = new Map<SearchKey, number>()
