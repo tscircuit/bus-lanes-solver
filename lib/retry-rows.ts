@@ -1,24 +1,53 @@
 import {
-  adjacentRows,
-  sideTaps,
-  type EdgeLayout,
   type Approach,
+  adjacentRows,
+  type EdgeLayout,
+  sideTaps,
 } from "./blocked-rows"
 import { escapeRows, type RoutedRow } from "./corner-rows"
-import { extendFieldRow, translatedRuns } from "./extend-field-row"
+import { cornerTaps } from "./corner-taps"
+import {
+  extendFieldRow,
+  type OffsetRun,
+  translatedRuns,
+} from "./extend-field-row"
 import type { BankContext } from "./find-via-rows"
 import type { PlacedBank } from "./nearby-banks"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import { packageBank } from "./route-bus-bank"
-import { finishBanks } from "./route-field-banks"
+import { finishBanks, landsOnBalls } from "./route-field-banks"
 import { freeEnd, withCopper } from "./route-package-rows"
 import { returnRuns } from "./turned-bus-runs"
-import type { SimpleRouteJson, Point } from "./types"
+import type { Point, SimpleRouteJson } from "./types"
+import { wrappedField } from "./wrapped-field"
+
+function wrappedEdges(
+  banks: BankContext[],
+  pending: BankContext[],
+): EdgeLayout[] {
+  const groups: EdgeLayout[] = []
+  const field = wrappedField(banks.filter((b) => landsOnBalls(b.input)))
+  if (field) groups.push(field)
+  for (const bank of banks) {
+    const corner = cornerTaps(bank, banks)
+    if (!corner) continue
+    groups.push(corner)
+    break
+  }
+  const covered = new Set(
+    groups.flatMap((group) => group.rows.map((r) => r.bank.input)),
+  )
+  if (pending.every((b) => covered.has(b.input))) return groups
+  return []
+}
 
 function blockedEdges(
   banks: BankContext[],
   pending: BankContext[],
 ): EdgeLayout[] {
+  if (!pending.length) return []
+  const wrapped = wrappedEdges(banks, pending)
+  if (wrapped.length) return wrapped
   const groups: EdgeLayout[] = []
   for (const bank of banks) {
     const group = sideTaps(bank, banks, pending)
@@ -47,7 +76,8 @@ function* extendRow({
   reserved: Point[]
 }): Generator<void, RepairedBusDogbones | undefined> {
   if (approach === "free") return yield* freeEnd(row, true)
-  let runs
+  if (approach === "wide") return yield* freeEnd(row)
+  let runs: Generator<OffsetRun> | undefined
   if (approach === "return") runs = returnRuns(row)
   if (approach === "translate")
     runs = translatedRuns({ ...row, unit: 2 * row.bank.width })

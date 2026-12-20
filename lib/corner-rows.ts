@@ -14,6 +14,10 @@ export interface RoutedRow extends CornerRow {
   approaches: Point[][]
 }
 
+export function snapToPitch(position: number, pitch: number): number {
+  return Math.round(position / pitch) * pitch
+}
+
 export function row(
   bank: BankContext,
   axis: keyof Point,
@@ -163,11 +167,18 @@ export function expandRows(
   return out
 }
 
-type Layout = "corner" | "opposed" | "perimeter" | "columns" | "adjacent"
+type Layout =
+  | "corner"
+  | "opposed"
+  | "perimeter"
+  | "columns"
+  | "adjacent"
+  | "inside"
 
 // Work inward on opposed edges. At shared corners search out from the
 // drills and leave already clear approaches alone during a local retry.
 const surfaceOrder = {
+  inside: { heuristic: 1.05, localRefresh: true },
   corner: { heuristic: 1.05, localRefresh: true },
   perimeter: { heuristic: 1.16, localRefresh: true },
   opposed: { rotate: 1 },
@@ -202,7 +213,8 @@ export function* escapeRows({
     state,
     sites: rows.flatMap((r) => r.sites),
     padIndices,
-    fromPads: layout === "columns" || layout === "opposed",
+    fromPads:
+      layout === "columns" || layout === "opposed" || layout === "inside",
     trial: { conflicts: Infinity, passes: 210, ...surfaceOrder[layout] },
     expansions: 25_200_000,
   })
