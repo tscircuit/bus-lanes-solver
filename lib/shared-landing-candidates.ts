@@ -1,7 +1,8 @@
 import { assembleBank } from "./assemble-bank"
 import { distance } from "./geometry"
-import { gridBanks } from "./multi-row-bank"
+import { clearLandings, gridBanks } from "./multi-row-bank"
 import type { PlacedBank } from "./nearby-banks"
+import { nudgeViaRow } from "./nudge-via-row"
 import type { BankLane } from "./project-bus-bank"
 import { bankViaClearance } from "./project-bus-bank"
 import type { ViaRow } from "./project-via-rows"
@@ -89,6 +90,8 @@ function* projectRows(
   input: SimpleRouteJson,
   lattice: Lattice,
   aligned: boolean,
+  staggeredLanding: boolean,
+  refine?: LandingChoice,
 ): Generator<void | BankLane[]> {
   const bank = getBankContext(input)
   if (!bank) return
@@ -101,6 +104,7 @@ function* projectRows(
   for (const grid of gridBanks({
     ...bank,
     sharedLanding: true,
+    staggeredLanding,
     outside,
     slideLaunch,
   })) {
@@ -116,6 +120,18 @@ function* projectRows(
     const spacing = wide && !aligned ? trackSpace : lattice.pitch
     if (Math.abs(ctx.pitch - spacing) > 1e-6) continue
     if (!aligned) {
+      if (refine) {
+        const proposals = nudgeViaRow({
+          choice: refine,
+          step: ctx.width,
+          reach: 2 * ctx.pitch,
+        })
+        grid.landings = clearLandings({
+          grid: grid.grid,
+          fixed: grid.fixed,
+          landings: proposals,
+        })
+      }
       yield* routeMultiRowBank(grid)
       continue
     }
@@ -162,15 +178,25 @@ export function* landingChoices({
   input,
   lattice,
   aligned,
+  staggeredLanding = false,
+  refine,
 }: {
   request: SimpleRouteJson
   input: SimpleRouteJson
   lattice: Lattice
   aligned: boolean
+  staggeredLanding?: boolean
+  refine?: LandingChoice
 }): Generator<void, LandingChoice[]> {
   const choices: LandingChoice[] = []
   const seen = new Set<string>()
-  for (const lanes of projectRows(input, lattice, aligned)) {
+  for (const lanes of projectRows(
+    input,
+    lattice,
+    aligned,
+    staggeredLanding,
+    refine,
+  )) {
     if (!lanes) {
       yield
       continue

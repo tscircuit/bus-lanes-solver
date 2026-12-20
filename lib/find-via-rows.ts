@@ -18,6 +18,7 @@ import { copperTooClose, VectorScene, type Copper } from "./vector-scene"
 export interface BankContext {
   sharedLanding?: boolean
   slideLaunch?: boolean
+  staggeredLanding?: boolean
   repacking?: boolean
   outside?: boolean
   input: SimpleRouteJson

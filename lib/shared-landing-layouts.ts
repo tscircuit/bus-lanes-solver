@@ -9,7 +9,7 @@ function side(a: Point, b: Point, c: Point): number {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
-function cost(a: LandingChoice, b: LandingChoice): number {
+export function cost(a: LandingChoice, b: LandingChoice): number {
   if (a !== b) {
     const clearance = a.request.defaultObstacleMargin!
     for (const left of a.copper) {
@@ -42,9 +42,25 @@ interface Layout {
 
 export function* rankedLandings(
   pools: LandingChoice[][],
+  alignOpen = false,
 ): Generator<void, Layout[][]> {
   const [free, a, b] = pools
   const costs = pools.map((list) => list.map((c) => cost(c, c)))
+  // When two rows are open, keep the straight bank near its matching
+  // columns. Lateral fan-out consumes channels needed by the wrapped row.
+  if (alignOpen) {
+    const laneCount = pools.reduce(
+      (count, group) => count + group[0].links.length,
+      0,
+    )
+    for (const [i, c] of free.entries()) {
+      const start = c.links[0].site
+      const end = c.links.at(-1)!.site
+      const axis = start.y === end.y ? "x" : "y"
+      for (const { site, pad } of c.links)
+        costs[0][i] += Math.abs(pad[axis] - site[axis]) * laneCount
+    }
+  }
   const first = free.map((f) => a.map((c) => cost(c, f)))
   const second = free.map((f) => b.map((c) => cost(c, f)))
   const layouts: Layout[][] = []
