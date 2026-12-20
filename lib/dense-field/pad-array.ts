@@ -11,8 +11,14 @@ export interface PadArray extends Point {
   pads: Map<PadKey, Obstacle>
 }
 
+// Use the same resolution for row membership and coordinate lookups.
+// Orthogonal rotations can leave tiny differences between aligned pads.
+function coordinate(mm: number): number {
+  return Math.round(mm * 1e6)
+}
+
 export function padKey(p: Point): PadKey {
-  return `${Math.round(p.x * 1e6)},${Math.round(p.y * 1e6)}`
+  return `${coordinate(p.x)},${coordinate(p.y)}`
 }
 
 // A row and a column must agree on pitch. Index neighboring pads rather
@@ -23,13 +29,17 @@ function neighbors(pads: Obstacle[]): Map<Pitch, Set<Obstacle>> {
     const across = along === "x" ? "y" : "x"
     pads.sort(
       (a, b) =>
-        a.center[across] - b.center[across] ||
+        coordinate(a.center[across]) - coordinate(b.center[across]) ||
         a.center[along] - b.center[along],
     )
     for (let i = 1; i < pads.length; i++) {
       const a = pads[i - 1],
         b = pads[i]
-      if (a.center[across] !== b.center[across] || a.width !== b.width) continue
+      if (
+        coordinate(a.center[across]) !== coordinate(b.center[across]) ||
+        a.width !== b.width
+      )
+        continue
       const pitch = +(b.center[along] - a.center[along]).toFixed(6)
       if (pitch <= a.width) continue
       const group = pitches.get(pitch) ?? new Set<Obstacle>()
