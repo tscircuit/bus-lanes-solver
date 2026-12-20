@@ -22,19 +22,20 @@ export function groupRails(
 ): Rail[] | undefined {
   const { banks } = context
 
-  // A partial set of leads cannot define a common pitch for every bank.
-  for (const [index, bank] of banks.entries()) {
-    const leads = lines.filter((t) => t.i === index)
-    if (
-      leads.length !== bank.pins.length ||
-      leads.length < 2 ||
-      leads.some((t) => !t.path.length)
-    )
-      return
-    if (new Set(leads.map((t) => t.j)).size !== leads.length) return
+  // Every pin must have exactly one lead. Index them once in bank order.
+  const pinCount = banks.reduce((sum, bank) => sum + bank.pins.length, 0)
+  if (lines.length !== pinCount || banks.some((bank) => bank.pins.length < 2))
+    return
+
+  const rows = banks.map((bank) => new Array<Leg>(bank.pins.length))
+  for (const lead of lines) {
+    const { i, j } = lead
+    if (!banks[i]?.pins[j] || !lead.path.length || rows[i][j]) return
+    rows[i][j] = lead
   }
+
   return banks.map((bank, i) => {
-    const selected = lines.filter((t) => t.i === i).sort((a, b) => a.j - b.j)
+    const selected = rows[i]
     const approaches = selected.map((t) =>
       bevel(t.path, context).map((p) => toBoard(p, context)),
     )
