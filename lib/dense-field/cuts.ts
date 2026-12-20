@@ -1,6 +1,7 @@
 export type Position = number
-// Half-pitch coordinates are packed with room for signed perimeter offsets.
-export const stride = 256
+// Use a signed 16-bit offset for each half-pitch axis. The perimeter
+// can extend beyond the last pad in either orientation.
+export const stride = 2 ** 16
 export const uv = (p: Position): [number, number] => {
   const y = Math.round(p / stride)
   return [p - y * stride, y]
@@ -102,6 +103,10 @@ function turnOrder({
 // A flow to the perimeter leaves room for an escape at each interior pad.
 // This only assigns exits. The surface search still has to route the copper.
 export function escapes(field: Field): Map<Position, Position[]> | undefined {
+  // Each gap along an edge has one outgoing arc. Even an unobstructed
+  // frame cannot carry more signals than its perimeter allows.
+  const exits = 2 * (field.width - 1) + 2 * (field.height - 1)
+  if (field.contacts.length > exits) return
   const graph = new Map<Position, Arc[]>([
     [start, []],
     [finish, []],
