@@ -83,9 +83,13 @@ export function* splitReturn(
     .map((t) => ({ ...t, site: null }))
   const gap = crossRow.at(-1)!.site[0] - x
   const xHigh = outerRow.at(-1)!.site[0]
-  const offset = (a: Pin[]) =>
-    returnRow.findIndex((t) => samePad({ a: t, b: a[0] }, context))
-  const [far, near] = arms.slice().sort((a, b) => offset(b) - offset(a))
+  const [far, near] = arms
+    .slice()
+    .sort(
+      (a, b) =>
+        armOffset({ arm: b, returnRow }, context) -
+        armOffset({ arm: a, returnRow }, context),
+    )
   const turn = outerRow.at(-1)!.site[1] - 2
   const pitch = 4
   const end = frame.south
@@ -163,10 +167,6 @@ export function* splitReturn(
           crossRow.at(-1)!,
           outerRow.at(-1)!,
         )
-        const out = (a: number, b: number) =>
-          (b < turn + 8 && a > xHigh - 1 && b >= turn + 4) ||
-          (b < turn + 1.5 && a > sx) ||
-          (b < turn + 1 && a > x + 1)
         const result = yield* routeFan(
           {
             rs: items,
@@ -174,7 +174,10 @@ export function* splitReturn(
             options: {
               allowInterior: true,
               fixed: upper,
-              out,
+              out: (a: number, b: number) =>
+                (b < turn + 8 && a > xHigh - 1 && b >= turn + 4) ||
+                (b < turn + 1.5 && a > sx) ||
+                (b < turn + 1 && a > x + 1),
               passes: 64,
               heuristic: 1.22,
               expansions: 230000,
@@ -221,20 +224,6 @@ export function joinColumns(
   )
   if (!result.length || !result[0].path.length) return
   const base = result[0].path[0]
-  const turn = (z: Leg, g: Leg) => {
-    if (z === edge)
-      return [
-        [x0 + 1, y0 + 3],
-        [crossRow.at(-1)!.site[0] + 5, y0 + 1.5],
-        [crossRow.at(-1)!.site[0] + 5, y0 - 3],
-        [g.path[0][0], y0 - 3],
-      ]
-    return [
-      [x0, y0 + 2.5],
-      [x0 + 1.5, y0 + 1],
-      [x0 + 1.5, base[1]],
-    ]
-  }
   const tapOffset = 6
   for (const step of [1.1, 1.05, 1])
     for (const start of [yMin - r.length + 1, yMin - r.length + 2]) {
@@ -265,7 +254,18 @@ export function joinColumns(
           all.push({ ...pos, path: [...path, ...pos.path.slice(1)] })
           continue
         }
-        if (pos) path.push(...pos.path.slice(1), ...turn(pos, dest[0]))
+        if (pos)
+          path.push(
+            ...pos.path.slice(1),
+            ...shelfTurn({
+              atEdge: pos === edge,
+              destination: dest[0],
+              x0,
+              y0,
+              crossRow,
+              base,
+            }),
+          )
         for (const z of dest) all.push({ ...z, path: [...path, ...z.path] })
       }
       if (checkLeads(all, context)) return all
@@ -315,4 +315,39 @@ function* returnOffsets(): Generator<{
   for (const drift of [0.5, 1, 0, 1.5])
     for (const clearance of [2.5, 2, 3, 3.5])
       for (const step of [1, 1.5]) yield { drift, clearance, step }
+}
+function shelfTurn({
+  atEdge,
+  destination,
+  x0,
+  y0,
+  crossRow,
+  base,
+}: {
+  atEdge: boolean
+  destination: Leg
+  x0: number
+  y0: number
+  crossRow: Leg[]
+  base: XY
+}): XY[] {
+  if (atEdge)
+    return [
+      [x0 + 1, y0 + 3],
+      [crossRow.at(-1)!.site[0] + 5, y0 + 1.5],
+      [crossRow.at(-1)!.site[0] + 5, y0 - 3],
+      [destination.path[0][0], y0 - 3],
+    ]
+  return [
+    [x0, y0 + 2.5],
+    [x0 + 1.5, y0 + 1],
+    [x0 + 1.5, base[1]],
+  ]
+}
+
+function armOffset(
+  { arm, returnRow }: { arm: Pin[]; returnRow: Leg[] },
+  context: BallField,
+): number {
+  return returnRow.findIndex((t) => samePad({ a: t, b: arm[0] }, context))
 }

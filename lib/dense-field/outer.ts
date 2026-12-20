@@ -43,7 +43,7 @@ export function* outerRows(
   const { frame } = context
 
   const { returnRow, crossRow, outerRow, down, tap } = g
-  const rank = (t: Leg) => leadEnd(t)[0] - leadEnd(t)[1]
+
   const bundle = [
     ...returnRow.slice(0, -down.length),
     ...crossRow.slice(0, -1),
@@ -169,4 +169,8 @@ export function* routeLedge(
     )
     if (Array.isArray(p)) return p
   }
+}
+
+function rank(t: Leg): number {
+  return leadEnd(t)[0] - leadEnd(t)[1]
 }

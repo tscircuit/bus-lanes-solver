@@ -27,11 +27,14 @@ export function* routeFan(
   const pads = [],
     owners = new Map<LeadKey, number>()
   const [xmin, ymin, xmax, ymax] = bounds
-  const key = (r: Leg) => "" + r.path.at(-1)!
+
   for (const r of rs) {
     const end = r.path.at(-1)!
-    if (!owners.has(key(r)))
-      owners.set(key(r), pads.push({ ...toBoard(end, context), layer: "top" }))
+    if (!owners.has(leadKey(r)))
+      owners.set(
+        leadKey(r),
+        pads.push({ ...toBoard(end, context), layer: "top" }),
+      )
   }
   const state = siteSearch({
     input,
@@ -80,7 +83,7 @@ export function* routeFan(
   const gates = new Set(
     rs.filter((r) => r.gate).map((r) => g.cell(toBoard(r.site, context))),
   )
-  const indices = rs.map((r) => owners.get(key(r))! - 1)
+  const indices = rs.map((r) => owners.get(leadKey(r))! - 1)
   const obs = rs.filter(
     (r, i) => !r.gate && state.fixed[g.vias + g.cell(sites[i])],
   )
@@ -122,4 +125,8 @@ export function* routeFan(
         best = Math.min(best, trial.conflicts)
       }
   return best
+}
+
+function leadKey(leg: Leg): LeadKey {
+  return leg.path.at(-1)!.join(",")
 }

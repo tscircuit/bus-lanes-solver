@@ -114,3 +114,29 @@ export type ColumnEnds = {
   outerRow: Leg[]
   first: number
 }
+export type Subgroups = {
+  column: Pin[]
+  top: Pin[]
+  outer: Pin[]
+  upperTap: Pin[][]
+  rows: Pin[][]
+  southTap: Pin[][]
+}
+export type BranchEnds = {
+  columnRail: Leg[]
+  outerRail: Leg[]
+  upperRail: Leg[]
+  upper: Leg[][]
+  pair: Leg[][]
+  paths: Map<number, XY[]>
+}
+export type Split = { direct: Leg[]; cross: Leg[]; left: Leg[]; right: Leg[] }
+export type Shelf = {
+  gates: Leg[]
+  side: Leg[]
+  tail: Leg
+  k: number
+  primary: Leg[]
+  secondary: Leg[]
+}
+export type Locks = { shapes: Leg[]; wrap: Leg[]; direct: Leg[] }
