@@ -5,7 +5,9 @@ import {
   pairRouteKey,
   routeCoupledPair,
 } from "./coupled-pair-routing"
-import { negotiateLanes } from "./negotiate-lanes"
+import { fixedRouteLength } from "./route-lengths"
+import { length } from "./geometry"
+import { compactLaneLimit, negotiateLanes } from "./negotiate-lanes"
 import type { Copper } from "./vector-scene"
 import type { SimpleRouteJson, Trace } from "./types"
 
@@ -56,6 +58,40 @@ export function independentBusGroups(
   return groups.every((g) => g !== null) ? (groups as SimpleRouteJson[]) : null
 }
 
+/** Avoid locking a pair that would force every other lane past the compact
+ * search budget. Joint negotiation can still move the pair and the lanes. */
+function pairStretchesBus({
+  input,
+  paired,
+}: {
+  input: SimpleRouteJson
+  paired: Trace[]
+}): boolean {
+  const pairNames = new Set(paired.map((t) => t.connection_name))
+  for (const bus of input.buses ?? []) {
+    if (bus.maxLengthSkew === undefined) continue
+    if (bus.skewReference && bus.skewReference !== "range") continue
+    const members = input.connections.filter((c) =>
+      bus.connectionNames.includes(c.name),
+    )
+    if (members.every((c) => pairNames.has(c.name))) continue
+    const longestFixed = Math.max(
+      ...members.map((c) => fixedRouteLength(input, c.name)),
+    )
+    const budget = Math.max(
+      bus.minLength ?? 0,
+      compactLaneLimit(members) + longestFixed,
+    )
+    for (const trace of paired) {
+      const name = trace.connection_name!
+      if (!bus.connectionNames.includes(name)) continue
+      const total = fixedRouteLength(input, name) + length(trace.route)
+      if (total - bus.maxLengthSkew > budget + 1e-7) return true
+    }
+  }
+  return false
+}
+
 export function* routeIndependentBuses(
   groups: SimpleRouteJson[],
   fixed: Copper[],
@@ -100,6 +136,7 @@ export function* routeIndependentBuses(
         if (attemptedPairRoutes.has(pairKey)) continue
         attemptedPairRoutes.add(pairKey)
         paired = state.value
+        if (pairStretchesBus({ input, paired })) continue
       }
       if (!ordinary.length) {
         solved = finish(input, paired)
