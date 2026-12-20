@@ -5,11 +5,16 @@ import { surfacePath } from "./board-branches/branch-traces"
 import { negotiateSurface } from "./board-branches/negotiate-branches"
 import { supportsGrid } from "./board-branches/route-board-branches"
 import { getBusBank, type BusBank } from "./get-bus-bank"
-import { simplify } from "./geometry"
+import { distance, simplify } from "./geometry"
 import { padApproach } from "./multi-row-bank"
 import { parallelSpans, type ParallelSpan } from "./parallel-spans"
 import type { BankLane } from "./project-bus-bank"
-import type { ConnectionName, SimpleRouteJson, Terminal } from "./types"
+import type {
+  ConnectionName,
+  PcbPortId,
+  SimpleRouteJson,
+  Terminal,
+} from "./types"
 
 export type SpanSearch = "initial" | "local" | "fromVia"
 
@@ -127,27 +132,32 @@ export function* routeParallelSpan(
       from: connection.pointsToConnect[0],
       to: connection.pointsToConnect[1],
     }))
-  const padOwners = new Map<Cell, NetId>()
+  const terminals = new Set<Cell>()
+  type Contact = { terminal: Terminal; owner: NetId }
+  const contacts = new Map<PcbPortId, Contact[]>()
   const traceOwners = new Map<ConnectionName, NetId>()
   for (const [i, { connection, from, to }] of pins.entries()) {
     for (const pad of [from, to]) {
       const cell = grid.cell(pad)
-      if (padOwners.has(cell)) return
-      padOwners.set(cell, i + 1)
+      if (terminals.has(cell)) return
+      terminals.add(cell)
+      if (!pad.pcb_port_id) continue
+      const group = contacts.get(pad.pcb_port_id) ?? []
+      group.push({ terminal: pad, owner: i + 1 })
+      contacts.set(pad.pcb_port_id, group)
     }
     traceOwners.set(connection.name, i + 1)
   }
   const owners = input.obstacles.map((pad) => {
-    const id = padOwners.get(grid.cell(pad.center))
-    if (!id) return -1
-    const pin = pins[id - 1]
-    if (
-      ![pin.from, pin.to].some(
-        (p) => p.pcb_port_id && pad.connectedTo.includes(p.pcb_port_id),
-      )
-    )
-      return -1
-    return id
+    // The same port can occur on several pads. Match its location even
+    // when unit conversion puts the center across a grid boundary.
+    for (const id of pad.connectedTo) {
+      for (const { terminal, owner } of contacts.get(id) ?? []) {
+        if (grid.cell(terminal) === grid.cell(pad.center)) return owner
+        if (distance(terminal, pad.center) < 1e-6) return owner
+      }
+    }
+    return -1
   })
   grid.reset(owners, true)
   for (const t of input.traces ?? [])

@@ -1,0 +1,130 @@
+import type { Tree } from "./board-branches/connection-trees"
+import { BoardGrid } from "./board-branches/board-grid"
+import { BranchSearch } from "./board-branches/branch-search"
+import { surfacePath } from "./board-branches/branch-traces"
+import { negotiateSurface } from "./board-branches/negotiate-branches"
+import { supportsGrid } from "./board-branches/route-board-branches"
+import { distance, simplify } from "./geometry"
+import { padApproach } from "./multi-row-bank"
+import { makeEnd } from "./route-parallel-span"
+import type { Point, SimpleRouteJson, Terminal } from "./types"
+
+export function meanPoint(pads: Point[]): Point {
+  let x = 0,
+    y = 0
+  for (const pad of pads) {
+    x += pad.x
+    y += pad.y
+  }
+  return { x: x / pads.length, y: y / pads.length }
+}
+
+// Only the top escape paths negotiate. No search can spend a third via.
+export function siteSearch({
+  input,
+  pads,
+  margin,
+}: {
+  input: SimpleRouteJson
+  pads: Terminal[]
+  margin: number
+}): SiteSearch | undefined {
+  const xs = pads.map((p) => p.x),
+    ys = pads.map((p) => p.y)
+  const bounds = {
+    minX: Math.max(input.bounds.minX, Math.floor(Math.min(...xs) - margin)),
+    minY: Math.max(input.bounds.minY, Math.floor(Math.min(...ys) - margin)),
+    maxX: Math.min(input.bounds.maxX, Math.ceil(Math.max(...xs) + margin)),
+    maxY: Math.min(input.bounds.maxY, Math.ceil(Math.max(...ys) + margin)),
+  }
+  if (!supportsGrid(input, bounds)) return
+  const grid = new BoardGrid({ ...input, bounds })
+  grid.reset(
+    input.obstacles.map((o) => {
+      const i = pads.findIndex(
+        (t) =>
+          t.pcb_port_id &&
+          o.connectedTo.includes(t.pcb_port_id) &&
+          distance(o.center, t) < 1e-6,
+      )
+      if (i < 0) return -1
+      return i + 1
+    }),
+    true,
+  )
+  for (const trace of input.traces ?? []) grid.reserveTrace(trace, -1)
+  return {
+    input,
+    search: new BranchSearch(grid),
+    fixed: grid.blocked.slice(),
+    pads,
+  }
+}
+export interface SiteSearch {
+  input: SimpleRouteJson
+  search: BranchSearch
+  fixed: Int32Array
+  pads: Terminal[]
+}
+export function* routeSites({
+  state,
+  sites,
+  trial,
+  fromPads = true,
+  expansions,
+  padIndices,
+}: {
+  state: SiteSearch
+  sites: Point[]
+  trial: { passes: number; conflicts: number; dense?: boolean }
+  fromPads?: boolean
+  expansions: number
+  padIndices?: number[]
+}): Generator<void, Point[][] | undefined> {
+  const { search, fixed, pads } = state
+  const { grid } = search
+  grid.blocked.set(fixed)
+  const cells = sites.map((p) => grid.cell(p))
+  if (
+    cells.some(
+      (c, i) =>
+        c < 0 ||
+        c >= grid.area ||
+        fixed[c + grid.vias] ||
+        distance(sites[i], grid.point(c)) > 1e-6,
+    )
+  )
+    return
+  // Several requested branches can have a common physical pad. Reserve
+  // their copper under one owner, retaining a separate path to each drill.
+  const owners = new Map<Terminal, Tree>()
+  const legs = cells.map((site, i) => {
+    const index = padIndices?.[i] ?? i
+    const pad = pads[index]
+    const end = makeEnd({ grid, pad, fromVia: !fromPads, site, id: index + 1 })
+    const tree = owners.get(pad) ?? end
+    if (tree !== end) {
+      tree.separateEnds = true
+      tree.branches.push(end.branches[0])
+    }
+    owners.set(pad, tree)
+    return { tree, pad, branch: tree.branches.length - 1 }
+  })
+  const trees = Array.from(owners.values())
+  const order = fromPads ? trees.toReversed() : trees
+  if (
+    !(yield* negotiateSurface({
+      trees: order,
+      search,
+      reverse: fromPads,
+      trial,
+      expansionLimit: expansions,
+    }))
+  )
+    return
+  return legs.map(({ tree, pad, branch }) => {
+    const route = tree.routes[branch].path
+    const path = surfacePath(grid, fromPads ? route : route.toReversed())
+    return simplify(padApproach(path, pad))
+  })
+}

@@ -86,7 +86,7 @@ export function bankViaClearance(input: SimpleRouteJson): number {
   )
 }
 
-function padExit(
+export function padExit(
   input: SimpleRouteJson,
   { connection, terminal }: { connection: Connection; terminal: Terminal },
 ): { axis: Axis; reach: number } | undefined {
