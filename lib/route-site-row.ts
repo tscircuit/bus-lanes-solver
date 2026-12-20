@@ -2,7 +2,10 @@ import type { Tree } from "./board-branches/connection-trees"
 import { BoardGrid, type Cell } from "./board-branches/board-grid"
 import { BranchSearch } from "./board-branches/branch-search"
 import { surfacePath } from "./board-branches/branch-traces"
-import { negotiateSurface } from "./board-branches/negotiate-branches"
+import {
+  negotiateSurface,
+  type SurfaceTrial,
+} from "./board-branches/negotiate-branches"
 import { supportsGrid } from "./board-branches/route-board-branches"
 import { distance, simplify } from "./geometry"
 import { padApproach } from "./multi-row-bank"
@@ -99,7 +102,7 @@ export function* routeSites({
 }: {
   state: SiteSearch
   sites: Point[]
-  trial: { passes: number; conflicts: number; dense?: boolean }
+  trial: SurfaceTrial
   fromPads?: boolean
   expansions: number
   padIndices?: number[]

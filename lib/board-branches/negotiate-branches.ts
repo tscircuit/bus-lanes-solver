@@ -2,8 +2,17 @@ import type { BoardGrid } from "./board-grid"
 import { BranchSearch } from "./branch-search"
 import type { BoardTrees, BranchRoute, Tree } from "./connection-trees"
 
+export interface SurfaceTrial {
+  passes: number
+  conflicts: number
+  dense?: boolean
+  rotate?: number
+  heuristic?: number
+  localRefresh?: boolean
+}
+
 interface Phase {
-  trial?: { passes: number; conflicts: number; dense?: boolean }
+  trial?: SurfaceTrial
   passes: number
   heuristic: number
   viaLimit: number
@@ -275,7 +284,7 @@ export function* negotiateSurface({
   search: BranchSearch
   trees: Tree[]
   reverse: boolean
-  trial?: { passes: number; conflicts: number; dense?: boolean }
+  trial?: SurfaceTrial
   expansionLimit?: number
 }): Generator<void, boolean> {
   const phase: Phase = {
@@ -296,7 +305,13 @@ export function* negotiateSurface({
     phase.trial = trial
     // A branch that must go around its sibling drills has few exits.
     // Discourage repeated crossings before raising the congestion penalty.
-    if (trees.some((tree) => tree.branches[0]?.siblingKeepout)) {
+    if (
+      trial.rotate ||
+      trees.some((tree) => tree.branches[0]?.siblingKeepout)
+    ) {
+      if (trial.rotate) trees.push(...trees.splice(0, trial.rotate))
+      phase.heuristic = trial.heuristic ?? phase.heuristic
+      if (trial.localRefresh) phase.refreshAll = false
       phase.history = 3.5
       phase.refresh = 12
       phase.spread = 0.09

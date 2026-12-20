@@ -55,7 +55,7 @@ function terminals(request: SimpleRouteJson): Terminal[] {
   return request.connections.flatMap((c) => c.pointsToConnect)
 }
 
-function placedPorts(banks: PlacedBank[]): Set<PcbPortId> {
+export function placedPorts(banks: PlacedBank[]): Set<PcbPortId> {
   const ports = new Set<PcbPortId>()
   for (const bank of banks) {
     for (const { pcb_port_id } of terminals(bank.request)) {
@@ -78,7 +78,7 @@ export function prioritizeSharedPorts({
   pending.sort((a, b) => sharedPortCount(b, ports) - sharedPortCount(a, ports))
 }
 
-function sharedPortCount(
+export function sharedPortCount(
   request: SimpleRouteJson,
   ports: Set<PcbPortId>,
 ): number {

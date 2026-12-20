@@ -1,3 +1,5 @@
+import { sharedCorners } from "./corner-banks"
+import { routeCornerBanks } from "./route-corner-banks"
 import { sharedField, routeSharedField } from "./route-mixed-landing"
 import { sharedEdge, sharedPortPlans } from "./shared-port-rows"
 import { assembleBank, sharedPadTraces } from "./assemble-bank"
@@ -11,6 +13,8 @@ import { retrySharedLanding } from "./retry-shared-landing"
 import {
   blockingDetour,
   nearbyBanks,
+  sharedPortCount,
+  placedPorts,
   type PlacedBank,
   prioritizeSharedPorts,
 } from "./nearby-banks"
@@ -135,6 +139,8 @@ export function* planParallelBuses(
       !input.buses?.some((bus) => bus.allowedLayers),
   )
   if (canMoveRows) {
+    const corner = yield* planCorners(input, widestFirst)
+    if (corner) return corner
     const taps = yield* planSharedPorts(input, widestFirst)
     if (taps) return taps
     const field = yield* planInterleavedBanks(input, widestFirst)
@@ -401,6 +407,16 @@ function* spanPlan(
   input: SimpleRouteJson,
   mode: SpanSearch = "initial",
 ): Generator<void, RepairedBusDogbones | undefined> {
+  for (const plan of spanPlans(input, mode)) {
+    if (plan) return plan
+    yield
+  }
+}
+
+function* spanPlans(
+  input: SimpleRouteJson,
+  mode: SpanSearch,
+): Generator<void | RepairedBusDogbones> {
   for (const bank of routeParallelSpan(input, mode)) {
     if (!bank) {
       yield
@@ -417,7 +433,7 @@ function* spanPlan(
         ),
       }),
     )
-    if (valid) return plan
+    if (valid) yield plan
   }
 }
 
@@ -604,4 +620,83 @@ function* repackBanks({
     escapes,
     traces: placed.flatMap((b) => b.plan.traces),
   }
+}
+
+function withCopper(
+  request: SimpleRouteJson,
+  placed: PlacedBank[],
+): SimpleRouteJson {
+  const traces = sharedPadTraces({
+    request,
+    connections: placed.flatMap((b) => b.request.connections),
+    traces: placed.flatMap((b) => [...b.plan.traces, ...b.plan.escapes]),
+  })
+  return { ...request, traces }
+}
+
+// An earlier branch on the same port may consume its only usable exit.
+// Keep each alternative until both sets of aligned drills have a route.
+function* retrySharedSpan({
+  request,
+  placed,
+}: {
+  request: SimpleRouteJson
+  placed: PlacedBank[]
+}): Generator<void, PlacedBank[] | undefined> {
+  const neighbor = placed.find(
+    (b) => sharedPortCount(request, placedPorts([b])) > 0,
+  )
+  if (!neighbor || neighbor.request.buses?.length !== 1) return
+  const fixed = placed.filter((b) => b !== neighbor)
+  for (const plan of spanPlans(
+    withCopper(neighbor.request, fixed),
+    "initial",
+  )) {
+    yield
+    if (!plan) continue
+    const next = [...fixed, { request: neighbor.request, plan }]
+    const incoming = yield* spanPlan(withCopper(request, next))
+    if (incoming) return [...next, { request, plan: incoming }]
+  }
+}
+
+function* planCorners(
+  input: SimpleRouteJson,
+  requests: SimpleRouteJson[],
+): Generator<void, RepairedBusDogbones | undefined> {
+  const field = sharedCorners(requests)
+  if (!field) return
+  const seed = yield* routeCornerBanks(input, field)
+  if (!seed) return
+  const owners = new Set(
+    [field.cross, field.through, ...field.taps].map((b) => b.input),
+  )
+  const others = requests.filter((r) => !owners.has(r))
+  if (!others.length) return seed
+  const placed: PlacedBank[] = []
+  const complete = yield* planBanksInOrder({
+    input,
+    requests: others,
+    seed,
+    placed,
+    reserveBanks: true,
+    deferBlocked: true,
+  })
+  if (!("blocked" in complete)) return finishBanks(input, [complete])
+  if (placed.length + 1 !== others.length) return
+  const request = complete.blocked
+  const bundle = {
+    ...input,
+    buses: Array.from(owners).flatMap((r) => r.buses!),
+    connections: Array.from(owners).flatMap((r) => r.connections),
+  }
+  const retry = yield* retrySharedSpan({
+    request,
+    placed: [{ request: bundle, plan: seed }, ...placed],
+  })
+  if (retry)
+    return finishBanks(
+      input,
+      retry.map((b) => b.plan),
+    )
 }
