@@ -1,3 +1,4 @@
+import { routeInterlockingColumns } from "./route-interlocking-columns"
 import { routeBallFold } from "./route-ball-fold"
 import { routeChannelBanks } from "./route-channel-banks"
 import { withCopper } from "./reconnect-bank"
@@ -169,6 +170,12 @@ export function* planParallelBuses(
       if (!previous.has(bank.request)) previous.set(bank.request, bank)
     }
     if (canMoveRows && banks === placed) {
+      const columns = yield* routeInterlockingColumns({
+        input,
+        requests: widestFirst,
+        original: placed,
+      })
+      if (columns) return columns
       const retry = yield* routeBlocked({
         input,
         requests: widestFirst,

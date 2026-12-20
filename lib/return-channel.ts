@@ -5,7 +5,7 @@ import { splitField } from "./folded-ball-rows"
 import { bankViaClearance } from "./project-bus-bank"
 import { row, type RoutedRow } from "./corner-rows"
 
-function bevel(points: Point[], trim: number): Point[] {
+export function bevel(points: Point[], trim: number): Point[] {
   const path = simplify(points)
   const out = [path[0]]
   for (let i = 1; i < path.length - 1; i++) {
