@@ -12,7 +12,7 @@ export function windReturns(
   }: { returns: Pin[]; corner: Leg[]; upper: Leg[]; taps: Leg[] },
   context: BallField,
 ): Leg[] | undefined {
-  const { input, banks } = context
+  const { input } = context
   const copper = fixedCopper(input)
 
   const paths = [],
@@ -21,20 +21,6 @@ export function windReturns(
     reservePath({ walk: path, site, fixed }, context)
   for (const q of returns)
     reservePath({ walk: [], site: q.site, fixed }, context)
-  const clear = (q: Pin, path: XY[]) => {
-    const b = banks[q.i]
-    const site = q.site && toBoard(q.site, context)
-    return new VectorScene(input, b.pins[q.j].connection, b.width, [
-      ...copper,
-      ...fixed.filter(
-        (t) =>
-          !site ||
-          t.a.x !== site.x ||
-          t.a.y !== site.y ||
-          t.radius !== input.minViaPadDiameter! / 2,
-      ),
-    ]).pathVisible(bevel(path, context).map((p) => toBoard(p, context)))
-  }
   if (!corner.length || upper.length < corner.length + returns.length) return
   const start = corner[0].site[0]
   let level = returns.at(-1)!.site[1] - returns.length - corner.length + 1
@@ -55,7 +41,7 @@ export function windReturns(
         [u, k],
         [u, v],
       ]
-      if (!clear(t, path)) continue
+      if (!isClear({ q: t, path, copper, fixed }, context)) continue
       level = k
       found = true
       reservePath({ walk: path, fixed }, context)
@@ -81,7 +67,7 @@ export function windReturns(
       let found = false
       for (let k = y; k > ceiling; k -= 0.5) {
         const path = [top.site, [u, k], [edge, k], [edge, y], t.site]
-        if (!clear(t, path)) continue
+        if (!isClear({ q: t, path, copper, fixed }, context)) continue
         found = true
         reservePath({ walk: path, fixed }, context)
         paths.push({ ...t, path: [...top.path, ...path.slice(1)] })
@@ -116,4 +102,27 @@ function reservePath(
       owners: [],
       layer: "top" as const,
     })
+}
+function isClear(
+  {
+    q,
+    path,
+    copper,
+    fixed,
+  }: { q: Pin; path: XY[]; copper: Copper[]; fixed: Copper[] },
+  context: BallField,
+): boolean {
+  const { input, banks } = context
+  const b = banks[q.i]
+  const site = q.site && toBoard(q.site, context)
+  return new VectorScene(input, b.pins[q.j].connection, b.width, [
+    ...copper,
+    ...fixed.filter(
+      (t) =>
+        !site ||
+        t.a.x !== site.x ||
+        t.a.y !== site.y ||
+        t.radius !== input.minViaPadDiameter! / 2,
+    ),
+  ]).pathVisible(bevel(path, context).map((p) => toBoard(p, context)))
 }

@@ -73,16 +73,16 @@ export function columnGroups(context: BallField): PackageRows | undefined {
   if (runs.length !== 3 || runs[0] !== main) return
   const [through, adjacent, edge] = runs
   const shared = all.filter((a) => a.length < height / 2)
-  const same = (a: number, b: Pin[]) => b.every((t) => t.pad[0] === a)
-  const branches = shared.filter((q) => same(edge[0].pad[0], q))
+
+  const branches = shared.filter((q) => onColumn(edge[0].pad[0], q))
   const split = through.at(-1)!.pad[0]
-  const arms = shared.filter((q) => same(split, q))
+  const arms = shared.filter((q) => onColumn(split, q))
   const outside = all
     .filter((a) => a.length >= height / 2 && a[0].pad[0] > split)
     .sort((a, b) => a[0].pad[0] - b[0].pad[0])
   if (outside.length !== 2 || arms.length !== 2 || branches.length !== 4) return
   const [cross, straight] = outside
-  const tap = shared.find((a) => same(cross[0].pad[0], a))
+  const tap = shared.find((a) => onColumn(cross[0].pad[0], a))
   if (!tap) return
   if (
     new Set([...runs, ...outside, ...branches, ...arms, tap]).size !==
@@ -104,27 +104,8 @@ export function* columnExits(
   const inside = through.findIndex((t) => t.pad[1] === north - 4)
   const neighbor = adjacent.findIndex((t) => t.pad[1] === north - 4)
   if (inside < 0 || neighbor < 0) return
-  const column = ({
-    bank,
-    i,
-    side,
-  }: {
-    bank: Pin[]
-    i: number
-    side: number
-  }): Pin[] =>
-    pinRow(
-      {
-        i: bank[0].i,
-        x: bank[i].pad[0] - 2,
-        y: north + 4 * i - 4 + side,
-        dx: 0,
-        dy: -4,
-      },
-      context,
-    )
-  const main = column({ bank: through, i: inside, side: -2 }),
-    other = column({ bank: adjacent, i: neighbor, side: 2 })
+  const main = column({ bank: through, i: inside, side: -2 }, context),
+    other = column({ bank: adjacent, i: neighbor, side: 2 }, context)
   const all = [...main, ...other]
   const tail = main.slice(inside + height)
   const direct = all.filter(
@@ -177,7 +158,7 @@ export function* columnExits(
     (t) => toGrid(sites.get(padPosition(t, context))!, context)[0] === east,
   )
   const up = tail.filter((t) => !down.includes(t) && !out.includes(t))
-  const pair = (rs: Pin[]) =>
+  for (const rs of [down, up.slice(1)])
     rs.forEach((t, i) =>
       sites.set(
         padPosition(t, context),
@@ -190,8 +171,7 @@ export function* columnExits(
         ),
       ),
     )
-  pair(down)
-  pair(up.slice(1))
+
   for (const r of straight.slice(0, -1))
     sites.set(padPosition(r, context), toBoard([east, r.pad[1]], context))
   for (const r of cross.slice(0, -2)) {
@@ -216,12 +196,6 @@ export function* columnExits(
     )
   )
     return
-  const lead = (t: Pin) => ({
-    ...t,
-    path: gates
-      .get(padPosition(t, context))!
-      .map((item) => toGrid(item, context)),
-  })
   const crossRow = pinRow(
     {
       i: cross[0].i,
@@ -243,19 +217,57 @@ export function* columnExits(
     context,
   )
   return {
-    direct: direct.map(lead),
-    fold: fold.map(lead),
+    direct: direct.map((pin) => packageLead({ pin, gates }, context)),
+    fold: fold.map((pin) => packageLead({ pin, gates }, context)),
     adjacent,
-    edge: edge.map(lead),
-    branches: branches.map((q) => q.map(lead)),
+    edge: edge.map((pin) => packageLead({ pin, gates }, context)),
+    branches: branches.map((q) =>
+      q.map((pin) => packageLead({ pin, gates }, context)),
+    ),
     arms,
     tap,
     first,
-    returnRow: tail.map(lead),
-    crossRow: crossRow.map(lead),
-    outerRow: outerRow.map(lead),
+    returnRow: tail.map((pin) => packageLead({ pin, gates }, context)),
+    crossRow: crossRow.map((pin) => packageLead({ pin, gates }, context)),
+    outerRow: outerRow.map((pin) => packageLead({ pin, gates }, context)),
     main,
     other,
     down,
+  }
+}
+function column(
+  {
+    bank,
+    i,
+    side,
+  }: {
+    bank: Pin[]
+    i: number
+    side: number
+  },
+  context: BallField,
+): Pin[] {
+  const { north } = context.frame
+  return pinRow(
+    {
+      i: bank[0].i,
+      x: bank[i].pad[0] - 2,
+      y: north + 4 * i - 4 + side,
+      dx: 0,
+      dy: -4,
+    },
+    context,
+  )
+}
+function onColumn(x: number, pins: Pin[]): boolean {
+  return pins.every((pin) => pin.pad[0] === x)
+}
+function packageLead(
+  { pin, gates }: { pin: Pin; gates: Map<number, Point[]> },
+  context: BallField,
+): Leg {
+  return {
+    ...pin,
+    path: gates.get(padPosition(pin, context))!.map((p) => toGrid(p, context)),
   }
 }

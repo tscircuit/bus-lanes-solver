@@ -425,8 +425,6 @@ export function* placeBridge(
   const gap = Math.ceil(
     (input.minViaPadDiameter! + input.defaultObstacleMargin!) / unit - 1e-6,
   )
-  const ends = (x: number) =>
-    pads.map((_, j) => toBoard([x, height + j * gap], context))
   const reach = turnBound({ bank, bounds }, context)
   const height =
     gap *
@@ -441,12 +439,18 @@ export function* placeBridge(
     passes: 68,
   }
   for (let i = 0; i < 5; i++) {
-    const src = ends(reach - i * gap)
+    const src = bridgeSites(
+      { x: reach - i * gap, count: pads.length, height, gap },
+      context,
+    )
     if (!source || !target) return
     const launch = yield* routeLaunch({ state: source, sites: src, options })
     if (!launch) continue
     for (const n of [2, 0, 1, 3, 4, 5, 6, 7, 8, 9, 10]) {
-      const dst = ends(turn - n * gap)
+      const dst = bridgeSites(
+        { x: turn - n * gap, count: pads.length, height, gap },
+        context,
+      )
       const approach = yield* routeLaunch({
         state: target,
         sites: dst,
@@ -473,4 +477,18 @@ function turnBound(
   const { unit } = context
 
   return Math.floor(-Math.min(...bounds) - bank.pitch / unit - 1)
+}
+
+function bridgeSites(
+  {
+    x,
+    count,
+    height,
+    gap,
+  }: { x: number; count: number; height: number; gap: number },
+  context: BallField,
+): Point[] {
+  return Array.from({ length: count }, (_, j) =>
+    toBoard([x, height + j * gap], context),
+  )
 }

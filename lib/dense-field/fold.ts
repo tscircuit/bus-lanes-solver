@@ -13,12 +13,11 @@ export function* foldRows(
   const returns = edge.slice(first)
   const margin = 1.5
   const xTap = west - branches[0].length * 2 - 1
-  const makeTaps = (bank: Leg[], i: number) => {
+  const taps = branches.flatMap((bank, i) => {
     const x = xTap - (i % 3 ? 2 * margin : 0)
     const rise = (branches.at(-1)![0].pad[1] - bank[0].pad[1]) / 2
     return bank.map((t) => ({ ...t, site: [x, t.pad[1] + rise] }))
-  }
-  const taps = branches.flatMap(makeTaps)
+  })
   const shelf = taps[0].site[1] + 1
   const high = taps.filter((t) => t.site[1] > shelf)
   const low = taps.filter((t) => t.site[1] < shelf)
@@ -33,8 +32,7 @@ export function* foldRows(
     site: [start + 2 + i * margin, shelf],
   }))
   const reserved = direct.concat(low.map((t) => ({ ...t, path: [] })))
-  const wall = (x: number, y: number) =>
-    x > west && y < north && !(x === 0 && y >= north - 2)
+
   const head = yield* routeFan(
     {
       rs: [...upper, ...through, ...high],
@@ -46,7 +44,7 @@ export function* foldRows(
       ],
       options: {
         allowInterior: true,
-        out: wall,
+        out: (x, y) => x > west && y < north && !(x === 0 && y >= north - 2),
         fixed: reserved,
         passes: 100,
         rotations: [1, 2, 3, 4],

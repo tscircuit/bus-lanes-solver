@@ -60,15 +60,16 @@ export function* planColumns(
   const capTap = rows[leads.tap[0].i]
   const [south, north] = arms
   const ends: number[] = []
-  const grid = (x: number) => Math.round(x / 4) * 4
-  ends[inner.i] = grid(inner.origin[0])
-  ends[capTap.i] = grid(capTap.origin[0])
+
+  ends[inner.i] = snapToPitch(inner.origin[0])
+  ends[capTap.i] = snapToPitch(capTap.origin[0])
   ends[outer.i] = ends[capTap.i] + 2 * outer.sites.length
   ends[north.i] = (ends[inner.i] + ends[capTap.i]) / 2
   ends[trunk.i] = trunk.origin[0] - trunk.sites.length + 2
   ends[adjacent.i] = 0
-  ends[edge.i] = grid(edge.origin[0]) - edge.sites.length + 1
-  ends[low.i] = ends[south.i] = grid(edge.origin[0]) - 2 * edge.sites.length
+  ends[edge.i] = snapToPitch(edge.origin[0]) - edge.sites.length + 1
+  ends[low.i] = ends[south.i] =
+    snapToPitch(edge.origin[0]) - 2 * edge.sites.length
   ends[high.i] = ends[low.i] - 8
   ends[straight.i] = straight.origin[1] + 2 * (leads.crossRow.length + 1) * 2.5
   ends[crossing.i] = straight.origin[1] + 3 * (leads.crossRow.length + 1) * 2.5
@@ -181,4 +182,8 @@ export function* planColumns(
     input,
     placed.map((p) => p.plan),
   )
+}
+
+function snapToPitch(x: number): number {
+  return Math.round(x / 4) * 4
 }
