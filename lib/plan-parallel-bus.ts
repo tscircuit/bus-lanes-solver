@@ -1,3 +1,6 @@
+import { withCopper } from "./reconnect-bank"
+import { routeAdjacentEdges } from "./route-adjacent-edges"
+import { planBank, spanPlan, spanPlans } from "./plan-bank"
 import { planChannel } from "./plan-channel"
 import { routePlannedRow } from "./route-planned-row"
 import type { PlannedRow } from "./channel-rows"
@@ -27,10 +30,6 @@ import {
   prioritizeSharedPorts,
   prioritizeCoveredPads,
 } from "./nearby-banks"
-import { routeParallelSpan, type SpanSearch } from "./route-parallel-span"
-import { joinSignalEscapes } from "./join-signal-escapes"
-import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
-import { routeBusBank } from "./route-bus-bank"
 import { getBusBank } from "./get-bus-bank"
 import { distance } from "./geometry"
 import { projectBusBank, projectPlanarBank } from "./project-bus-bank"
@@ -83,32 +82,6 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
     requests.push({ ...input, buses: [bus], connections })
   }
   if (!remaining.size) return requests
-}
-
-function* planBank({
-  input,
-  reserveBanks = false,
-  retry,
-  bounded = Boolean(retry),
-}: {
-  bounded?: boolean
-  input: SimpleRouteJson
-  reserveBanks?: boolean
-  retry?: "shared" | "wider" | "outside" | "turn"
-}): Generator<void, RepairedBusDogbones | undefined> {
-  const surface = input.connections[0].pointsToConnect[0].layer
-  // Cap the work per alternative so a single projected bank cannot
-  // exhaust the search before trying a straight span.
-  let remaining = 1_600
-  for (const bank of routeBusBank({ input, reserveBanks, retry })) {
-    if (bounded && remaining-- <= 0) return
-    if (!bank) {
-      yield
-      continue
-    }
-    const plan = assembleBank({ input, bank, surface })
-    if (plan) return plan
-  }
 }
 
 /** Each new bank sees the previous carriers and both via rows. A failed
@@ -196,6 +169,12 @@ export function* planParallelBuses(
         placed,
       })
       if (retry) return retry
+      const adjacent = yield* routeAdjacentEdges({
+        input,
+        requests: widestFirst,
+        original: placed,
+      })
+      if (adjacent) return adjacent
       const channel = planChannel({ requests: widestFirst, placed })
       if (channel) {
         const done = yield* finishRows({ input, ...channel, bounded: true })
@@ -520,40 +499,6 @@ function withSharedPadOwner({
   return connection
 }
 
-function* spanPlan(
-  input: SimpleRouteJson,
-  mode: SpanSearch = "initial",
-): Generator<void, RepairedBusDogbones | undefined> {
-  for (const plan of spanPlans(input, mode)) {
-    if (plan) return plan
-    yield
-  }
-}
-
-function* spanPlans(
-  input: SimpleRouteJson,
-  mode: SpanSearch,
-): Generator<void | RepairedBusDogbones> {
-  for (const bank of routeParallelSpan(input, mode)) {
-    if (!bank) {
-      yield
-      continue
-    }
-    const plan = assembleBank({ input, bank, surface: "top" })
-    if (!plan) continue
-    const valid = plan.traces.every((t) =>
-      joinedSignalGeometryIsValid({
-        input,
-        trace: joinSignalEscapes(
-          t,
-          plan.escapes.filter((e) => e.connection_name === t.connection_name),
-        ),
-      }),
-    )
-    if (valid) yield plan
-  }
-}
-
 function* planBanksInOrder({
   input,
   requests,
@@ -737,18 +682,6 @@ function* repackBanks({
     escapes,
     traces: placed.flatMap((b) => b.plan.traces),
   }
-}
-
-function withCopper(
-  request: SimpleRouteJson,
-  placed: PlacedBank[],
-): SimpleRouteJson {
-  const traces = sharedPadTraces({
-    request,
-    connections: placed.flatMap((b) => b.request.connections),
-    traces: placed.flatMap((b) => [...b.plan.traces, ...b.plan.escapes]),
-  })
-  return { ...request, traces }
 }
 
 // An earlier branch on the same port may consume its only usable exit.
