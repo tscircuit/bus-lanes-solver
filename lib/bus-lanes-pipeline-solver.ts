@@ -78,6 +78,7 @@ import {
 import { extendPackageCoupling } from "./extend-package-coupling"
 import { routeAlternateSignalDogbones } from "./alternate-signal-dogbones"
 import { backwardFacingPackageTerminals } from "./backward-facing-package-terminals"
+import { requestDrillsItsPads } from "./request-drills-its-pads"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
 import {
   rematchTrappedSignalDogbones,
@@ -771,15 +772,17 @@ export class BusLanesPipelineSolver extends BaseSolver {
     // which no lane terminal of any stage needs.
     const isFreshJointBusRequest =
       !input.traces?.length && !options.hasLaterBusRequest
+    const drillsItsPads = requestDrillsItsPads(input)
     const reserveEscapeSites =
       options.reserveEscapeSites === true ||
-      (options.reserveEscapeSites === "auto" && input.allowViaInPad === true)
-    // Without via-in-pad a reserved site is a through keepout between pads,
-    // and rows of them wall a fine-pitch package's own lanes in. Such a board
-    // routes freely first; only pads its route seals get a site kept open.
+      (options.reserveEscapeSites === "auto" && drillsItsPads)
+    // When pads cannot hold their via, a reserved site is a through keepout
+    // between pads, and rows of them wall a fine-pitch package's own lanes in.
+    // Such a request routes freely first; only pads its route seals get a
+    // site kept open.
     this.keepsWaitingPadsOpen =
       options.reserveEscapeSites === "auto" &&
-      input.allowViaInPad !== true &&
+      !drillsItsPads &&
       isFreshJointBusRequest
     if (reserveEscapeSites)
       requestInput = {

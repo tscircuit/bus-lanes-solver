@@ -9,10 +9,10 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The slowest single file is a failing baseline under tests/repros/
-    # (small-ball-grid-ddr3-bus*.test.ts): 11 to 27 min on its own depending on
-    # the runner. Leave headroom for install and variance.
-    timeout-minutes: 45
+    # The slowest single files (mt8395-core-full-routing.test.ts and the two
+    # small-ball-grid-ddr3-bus tests under tests/repros/) take up to ~15 min on
+    # their own; leave headroom for install and variance.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
