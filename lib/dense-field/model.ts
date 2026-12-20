@@ -108,6 +108,7 @@ export type ColumnEnds = {
   fold: Leg[]
   edge: Leg[]
   branches: Leg[][]
+  returnDepth: number[]
   arms: Pin[][]
   returnRow: Leg[]
   crossRow: Leg[]

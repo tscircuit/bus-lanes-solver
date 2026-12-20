@@ -55,16 +55,32 @@ export function* planColumns(
   const taps = leads.branches
     .map((t) => rows[t[0].i])
     .sort((a, b) => b.sites[0].x - a.sites[0].x || a.sites[0].y - b.sites[0].y)
-  const [inner, outer, ...returnTaps] = taps
+  const returnTaps = taps.filter((r) => leads.returnDepth[r.i] > 0)
+  const forward = taps.filter((r) => leads.returnDepth[r.i] === 0)
+  if (forward.length > 2) return
+  const inner = forward.find((r) => r.origin[1] <= context.frame.north)
+  const outer = forward.find((r) => r !== inner)
   const capTap = leads.tap[0] && rows[leads.tap[0].i]
   const [south, north] = arms
   const ends: number[] = []
 
-  ends[inner.i] = snapToPitch(inner.origin[0])
-  const anchor = snapToPitch((capTap ?? outer).origin[0])
-  if (capTap) ends[capTap.i] = anchor
-  ends[outer.i] = anchor + 2 * outer.sites.length
-  ends[north.i] = (ends[inner.i] + anchor) / 2
+  // Center the arm between neighboring launches. With one neighbor,
+  // leave a pad pitch beyond the width of its drill row.
+  const neighbor = capTap ?? outer
+  const padPitch = context.pitch / context.unit
+  const clearance = 2 * north.sites.length + padPitch
+  if (!inner && !neighbor) return
+  if (inner) {
+    ends[inner.i] = snapToPitch(inner.origin[0])
+    ends[north.i] = ends[inner.i] + clearance
+  }
+  if (neighbor) {
+    const anchor = snapToPitch(neighbor.origin[0])
+    if (capTap) ends[capTap.i] = anchor
+    if (outer) ends[outer.i] = anchor + 2 * outer.sites.length
+    ends[north.i] = anchor - clearance
+    if (inner) ends[north.i] = (ends[inner.i] + anchor) / 2
+  }
   ends[trunk.i] = trunk.origin[0] - trunk.sites.length + 2
   ends[adjacent.i] = 0
   ends[edge.i] = snapToPitch(edge.origin[0]) - edge.sites.length + 1
@@ -72,17 +88,23 @@ export function* planColumns(
   ends[south.i] = left
   // Keep the launch stagger tied to the pad rows. Removing a lower tap
   // must not pull the next one in front of the crossing.
-  const firstPad = toGrid(inner.bank.pins[0].to, context)
+  const firstY = Math.min(
+    leads.branches[0][0].pad[1],
+    leads.edge[0].pad[1] - padPitch,
+  )
   for (const tap of returnTaps) {
     const pad = toGrid(tap.bank.pins[0].to, context)
-    ends[tap.i] = left - (pad[1] - firstPad[1])
+    ends[tap.i] = left - (pad[1] - firstY)
   }
   ends[straight.i] = straight.origin[1] + 2 * (leads.crossRow.length + 1) * 2.5
   ends[crossing.i] = straight.origin[1] + 3 * (leads.crossRow.length + 1) * 2.5
 
   const placed: PlacedBank[] = []
 
-  const launches = capTap ? [inner, capTap, outer] : [inner, outer]
+  const launches = []
+  if (inner) launches.push(inner)
+  if (capTap) launches.push(capTap)
+  if (outer) launches.push(outer)
   for (const r of launches)
     if (!(yield* routeRail({ placed, rows, ends, r }, context))) return
   const last = yield* routeRail({ placed, rows, ends, r: trunk }, context)
