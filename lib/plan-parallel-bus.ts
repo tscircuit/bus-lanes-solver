@@ -1,4 +1,9 @@
-import { routeParallelSpan } from "./route-parallel-span"
+import {
+  nearbyBanks,
+  type PlacedBank,
+  prioritizeSharedPorts,
+} from "./nearby-banks"
+import { routeParallelSpan, type SpanSearch } from "./route-parallel-span"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
 import { busLaneViolation } from "./bus-lane-violation"
@@ -226,12 +231,18 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
 function* planBank({
   input,
   reserveBanks = false,
+  retry,
 }: {
   input: SimpleRouteJson
   reserveBanks?: boolean
+  retry?: "shared" | "wider"
 }): Generator<void, RepairedBusDogbones | undefined> {
   const surface = input.connections[0].pointsToConnect[0].layer
-  for (const bank of routeBusBank({ input, reserveBanks })) {
+  // Cap the work per alternative so a single projected bank cannot
+  // exhaust the search before trying a straight span.
+  let remaining = 1_600
+  for (const bank of routeBusBank({ input, reserveBanks, retry })) {
+    if (retry && remaining-- <= 0) return
     if (!bank) {
       yield
       continue
@@ -277,15 +288,19 @@ export function* planParallelBuses(
   if (direct) return direct
 
   // Defer blocked banks until we know which straight channels remain.
+  const placed: PlacedBank[] = []
   for (const order of bankOrders(widestFirst)) {
     const packed = yield* planBanksInOrder({
       input,
       requests: order,
       reserveBanks: true,
       deferBlocked: true,
+      placed: order === widestFirst ? placed : undefined,
     })
     if (!("blocked" in packed)) return packed
   }
+  if (placed.length)
+    return yield* repackBanks({ input, placed, requests: widestFirst })
 }
 
 // Short, wide banks have little room to fan out. Long, wide banks need
@@ -315,6 +330,7 @@ function* bankOrders(widest: SimpleRouteJson[]): Generator<SimpleRouteJson[]> {
 }
 
 interface BankOrder {
+  placed?: PlacedBank[]
   input: SimpleRouteJson
   requests: SimpleRouteJson[]
   deferBlocked?: boolean
@@ -358,8 +374,9 @@ function withSharedPadOwner({
 
 function* spanPlan(
   input: SimpleRouteJson,
+  mode: SpanSearch = "initial",
 ): Generator<void, RepairedBusDogbones | undefined> {
-  for (const bank of routeParallelSpan(input)) {
+  for (const bank of routeParallelSpan(input, mode)) {
     if (!bank) {
       yield
       continue
@@ -414,6 +431,7 @@ function* planBanksInOrder({
   requests,
   reserveBanks,
   deferBlocked,
+  placed,
 }: BankOrder): Generator<
   void,
   RepairedBusDogbones | { blocked: SimpleRouteJson }
@@ -438,6 +456,7 @@ function* planBanksInOrder({
       pending.push(request)
       continue
     }
+    placed?.push({ request, plan })
     original.push(...request.connections)
     for (const connection of request.connections) {
       for (const { pcb_port_id } of connection.pointsToConnect) {
@@ -469,5 +488,95 @@ function* planBanksInOrder({
     },
     escapes,
     traces,
+  }
+}
+
+// Keep every unaffected bank intact. A tentative replacement is discarded
+// unless the new bank and every displaced bank can all be put back.
+function* insertBank({
+  request,
+  placed,
+  moving,
+  wideFirst,
+}: {
+  request: SimpleRouteJson
+  placed: PlacedBank[]
+  moving: PlacedBank[]
+  wideFirst: boolean
+}): Generator<void, PlacedBank[] | undefined> {
+  const next = placed.filter((bank) => !moving.includes(bank))
+  const displaced = moving.map((bank) => bank.request)
+  const order = wideFirst ? [...displaced, request] : [request, ...displaced]
+  for (const current of order) {
+    const traces = sharedPadTraces({
+      request: current,
+      connections: next.flatMap((b) => b.request.connections),
+      traces: [
+        ...next.flatMap((b) => b.plan.traces),
+        ...next.flatMap((b) => b.plan.escapes),
+      ],
+    })
+    const input = { ...current, traces }
+    let plan: RepairedBusDogbones | undefined
+    if (wideFirst && current !== request)
+      plan = yield* planBank({ input, reserveBanks: true, retry: "wider" })
+    plan ??= yield* planBank({ input, reserveBanks: true, retry: "shared" })
+    const local = moving.length > 1 || wideFirst
+    plan ??= yield* spanPlan(input, local ? "local" : "initial")
+    if (!plan && !moving.length) plan = yield* spanPlan(input, "fromVia")
+    if (!plan) return
+    next.push({ request: current, plan })
+  }
+  return next
+}
+
+function* fitBank({
+  request,
+  placed,
+}: {
+  request: SimpleRouteJson
+  placed: PlacedBank[]
+}): Generator<void, PlacedBank[] | undefined> {
+  const direct = yield* insertBank({
+    request,
+    placed,
+    moving: [],
+    wideFirst: false,
+  })
+  if (direct) return direct
+  for (const moving of nearbyBanks({ request, placed })) {
+    for (const wideFirst of [true, false]) {
+      const next = yield* insertBank({ request, placed, moving, wideFirst })
+      if (next) return next
+    }
+  }
+}
+
+function* repackBanks({
+  input,
+  placed,
+  requests,
+}: {
+  input: SimpleRouteJson
+  placed: PlacedBank[]
+  requests: SimpleRouteJson[]
+}): Generator<void, RepairedBusDogbones | undefined> {
+  const pending = requests.filter(
+    (request) => !placed.some((b) => b.request === request),
+  )
+  while (pending.length) {
+    const request = pending.shift()!
+    const next = yield* fitBank({ request, placed })
+    if (!next) return
+    const moved = next.filter((bank) => !placed.includes(bank))
+    prioritizeSharedPorts({ pending, moved })
+    placed = next
+  }
+  const escapes = placed.flatMap((b) => b.plan.escapes)
+  const connections = placed.flatMap((b) => b.plan.input.connections)
+  return {
+    input: { ...input, connections, traces: escapes },
+    escapes,
+    traces: placed.flatMap((b) => b.plan.traces),
   }
 }
