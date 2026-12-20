@@ -1,5 +1,4 @@
 import { routeSurfaceBridgeOnCarriers } from "./route-surface-bridge-on-carriers"
-import { hasBusLengthConstraints } from "./route-lengths"
 import { findViaAwareSignalPocket } from "./find-signal-site-pocket"
 import { negotiateSignalSites } from "./negotiate-signal-sites"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
@@ -60,13 +59,9 @@ export function* negotiateSurfaceRoutes(
         )
         .flatMap((pair) => pair.connectionNames) ?? [],
     ),
-    // Preserve grouped two-via carriers unless reserved paired corridors
-    // require ordinary members to detour. Actual length bounds always stay hard.
-    twoViaNames = new Set(
-      native.buses
-        ?.filter((bus) => paired.size === 0 || hasBusLengthConstraints(bus))
-        .flatMap((bus) => bus.connectionNames) ?? [],
-    ),
+    // An ordinary control may detour around a pair. Bus lanes get only
+    // their launch and landing, even when the same request contains pairs.
+    twoViaNames = new Set(native.buses?.flatMap((bus) => bus.connectionNames)),
     frozen = new Set([...paired, ...(options.frozenConnectionNames ?? [])]),
     original = [...previous.retained, ...previous.traces],
     frozenTraces = original.filter((trace) =>
@@ -329,6 +324,11 @@ export function* negotiateSurfaceRoutes(
           (escape) => escape.connection_name === trace.connection_name,
         ),
       })
+      if (
+        twoViaNames.has(targets[index].name) &&
+        value.joined.route.filter((p) => p.route_type === "via").length > 2
+      )
+        continue
       if (!clearOfHard(index, value)) continue
       remember(index, value)
       current[index] = value
@@ -586,10 +586,13 @@ export function* negotiateSurfaceRoutes(
       (options.maxUntimedVias ?? 4) >= 4
         ? [4, 2]
         : [2]
-    for (const maxVias of viaLimits)
+    for (const maxVias of viaLimits) {
+      // Keep the original approach to reserved pairs. Reversing alternate
+      // lanes first can lengthen branches even at the same via count.
+      const nativeFirst = paired.size > 0 || maxVias > 2
       for (const order of permutations(component))
         for (const gridStep of [0.05, 0.025])
-          for (const orientation of orientations(component.length, maxVias > 2))
+          for (const orientation of orientations(component.length, nativeFirst))
             for (const softPenalty of [0, 2, 20, 200]) {
               const built: Candidate[] = []
               let failed = false
@@ -637,6 +640,7 @@ export function* negotiateSurfaceRoutes(
               }
               yield
             }
+    }
     return false
   }
 }
