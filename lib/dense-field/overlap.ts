@@ -57,7 +57,9 @@ export function* overlap(
     sites: bundle.sites(innerReturn),
     options: {
       wall: (_, v) => v > y,
-      modes: [fromDenseRow, rotateRow],
+      // Route the consecutive gates first. The wrapped lead crosses the
+      // whole row and can otherwise close off the near-side entrances.
+      modes: [{ ...fromDenseRow, rotate: 1 }, fromDenseRow, rotateRow],
       limit: 6500000,
     },
   })
