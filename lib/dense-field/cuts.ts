@@ -24,7 +24,8 @@ export const corners = directions.filter((_, i) => i % 2 === 1)
 export interface Field {
   width: number
   height: number
-  signals: number[]
+  // One set of interchangeable starting contacts for each escape.
+  contacts: Position[][]
   bridges: number[][]
   reserved: Set<Position>
 }
@@ -127,14 +128,24 @@ export function escapes(field: Field): Map<Position, Position[]> | undefined {
       link({ src: p, dest: p + d, graph })
     }
   }
-  for (const pad of field.signals) {
-    graph.set(pad, [])
-    link({ src: start, dest: pad, graph })
-    for (const d of corners) {
-      if (graph.has(pad + d)) link({ src: pad, dest: pad + d, graph })
+  // Give each signal a single unit of capacity. Multiple pads of
+  // the same bridge are alternate sources, chosen by the flow itself.
+  const sources: Position[] = []
+  for (const pads of field.contacts) {
+    // Grid cells and pads use non-negative positions.
+    const source = finish - 1 - sources.length
+    sources.push(source)
+    graph.set(source, [])
+    link({ src: start, dest: source, graph })
+    for (const pad of pads) {
+      graph.set(pad, [])
+      link({ src: source, dest: pad, graph })
+      for (const d of corners) {
+        if (graph.has(pad + d)) link({ src: pad, dest: pad + d, graph })
+      }
     }
   }
-  for (const _ of field.signals) if (!augment(graph)) return
+  for (const _ of sources) if (!augment(graph)) return
   // Pair arriving and departing edges on adjacent sides of each intersection.
   const forward = new Map<number, Map<number, number>>()
   for (const p of cells) {
@@ -179,8 +190,10 @@ export function escapes(field: Field): Map<Position, Position[]> | undefined {
     forward.set(p, links)
   }
   const out = new Map<number, number[]>()
-  for (const pad of field.signals) {
-    const p = graph.get(pad)!.find((a) => a.dest !== start && a.used)
+  for (const source of sources) {
+    const pad = graph.get(source)!.find((a) => a.dest !== start && a.used)?.dest
+    if (pad === undefined) return
+    const p = graph.get(pad)!.find((a) => a.dest !== source && a.used)
     if (!p) return
     const path = [pad, p.dest]
     while (!external(path.at(-1)!, field)) {

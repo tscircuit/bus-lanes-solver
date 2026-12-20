@@ -115,18 +115,8 @@ export function* columnExits(
     .filter((t) => !tail.includes(t) && !direct.includes(t))
     .sort((s, t) => s.pad[0] - t.pad[0] || t.pad[1] - s.pad[1])
   // Reserve both through rows before assigning the remaining pad exits.
-  let grid
-  for (const cut of viable(2, context)) {
-    const aligned = cut.rows.every(({ i, a }) => {
-      const head = all.find((t) => t.i === i && t.j === 0)
-      if (!head) return false
-      const [x, y] = toGrid(unpackPoint(a, context), context)
-      return head.site[0] === x && head.site[1] === y
-    })
-    if (!aligned) continue
-    grid = cut
-    break
-  }
+  const cuts = viable(context, [main[0], other[0]])
+  const grid = cuts.next().value
   if (!grid) return
   const sites = perimeterSites(grid, context)
   const first = edge.findIndex((t) => t.pad[1] > edge[0].pad[1])
