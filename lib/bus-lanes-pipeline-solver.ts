@@ -210,6 +210,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
   readonly input: SimpleRouteJson
   private readonly routingInput: SimpleRouteJson
   readonly options: BusLanesPipelineOptions
+  /** The options as the caller set them. They name the request: what the
+   * solver works out from a request is not part of its key. */
+  private readonly requestOptions: BusLanesPipelineOptions
   phase = "resolve_layers"
   traces: Trace[] = []
   failureCode: string | null = null
@@ -697,7 +700,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.nextRequestPlannedRoute = {
       requestKey: getRoutingRequestKey(
         getNextRoutingRequest(this.input, { ownTraces, keepouts: [] }),
-        this.options,
+        this.requestOptions,
       ),
       traces: plannedTraces,
     }
@@ -802,10 +805,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
     if (!usesNativeMatching)
       routingInput = withSkewRoundoffReserve(routingInput)
     this.routingInput = routingInput
+    this.requestOptions = { smoothTuning: true, denseSearch: true, ...options }
     this.options = {
-      smoothTuning: true,
-      denseSearch: true,
-      ...options,
+      ...this.requestOptions,
       keepWaitingPadsOpen:
         options.keepWaitingPadsOpen ?? this.keepsWaitingPadsOpen,
     }
@@ -813,7 +815,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     const plannedRoute = this.input.plannedRoute
     if (
       plannedRoute &&
-      plannedRoute.requestKey === getRoutingRequestKey(this.input, this.options)
+      plannedRoute.requestKey ===
+        getRoutingRequestKey(this.input, this.requestOptions)
     )
       this.plannedTraces = plannedRoute.traces
     // Surface routing negotiates carrier layers and owned approaches before
