@@ -1,3 +1,4 @@
+import { bridgeLanding } from "./bridge-landing"
 import { bevel } from "./bevel"
 import { toBoard, toGrid } from "./field"
 import type {
@@ -450,6 +451,10 @@ export function* placeBridge(
     limit: 4700000,
     passes: 68,
   }
+  // Each landing depends only on the fixed board and its own column.
+  // A different launch changes the straight span, not the pad escape.
+  type LandingColumn = number
+  const landings = new Map<LandingColumn, Point[][]>()
   for (let i = 0; i <= Math.floor(span / 2); i++) {
     const src = bridgeSites(
       { x: reach - i * gap, count: pads.length, height, gap },
@@ -457,27 +462,46 @@ export function* placeBridge(
     )
     const launch = yield* routeLaunch({ state: source, sites: src, options })
     if (!launch) continue
-    for (const n of columns) {
-      const dst = bridgeSites(
-        { x: -reach - n * gap, count: pads.length, height, gap },
-        context,
-      )
-      const approach = yield* routeLaunch({
-        state: target,
-        sites: dst,
-        options,
-      })
-      if (!approach) continue
+    const firstLaunch = landings.size === 0
+    for (const n of firstLaunch ? columns : landings.keys()) {
+      let approach = landings.get(n)
+      if (!approach) {
+        const dst = bridgeSites(
+          { x: -reach - n * gap, count: pads.length, height, gap },
+          context,
+        )
+        approach = yield* routeLaunch({ state: target, sites: dst, options })
+        if (!approach && n === edge) {
+          approach = yield* bridgeLanding({ state: target, sites: dst })
+        }
+        if (!approach) continue
+        landings.set(n, approach)
+      }
+      const ends = approach.map((path) => path.at(-1)!)
+      const rise = ends[0].y - src[0].y
+      let starts = src
+      let entry = launch
+      if (Math.abs(rise) > 1e-6) {
+        starts = src.map((p) => ({ x: p.x, y: p.y + rise }))
+        const shifted = yield* routeLaunch({
+          state: source,
+          sites: starts,
+          options,
+        })
+        if (!shifted) continue
+        entry = shifted
+      }
       if (
         placeRail({
           placed,
           r: { bank, approaches: approach },
-          paths: src.map((a, j) => [a, dst[j]]),
-          launch,
+          paths: starts.map((a, j) => [a, ends[j]]),
+          launch: entry,
         })
       )
         return true
     }
+    if (!landings.size) return
   }
 }
 
