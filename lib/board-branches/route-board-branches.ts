@@ -10,7 +10,7 @@ import { hasLengthConstraints } from "../route-lengths"
 import { signalWidth } from "../repair-bus-dogbones"
 import { joinedSignalGeometryIsValid } from "../joined-signal-geometry"
 import type { SimpleRouteJson, Trace } from "../types"
-import { BoardGrid } from "./board-grid"
+import { BoardGrid, MAX_GRID_CELLS } from "./board-grid"
 import { collectTrees, spanTree } from "./connection-trees"
 import { escapeInnerPads } from "./grid-escapes"
 import {
@@ -103,7 +103,7 @@ export function supportsGrid(
   const cells =
     (Math.ceil((searchBounds.maxX - searchBounds.minX) / step) + 1) *
     (Math.ceil((searchBounds.maxY - searchBounds.minY) / step) + 1)
-  return cells > 0 && cells <= 1_000_000
+  return cells > 0 && cells <= MAX_GRID_CELLS
 }
 
 export function validateBoardBranches(

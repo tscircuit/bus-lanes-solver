@@ -4,6 +4,7 @@ import { surfacePath } from "./board-branches/branch-traces"
 import { collectTrees, type Tree } from "./board-branches/connection-trees"
 import { negotiateSurface } from "./board-branches/negotiate-branches"
 import { supportsGrid } from "./board-branches/route-board-branches"
+import type { LandingSites } from "./failed-surface-rows"
 import { distance, simplify } from "./geometry"
 import { VectorScene } from "./vector-scene"
 import { CopperIndex } from "./copper-index"
@@ -471,26 +472,24 @@ export function* clearLandings({
 export function* surfaceEscapes({
   bank,
   landing,
+  failed,
 }: {
+  failed?: Set<LandingSites>
   bank: GridBank
   landing: ViaRow
 }): Generator<void, Point[][] | undefined> {
   const { grid, trees, search, ctx } = bank
   const { input, pins, width, copper } = ctx
   const ends = landing.paths.map(([p]) => grid.cell(p))
+  const key = ends.join(",")
+  if (failed?.has(key)) return
   grid.blocked.set(bank.fixed)
   for (const [i, site] of ends.entries()) {
     grid.reserveLanding({ site, owner: trees[i].id })
     trees[i].seed = [site]
     trees[i].branches = [{ start: bank.starts[i], target: site, attached: [] }]
   }
-  const scenes = pins.map(
-    (pin) => new VectorScene(input, pin.connection, width, copper),
-  )
-  const index = new CopperIndex(copper)
-  // Drill pitch may exceed the minimum wire-to-annulus clearance.
-  const rules = { ...ctx, pitch: grid.diameter + grid.clearance }
-  const frame = rowFrames(rowPads("to", ctx), rules).next().value!
+  let negotiated = false
   for (const reverse of [false, true]) {
     const order = reverse ? trees.toReversed() : trees
     const expansionLimit = ctx.repacking
@@ -505,15 +504,24 @@ export function* surfaceEscapes({
       }))
     )
       continue
+    negotiated = true
     const paths = trees.map((t, i) =>
       simplify(padApproach(surfacePath(grid, t.routes[0].path), pins[i].to)),
     )
     const row = { ...landing, paths }
     if (!paths.every((p) => routedPathIsSelfClear(p, width + grid.clearance)))
       continue
+    const scenes = pins.map(
+      (pin) => new VectorScene(input, pin.connection, width, copper),
+    )
+    const index = new CopperIndex(copper)
+    // Drill pitch may exceed the minimum wire-to-annulus clearance.
+    const rules = { ...ctx, pitch: grid.diameter + grid.clearance }
+    const frame = rowFrames(rowPads("to", ctx), rules).next().value!
     if (!rowIsClear({ row, frame, scenes, index })) continue
     return paths
   }
+  if (!negotiated) failed?.add(key)
 }
 
 // The branch search works in cells. Rejoin the real pad center with a

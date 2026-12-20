@@ -1,3 +1,4 @@
+import { FailedSurfaceRows } from "./failed-surface-rows"
 import { planDense } from "./dense-field/plan-dense"
 import { routeInterlockingColumns } from "./route-interlocking-columns"
 import { routeBallFold } from "./route-ball-fold"
@@ -144,6 +145,7 @@ export function* planParallelBuses(
   }
   const attempts: BankAttempts = {
     firstPlans: new Map(),
+    failedRows: new FailedSurfaceRows(),
   }
   const first = yield* tryBankOrder({
     input,
@@ -489,6 +491,7 @@ function* bankOrders(widest: SimpleRouteJson[]): Generator<SimpleRouteJson[]> {
 
 interface BankAttempts {
   firstPlans: Map<SimpleRouteJson, RepairedBusDogbones | undefined>
+  failedRows: FailedSurfaceRows
 }
 
 interface BankOrder {
@@ -571,6 +574,7 @@ function* planBanksInOrder({
       plan = yield* planBank({
         input: inputForBank,
         reserveBanks,
+        failedRows: attempts?.failedRows,
       })
       cache?.set(request, plan)
     }

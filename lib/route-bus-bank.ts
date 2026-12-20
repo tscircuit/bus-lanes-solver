@@ -1,3 +1,4 @@
+import type { FailedSurfaceRows, LandingSites } from "./failed-surface-rows"
 import {
   edgePitches,
   gridBanks,
@@ -184,9 +185,11 @@ export function* routeBusBank({
   input,
   reserveBanks,
   retry,
+  failedRows,
 }: {
   input: SimpleRouteJson
   reserveBanks: boolean
+  failedRows?: FailedSurfaceRows
   retry?: "shared" | "wider" | "outside" | "turn"
 }): Generator<BankLane[] | void> {
   const ctx = getBankContext(input)
@@ -216,12 +219,13 @@ export function* routeBusBank({
   if (input.traces?.length && !reserveBanks) return
   for (const bank of gridBanks(ctx)) {
     if (!bank) yield
-    else yield* routeMultiRowBank(bank)
+    else yield* routeMultiRowBank(bank, failedRows)
   }
 }
 
 export function* routeMultiRowBank(
   bank: GridBank,
+  failedRows?: FailedSurfaceRows,
 ): Generator<BankLane[] | void> {
   const { ctx } = bank
   const { input } = ctx
@@ -235,6 +239,7 @@ export function* routeMultiRowBank(
     ctx.copper,
   )
   const radius = (pitch * (ctx.pins.length - 1)) / 2
+  let failed: Set<LandingSites> | undefined
   let searches = 0
   for (const landing of bank.landings) {
     const paths = directPaths(
@@ -255,10 +260,11 @@ export function* routeMultiRowBank(
     // shortlist limit to secondary pitches with a reachable corridor.
     if (!ctx.sharedLanding && bank.compacted && searches >= candidateLimit)
       return
+    if (!searches && !ctx.repacking) failed = failedRows?.forBank(bank)
     searches++
     const approaches = ctx.sharedLanding
       ? landing.paths
-      : yield* surfaceEscapes({ bank, landing })
+      : yield* surfaceEscapes({ bank, landing, failed })
     if (!approaches) continue
     for (const { lanes } of candidates)
       yield lanes.map((lane, i) => ({ ...lane, landing: approaches[i] }))
