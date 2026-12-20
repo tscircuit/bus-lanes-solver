@@ -1,15 +1,21 @@
-import { row, type CornerRow } from "./corner-rows"
+import { type CornerRow, row } from "./corner-rows"
 import type { BankContext } from "./find-via-rows"
 import { distance } from "./geometry"
 import { sharesPad } from "./opposed-leads"
-import { padExit, bankViaClearance } from "./project-bus-bank"
+import { bankViaClearance, padExit } from "./project-bus-bank"
 import { turnClearance } from "./turned-bus-runs"
 
-export type Approach = "direct" | "turn" | "free" | "return" | "translate"
+export type Approach =
+  | "direct"
+  | "turn"
+  | "free"
+  | "return"
+  | "translate"
+  | "wide"
 
 export interface EdgeLayout {
   rows: CornerRow[]
-  layout: "corner" | "adjacent"
+  layout: "corner" | "adjacent" | "opposed" | "inside"
   order: { row: CornerRow; approach: Approach }[]
 }
 
