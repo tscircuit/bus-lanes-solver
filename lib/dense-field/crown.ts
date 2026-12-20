@@ -50,21 +50,10 @@ export function* branchExits(
 
   const { column, top, outer, upperTap, rows } = g
   const depth = column.at(-1)!.pad[1] + 2
-  for (const v of viable(1, context)) {
+  for (const v of viable(context)) {
     const sites = perimeterSites(v, context)
-    // Use the pad nearest the middle of the array for each bridge.
-    // Off-centre exits trap branches on the outside of a folded bank.
-    const centered = v.field.bridges.every((pads) => {
-      const middle =
-        pads.length % 2
-          ? pads[Math.floor(pads.length / 2)]
-          : pads.toSorted(
-              (a, b) => centerDistance(a, context) - centerDistance(b, context),
-            )[0]
-      return sites.has(middle)
-    })
-    if (!centered) continue
-    const contacts = v.field.signals.map((p) => {
+    const signals = [...v.paths.keys()]
+    const contacts = signals.map((p) => {
       const [x, y] = toGrid(unpackPoint(p, context), context)
       return { p, x, y }
     })
@@ -94,8 +83,8 @@ export function* branchExits(
     bottom.sort((a, b) => a.x - b.x || a.y - b.y)
     bottom.splice(1, 0, across)
     // The upper taps take the free outlets beyond the drill row.
-    if (v.field.signals.some((p) => !sites.has(p))) continue
-    const allPorts = v.field.signals.map((p) => sites.get(p)!)
+    if (signals.some((p) => !sites.has(p))) continue
+    const allPorts = signals.map((p) => sites.get(p)!)
     const eastPorts = sidePorts({ index: 0, value: east, allPorts }, context),
       westPorts = sidePorts({ index: 0, value: west, allPorts }, context)
     const northPorts = sidePorts({ index: 1, value: north, allPorts }, context),
@@ -174,10 +163,6 @@ function sidePorts(
     .sort(
       (a, b) => toGrid(a, context)[1 - index] - toGrid(b, context)[1 - index],
     )
-}
-
-function centerDistance(p: number, context: BallField): number {
-  return Math.abs(toGrid(unpackPoint(p, context), context)[0])
 }
 
 export function assignPaths(
