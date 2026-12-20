@@ -1,4 +1,6 @@
+import { busLaneViolation } from "./bus-lane-violation"
 import { farEscapeSignalDogbones } from "./far-escape-signal-dogbones"
+import { planParallelBuses } from "./plan-parallel-bus"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -360,6 +362,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
               continue
             }
             const complete = view.join(carriers)
+            if (busLaneViolation(this.input, complete)) continue
             const after = signalEnvelope(complete)
             if (
               !Number.isFinite(after.areaMm2) ||
@@ -467,6 +470,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
           )) {
             if (carriers) {
               const complete = view.join(carriers)
+              if (busLaneViolation(this.input, complete)) continue
               if (
                 complete.some(
                   (trace) =>
@@ -583,6 +587,17 @@ export class BusLanesPipelineSolver extends BaseSolver {
 
   private finishSolved(): void {
     this.nextRequestPlanning = undefined
+    const violation = busLaneViolation(this.input, this.traces)
+    if (violation) {
+      this.acceptedTraces = undefined
+      this.nextRequestPlannedRoute = undefined
+      this.traces = []
+      this.failed = true
+      this.error = violation
+      this.failureCode = "bus_lane_violation"
+      this.phase = "failed"
+      return
+    }
     // Keeping ways out open can fail for a pad; the finished route says
     // which pads it walled in.
     if (this.options.keepWaitingPadsOpen)
@@ -1109,7 +1124,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
       if (!matcher.solved && !matcher.failed) matcher.tryFinalAcceptance()
     }
   }
-  private prepare() {
+  private preparation?: Generator<void, void>
+  private *prepare(): Generator<void, void> {
     if (this.options.fanout === "none") {
       this.child = new BusLanesSolver(this.routingInput, this.options)
       return
@@ -1291,6 +1307,16 @@ export class BusLanesPipelineSolver extends BaseSolver {
       const target = allowed[0]
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
+    }
+    const plan = yield* planParallelBuses(this.routingInput)
+    if (plan) {
+      this.escapes = plan.escapes
+      this.child = BusLanesSolver.forRefinement(
+        plan.input,
+        plan.traces,
+        this.childOptions(),
+      )
+      return
     }
     const widths = this.routingInput.connections.map(
       (c) =>
@@ -1834,7 +1860,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.error = solver.error
       if (solver.solved) {
         this.traces = structuredClone(solver.traces)
-        this.solved = true
+        this.finishSolved()
       }
       return
     }
@@ -1907,7 +1933,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
         return
       }
       if (!this.child && !this.backwardPackages && !this.sharedPackages) {
-        this.prepare()
+        this.preparation ??= this.prepare()
+        if (!this.preparation.next().done) return
+        this.preparation = undefined
         if (this.initialPairResite) return
       }
       if (this.sharedPackages) {
@@ -2128,6 +2156,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         ) !== null
       this.dogboneRequest = undefined
       this.farEscapes = retryWithFarEscapes
+      this.preparation = undefined
       if (!retryWithFarEscapes) this.attempt++
       if (
         this.options.fanout !== "none" &&
