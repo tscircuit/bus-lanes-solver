@@ -22,7 +22,7 @@ interface Sweep {
   stride: number
   advance: number
   minRun: number
-  startCosts: Float64Array
+  sites: Uint8Array
 }
 
 // Count surface steps from a pad without crossing copper. Ignore the other
@@ -66,10 +66,26 @@ function surfaceDistances({
   return steps
 }
 
-// For a fixed line of travel, every lane must be clear on the bottom.
-// A blocked wire splits the interval. A blocked drill only excludes that
-// cross section as a possible end. Keep the cheapest reachable start so
-// choosing two rows takes one scan instead of trying every pair.
+const BLOCKED = 0
+const WIRE_ONLY = 1
+const OPEN = 2
+
+// A blocked wire interrupts the entire bank. A blocked drill only
+// prevents this row from serving as a launch or landing site.
+function classifyRow(sweep: Sweep, row: Cell): number {
+  const { grid, reach, stride } = sweep
+  const { area, vias, blocked } = grid
+  let kind = OPEN
+  for (let j = 0; j < reach.length; j++) {
+    const cell = row + j * stride
+    if (blocked[cell + area]) return BLOCKED
+    if (blocked[cell + vias]) kind = WIRE_ONLY
+  }
+  return kind
+}
+
+// Only read the distance fields when a clear run is long enough for
+// a common span. The two pin orders share the same physical row checks.
 function bestSpan({
   sweep,
   first,
@@ -79,35 +95,37 @@ function bestSpan({
   first: Cell
   count: number
 }): ParallelSpan | undefined {
-  const { grid, reach, direction, stride, advance, minRun, startCosts } = sweep
-  const { area, blocked, vias } = grid
+  const { reach, direction, stride, advance, minRun, sites } = sweep
   let start = 0
   let cheapest = Infinity
   let begin = 0
   let best: ParallelSpan | undefined
   for (let i = 0; i < count; i++) {
-    const row = first + i * direction
-    let launch = 0
-    let landing = 0
-    for (let j = 0; j < reach.length; j++) {
-      const cell = row + j * stride
-      if (blocked[cell + area]) {
-        begin = i + 1
-        cheapest = Infinity
-        break
+    if (sites[i] === BLOCKED) {
+      begin = i + 1
+      cheapest = Infinity
+      continue
+    }
+    const launchIndex = i - minRun
+    if (launchIndex < begin) continue
+    if (sites[launchIndex] === OPEN) {
+      const row = first + launchIndex * direction
+      let launch = 0
+      for (let j = 0; j < reach.length; j++)
+        launch += reach[j].launch[row + j * stride] || Infinity
+      const cost = launch - (launchIndex * advance * reach.length) / 2
+      if (cost < cheapest) {
+        cheapest = cost
+        start = row
       }
-      if (blocked[cell + vias]) launch = landing = Infinity
-      launch += reach[j].launch[cell] || Infinity
-      landing += reach[j].landing[cell] || Infinity
     }
-    // Prefer a longer common run over the equivalent length of independent escapes.
+    if (sites[i] !== OPEN || cheapest === Infinity) continue
+    const row = first + i * direction
+    let landing = 0
+    for (let j = 0; j < reach.length; j++)
+      landing += reach[j].landing[row + j * stride] || Infinity
+    // Prefer a longer common run over equivalent independent escapes.
     const run = (i * advance * reach.length) / 2
-    startCosts[i] = launch - run
-    if (i - minRun < begin) continue
-    if (startCosts[i - minRun] < cheapest) {
-      cheapest = startCosts[i - minRun]
-      start = row - direction * minRun
-    }
     const cost = (cheapest + landing + run) / reach.length
     if (Number.isFinite(cost) && (!best || cost < best.cost))
       best = { first: start, last: row, stride, direction, cost }
@@ -159,7 +177,7 @@ function* scanDirection({
   // Require a common run of at least a third of the pad separation,
   // capped at 24 drill pitches for widely separated endpoints.
   const minRun = Math.ceil(Math.min(distance / 3, 24 * pitchCells) / advance)
-  const startCosts = new Float64Array(Math.max(width, height))
+  const sites = new Uint8Array(Math.max(width, height))
   // Clip the starting edge to fit the whole bank. Enumerate each grid line
   // from its entry point so both parities of diagonal tracks are visited.
   const left = 1 + Math.max(0, dy * span)
@@ -169,7 +187,7 @@ function* scanDirection({
   if (right < left || top < bottom) return
   const startX = dx < 0 ? right : left
   const startY = dy < 0 ? top : bottom
-  const sweep = { grid, reach, direction, stride, advance, minRun, startCosts }
+  const sweep = { grid, reach, direction, stride, advance, minRun, sites }
   if (dx) {
     for (let y = bottom; y <= top; y++) {
       const vertical = stepsToEdge({
@@ -230,6 +248,8 @@ function* scanLine({
 }): Generator<ParallelSpan> {
   if (length < sweep.minRun) return
   const count = length + 1
+  for (let i = 0; i < count; i++)
+    sweep.sites[i] = classifyRow(sweep, first + i * sweep.direction)
   const forward = bestSpan({ sweep, first, count })
   if (forward) yield forward
   // Reverse pin order without changing the area swept by the bank.
