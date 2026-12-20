@@ -1,3 +1,6 @@
+import { planChannel } from "./plan-channel"
+import { routePlannedRow } from "./route-planned-row"
+import type { PlannedRow } from "./channel-rows"
 import { routeOuterCorner } from "./outer-corner"
 import { routeOpposingRows } from "./route-opposing-rows"
 import { routeFacingRows } from "./route-facing-rows"
@@ -193,6 +196,11 @@ export function* planParallelBuses(
         placed,
       })
       if (retry) return retry
+      const channel = planChannel({ requests: widestFirst, placed })
+      if (channel) {
+        const done = yield* finishRows({ input, ...channel, bounded: true })
+        if (done) return done
+      }
       const branches = yield* routeBranchRows({
         input,
         requests: widestFirst,
@@ -285,6 +293,7 @@ function* retryFacingRows({
 }
 
 function* finishRows({
+  rows,
   input,
   placed,
   pending,
@@ -294,6 +303,7 @@ function* finishRows({
   input: SimpleRouteJson
   placed: PlacedBank[]
   pending: SimpleRouteJson[]
+  rows?: ReadonlyMap<SimpleRouteJson, PlannedRow>
   prioritize?: boolean
   bounded?: boolean
 }): Generator<void, RepairedBusDogbones | undefined> {
@@ -301,7 +311,10 @@ function* finishRows({
   while (pending.length) {
     const request = pending.shift()!
     const board = withCopper(request, placed)
-    let next = yield* planBank({ input: board, reserveBanks: true, bounded })
+    const row = rows?.get(request)
+    let next: RepairedBusDogbones | undefined
+    if (row) next = yield* routePlannedRow(board, row)
+    else next = yield* planBank({ input: board, reserveBanks: true, bounded })
     if (!next && !prioritized) {
       prioritizeCoveredPads({ pending, placed })
       prioritized = true
