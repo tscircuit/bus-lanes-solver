@@ -5,6 +5,7 @@ import type { BoardTrees, BranchRoute, Tree } from "./connection-trees"
 export interface SurfaceTrial {
   passes: number
   conflicts: number
+  avoidSiblingDrills?: boolean
   dense?: boolean
   rotate?: number
   heuristic?: number
@@ -307,7 +308,7 @@ export function* negotiateSurface({
     // Discourage repeated crossings before raising the congestion penalty.
     if (
       trial.rotate ||
-      trees.some((tree) => tree.branches[0]?.siblingKeepout)
+      (!reverse && trees.some((tree) => tree.branches[0]?.siblingKeepout))
     ) {
       if (trial.rotate) trees.push(...trees.splice(0, trial.rotate))
       phase.heuristic = trial.heuristic ?? phase.heuristic

@@ -1,3 +1,4 @@
+import { routeChannelBanks } from "./route-channel-banks"
 import { withCopper } from "./reconnect-bank"
 import { routeAdjacentEdges } from "./route-adjacent-edges"
 import { planBank, spanPlan, spanPlans } from "./plan-bank"
@@ -129,6 +130,8 @@ export function* planParallelBuses(
     if (corner) return corner
     const taps = yield* planSharedPorts(input, widestFirst)
     if (taps) return taps
+    const channels = yield* routeChannelBanks(input, widestFirst)
+    if (channels) return channels
     const field = yield* planInterleavedBanks(input, widestFirst)
     if (field) return field
   }

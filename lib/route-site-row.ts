@@ -74,12 +74,14 @@ export interface SiteSearch {
   fixed: Int32Array
   pads: Terminal[]
 }
-// Same-pad wires may share copper. When walking from a via to that pad,
-// only the branch starting at that via may pass over its drill.
+// Same-pad branches may share wire, but each must clear every other
+// drill in the tree, whichever end starts the search.
 function reserveSiblingDrills({
   tree,
   grid,
+  fromPads,
 }: {
+  fromPads: boolean
   tree: Tree
   grid: BoardGrid
 }): void {
@@ -88,8 +90,9 @@ function reserveSiblingDrills({
     const cells = new Set<Cell>()
     for (const other of tree.branches) {
       if (other === branch) continue
+      const drill = fromPads ? other.target : other.start
       for (const offset of offsets) {
-        const cell = other.start + offset
+        const cell = drill + offset
         if (grid.blocked[cell] === tree.id) cells.add(cell)
       }
     }
@@ -144,10 +147,11 @@ export function* routeSites({
   const trees = Array.from(owners.values())
 
   const order = fromPads ? trees.toReversed() : trees
-  if (!fromPads && trees.some((t) => t.separateEnds)) {
-    for (const tree of trees) {
-      if (tree.separateEnds) reserveSiblingDrills({ tree, grid })
-    }
+  const shared = trees.filter((tree) => tree.separateEnds)
+  if (!fromPads || trial.avoidSiblingDrills) {
+    for (const tree of shared) reserveSiblingDrills({ tree, grid, fromPads })
+  }
+  if (!fromPads && shared.length) {
     // Let the edge pins claim their exits before the innermost contact.
     const xs = pads.map((p) => p.x)
     const ys = pads.map((p) => p.y)
