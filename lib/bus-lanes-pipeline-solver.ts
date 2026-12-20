@@ -1,4 +1,5 @@
 import { busLaneViolation } from "./bus-lane-violation"
+import { farEscapeSignalDogbones } from "./far-escape-signal-dogbones"
 import { planParallelBuses } from "./plan-parallel-bus"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
@@ -618,6 +619,13 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private child?: BusLanesSolver
   private escapes: Trace[] = []
   private attempt = 0
+  /** This attempt escapes signals without a local via site to a farther one. */
+  private farEscapes = false
+  /** What this attempt's signals took their via sites from. */
+  private dogboneRequest?: {
+    input: SimpleRouteJson
+    options: Parameters<typeof initialSignalDogbones>[1]
+  }
   private completedLanes: Trace[] = []
   private remainingInput?: SimpleRouteJson
   private followingInput?: SimpleRouteJson
@@ -891,6 +899,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.remainingInput = undefined
     this.followingInput = undefined
     this.attempt = 0
+    this.farEscapes = false
+    this.dogboneRequest = undefined
     this.carrierStrategy = {
       name: "native_fallback",
       startedAtIteration: this.iterations,
@@ -1221,11 +1231,16 @@ export class BusLanesPipelineSolver extends BaseSolver {
       holeToHoleClearance:
         this.routingInput.minViaHoleEdgeToViaHoleEdgeClearance,
     }
-    const result = initialSignalDogbones(
-      this.routingInput,
-      dogboneOptions,
-      this.attempt,
-    )
+    const farEscapes = this.farEscapes
+      ? farEscapeSignalDogbones(this.routingInput, dogboneOptions, this.attempt)
+      : null
+    const result =
+      farEscapes ??
+      initialSignalDogbones(this.routingInput, dogboneOptions, this.attempt)
+    this.dogboneRequest = {
+      input: this.routingInput,
+      options: dogboneOptions,
+    }
     this.escapes = result.traces.map((t) => ({
       ...t,
       source_trace_id:
@@ -1959,8 +1974,22 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.siteRematch = undefined
       this.initialPairResite?.return({ connections: [], escapes: [] })
       this.initialPairResite = undefined
+      // An attempt that fails after its signals took their sites is tried
+      // once more with the signals that had no local via site escaping to a
+      // farther one, before the next layer attempt.
+      const retryWithFarEscapes =
+        !this.farEscapes &&
+        this.options.fanout !== "none" &&
+        this.dogboneRequest !== undefined &&
+        farEscapeSignalDogbones(
+          this.dogboneRequest.input,
+          this.dogboneRequest.options,
+          this.attempt,
+        ) !== null
+      this.dogboneRequest = undefined
+      this.farEscapes = retryWithFarEscapes
       this.preparation = undefined
-      this.attempt++
+      if (!retryWithFarEscapes) this.attempt++
       if (
         this.options.fanout !== "none" &&
         this.attempt < this.routingInput.layerCount
