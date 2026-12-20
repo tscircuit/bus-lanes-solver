@@ -140,6 +140,7 @@ function landingRow({
 }
 
 interface BallArray {
+  sharedLanding?: boolean
   pads: Point[]
   pitch: number
   turn: number
@@ -231,10 +232,18 @@ function* orientedSites({
   for (const vertical of [side, !side]) {
     const along = vertical ? "y" : "x"
     const across = vertical ? "x" : "y"
-    const sites = vertical
-      ? [-edge, 0, -pitch, pitch, edge]
-      : [pitch / 2, -pitch / 2, -edge, edge]
-    const shifts = vertical ? [0, -1, -2, 1] : [alignment, 0, -1, 1]
+    let sites = vertical
+      ? [0, -pitch, pitch, -2 * pitch, 2 * pitch, -edge, edge]
+      : [pitch / 2, -pitch / 2, 1.5 * pitch, -1.5 * pitch, -edge, edge]
+    let shifts = vertical
+      ? [0, -1, 1, -2, 2, -3, 3]
+      : [alignment, 0, -1, 1, -2, 2, -3, 3]
+    if (!array.sharedLanding) {
+      sites = vertical
+        ? [-edge, 0, -pitch, pitch, edge]
+        : [pitch / 2, -pitch / 2, -edge, edge]
+      shifts = vertical ? [0, -1, -2, 1] : [alignment, 0, -1, 1]
+    }
     const firstSlot = pads[0][along] + (half + 0.5) * pitch
     const offset = vertical ? pitch / 2 : 0
     const origin = snapToPitch({
@@ -332,7 +341,9 @@ function* arrayBanks({
   }
   const edge = (Math.max(...xs) - Math.min(...xs) + pitch) / 2
   // A bank wider than the package needs the interstitial drill sites.
-  const compact = original.pitch * (pads.length - 1) < 2 * edge - 1e-6
+  const compact =
+    !original.sharedLanding &&
+    original.pitch * (pads.length - 1) < 2 * edge - 1e-6
   const ctx = compact ? original : { ...original, pitch }
   // Search just the fan, leaving two pitches beyond the outermost drill.
   const { minX, maxX, minY, maxY } = input.bounds
@@ -347,7 +358,14 @@ function* arrayBanks({
   if (!supportsGrid(input, bounds)) return
   const grid = new BoardGrid({ ...input, bounds })
   if (to.some((p) => distance(grid.point(grid.cell(p)), p) > 1e-6)) return
-  const array = { pads, pitch, center, edge, turn }
+  const array = {
+    pads,
+    pitch,
+    center,
+    edge,
+    turn,
+    sharedLanding: original.sharedLanding,
+  }
   if (compact) {
     const rows = yield* launchRows(ctx)
     if (!rows.length) return
@@ -575,7 +593,7 @@ function* edgeLandings({
         0,
       )
     }
-    if (ctx.slideLaunch) {
+    if (ctx.slideLaunch && !ctx.sharedLanding) {
       const source = ctx.pins[0].from
       for (const row of rows)
         row.length += distance(source, row.center) * pads.length

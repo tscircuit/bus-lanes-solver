@@ -12,6 +12,7 @@ export interface BranchRoute {
   retry?: boolean
 }
 export interface Tree {
+  separateEnds?: boolean
   id: NetId
   terminals: Map<Cell, Connection>
   fixed: Map<Cell, Cell[]>

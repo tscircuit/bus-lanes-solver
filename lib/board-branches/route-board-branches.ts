@@ -106,7 +106,10 @@ export function supportsGrid(
   return cells > 0 && cells <= 1_000_000
 }
 
-function validated(input: SimpleRouteJson, traces: Trace[]): boolean {
+export function validateBoardBranches(
+  input: SimpleRouteJson,
+  traces: Trace[],
+): boolean {
   if (traces.some((trace) => !joinedSignalGeometryIsValid({ input, trace })))
     return false
   const inputSrj = {
@@ -175,7 +178,7 @@ export function* routeBoardBranches(
   const routed = branchTraces(grid, board)
   yield* shortenBranches(search, board)
   const shorter = branchTraces(grid, board)
-  if (shorter && validated(input, shorter)) return shorter
-  if (routed && validated(input, routed)) return routed
+  if (shorter && validateBoardBranches(input, shorter)) return shorter
+  if (routed && validateBoardBranches(input, routed)) return routed
   return null
 }
