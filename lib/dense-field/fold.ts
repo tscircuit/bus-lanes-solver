@@ -13,15 +13,20 @@ export function* foldRows(
   const returns = edge.slice(first)
   const margin = 1.5
   const xTap = west - branches[0].length * 2 - 1
-  const taps = branches.flatMap((bank, i) => {
-    // Fold inward from both ends. Each additional pair needs its own
-    // column of drills between the edge and the return tracks.
-    const depth = Math.min(i, branches.length - 1 - i)
+  // Keep the fold clear of the edge row even when the first or last
+  // branch is absent. The pad coordinates are in quarter pitches.
+  const edgeY = edge[0].pad[1]
+  const top = Math.max(
+    edgeY + context.pitch / context.unit,
+    branches.at(-1)![0].pad[1],
+  )
+  const taps = branches.flatMap((bank) => {
+    const depth = g.returnDepth[bank[0].i]
     const x = xTap - depth * 2 * margin
-    const rise = (branches.at(-1)![0].pad[1] - bank[0].pad[1]) / 2
+    const rise = (top - bank[0].pad[1]) / 2
     return bank.map((t) => ({ ...t, site: [x, t.pad[1] + rise] }))
   })
-  const shelf = taps[0].site[1] + 1
+  const shelf = Math.min(taps[0].site[1], edgeY) + 1
   const high = taps.filter((t) => t.site[1] > shelf)
   const low = taps.filter((t) => t.site[1] < shelf)
   const width = returns.length + fold.length

@@ -2,6 +2,7 @@ import { packPoint, viable, unpackPoint } from "./input"
 import { perimeterSites, routeInterior } from "./screen"
 import type {
   BallField,
+  BankContext,
   Point,
   XY,
   Pin,
@@ -52,6 +53,33 @@ export function padPosition(t: Pin, context: BallField): number {
 
 export function leadEnd(t: Leg): XY {
   return t.path.at(-1)!
+}
+
+// Classify the whole connector in package coordinates. A tap coming
+// from below turns back across the fold even if a side tap is absent.
+function returnsBelow(bank: BankContext): boolean {
+  let dx = 0
+  let dy = 0
+  for (const { from, to } of bank.pins) {
+    dx += to.x - from.x
+    dy += to.y - from.y
+  }
+  return dy > Math.abs(dx)
+}
+
+function returnDepths({
+  branches,
+  banks,
+}: {
+  branches: Pin[][]
+  banks: BankContext[]
+}): number[] {
+  const returning = branches.filter(([pin]) => returnsBelow(banks[pin.i]))
+  const depth = new Array<number>(banks.length).fill(0)
+  for (const [index, [pin]] of returning.entries()) {
+    depth[pin.i] = Math.min(index + 1, returning.length - index)
+  }
+  return depth
 }
 
 function bankDistance(bank: BallField["banks"][number]): number {
@@ -229,6 +257,7 @@ export function* columnExits(
     fold: fold.map((pin) => packageLead({ pin, gates }, context)),
     adjacent,
     edge: edge.map((pin) => packageLead({ pin, gates }, context)),
+    returnDepth: returnDepths({ branches, banks: context.banks }),
     branches: branches.map((q) =>
       q.map((pin) => packageLead({ pin, gates }, context)),
     ),
