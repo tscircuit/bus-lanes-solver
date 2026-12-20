@@ -1,3 +1,4 @@
+import { staggeredFieldRows } from "./staggered-field-rows"
 import type { BankContext } from "./find-via-rows"
 import { distance } from "./geometry"
 import {
@@ -168,6 +169,7 @@ function* screen(rows: Row[], state: SiteSearch): Generator<void, Layout> {
   return { rows, score: trial.conflicts }
 }
 interface RoutedRows {
+  staggered?: boolean
   sites: Point[][]
   paths: Point[][]
 }
@@ -232,6 +234,15 @@ export function* fieldRows({
   const mean = meanPoint(state.pads)
   const center = { x: Math.round(mean.x), y: Math.round(mean.y) }
   const { grid } = state.search
+  for (const sites of staggeredFieldRows(banks)) {
+    const paths = yield* routeSites({
+      state,
+      sites: sites.flat(),
+      trial: { passes: 150, conflicts: Infinity },
+      expansions: 1500000,
+    })
+    if (paths) yield { sites, paths, staggered: true }
+  }
   const pools = banks.map((bank) =>
     Array.from(proposals({ bank, center }))
       .filter((row) =>

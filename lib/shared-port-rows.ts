@@ -4,7 +4,7 @@ import type { BankContext } from "./find-via-rows"
 import { distance } from "./geometry"
 import { padExit } from "./project-bus-bank"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
-import { getBankContext } from "./route-bus-bank"
+import { getBankContext, packageBank } from "./route-bus-bank"
 import { finishBanks } from "./route-field-banks"
 import { meanPoint, routeSites, siteSearch } from "./route-site-row"
 import { turnClearance } from "./turned-bus-runs"
@@ -30,13 +30,9 @@ function tapOnEdge(
   if (request.connections.length > pads.length) return
   const first = request.connections[0].pointsToConnect[1]
   if (!pads.some((p) => p.pcb_port_id === first.pcb_port_id)) return
-  const bank = getBankContext(request)
+  const bank = packageBank(request)
   if (!bank) return
-  const pins = bank.pins.map(({ connection }) => ({
-    connection,
-    from: connection.pointsToConnect[0],
-    to: connection.pointsToConnect[1],
-  }))
+  const { pins } = bank
   const indices = pins.map(({ to }) =>
     pads.findIndex(
       (p) => p.pcb_port_id === to.pcb_port_id && distance(p, to) < 1e-6,
@@ -50,7 +46,7 @@ function tapOnEdge(
   )
     return
   return {
-    bank: { ...bank, pins },
+    bank,
     indices,
     source: meanPoint(pins.map((p) => p.from)),
   }
@@ -157,14 +153,14 @@ function connectorLaunch(
   return paths
 }
 
-function* connectRows({
+export function* connectRows({
   rows,
   paths,
   original,
 }: {
-  rows: Station[]
+  rows: Pick<Station, "bank" | "sites">[]
   paths: Point[][]
-  original: RepairedBusDogbones
+  original?: RepairedBusDogbones
 }): Generator<void, RepairedBusDogbones[] | undefined> {
   const plans: RepairedBusDogbones[] = []
   let offset = 0
@@ -178,14 +174,15 @@ function* connectRows({
     })
     const context = getBankContext({ ...request, traces })
     if (!context) return
-    const bank = { ...context, pins: row.bank.pins }
+    const bank = { ...context, pins: row.bank.pins, pitch: row.bank.pitch }
     const plan = yield* extendFieldRow({
       bank,
       sites: row.sites,
       approaches: paths.slice(offset, offset + bank.pins.length),
       reserved: rows.filter((other) => other !== row).flatMap((r) => r.sites),
-      bend: true,
-      launch: connectorLaunch(bank, original),
+      outward: !original,
+      bend: !!original || plans.length > 0,
+      launch: original && connectorLaunch(bank, original),
     })
     if (!plan) return
     plans.push(plan)

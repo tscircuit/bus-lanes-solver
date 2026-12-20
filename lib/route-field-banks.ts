@@ -6,7 +6,7 @@ import { distance } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { fieldRows } from "./project-field-rows"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
-import { getBankContext } from "./route-bus-bank"
+import { packageBank } from "./route-bus-bank"
 import { siteSearch } from "./route-site-row"
 import { ballLattice } from "./shared-landing-candidates"
 import type { SimpleRouteJson } from "./types"
@@ -25,7 +25,7 @@ function landsOnBalls(request: SimpleRouteJson): boolean {
 
 // Separate pad rows can escape independently. Reserve space together
 // only when the other banks compete for both rows and columns of the
-// widest bank. Shared physical ports need the shared-landing search.
+// widest bank. Adjacent rows use the same half-pitch drill channel.
 export function interleavedBanks(
   requests: SimpleRouteJson[],
 ): SimpleRouteJson[] | undefined {
@@ -39,14 +39,24 @@ export function interleavedBanks(
     new Set(pins.map((p) => p.pcb_port_id)).size !== pins.length
   )
     return
+  const grid = ballLattice(pins)
+  if (!grid) return
+  // Staggering adjacent rows requires branches on both sides of the wide
+  // bank. A lone neighbor must overlap it on both axes to compete.
+  const offsets = group.length > 2 ? [-grid.pitch, 0, grid.pitch] : [0]
   for (const axis of ["x", "y"] as const) {
-    const lanes = new Set(
-      group[0].connections.map((c) => c.pointsToConnect[1][axis].toFixed(6)),
-    )
+    const lanes = new Set<string>()
+    for (const {
+      pointsToConnect: [, pad],
+    } of group[0].connections) {
+      for (const offset of offsets) {
+        lanes.add((pad[axis] + offset).toFixed(6))
+      }
+    }
     for (const bank of group.slice(1)) {
       if (
-        !bank.connections.some((c) =>
-          lanes.has(c.pointsToConnect[1][axis].toFixed(6)),
+        !bank.connections.some(({ pointsToConnect: [, pad] }) =>
+          lanes.has(pad[axis].toFixed(6)),
         )
       )
         return
@@ -59,16 +69,9 @@ function planForField(
   request: SimpleRouteJson,
   pitch: number,
 ): BankContext | undefined {
-  const ctx = getBankContext(request)
+  const ctx = packageBank(request)
   if (!ctx || ctx.pitch > pitch) return
-  // Either endpoint may have supplied the pin order. Keep that order
-  // while presenting the ball end consistently to the surface search.
-  const pins = ctx.pins.map(({ connection }) => ({
-    connection,
-    from: connection.pointsToConnect[0],
-    to: connection.pointsToConnect[1],
-  }))
-  return { ...ctx, pins, pitch }
+  return { ...ctx, pitch }
 }
 
 export function* routeFieldBanks({
@@ -108,6 +111,8 @@ export function* routeFieldBanks({
       const bank = planForField({ ...request, traces }, pitch)!
       const plan = yield* extendFieldRow({
         bank,
+        track: field.staggered ? plans[0]?.traces[0] : undefined,
+        bend: field.staggered && i > 0,
         sites: field.sites[i],
         approaches: field.paths.slice(at, at + bank.pins.length),
         reserved: field.sites.slice(i + 1).flat(),

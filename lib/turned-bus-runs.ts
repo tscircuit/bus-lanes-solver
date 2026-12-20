@@ -64,10 +64,12 @@ export function* turnedRuns({
   bank,
   sites,
   launch,
+  outward,
 }: {
   bank: BankContext
   sites: Point[]
   launch?: Point[][]
+  outward?: boolean
 }): Generator<OffsetRun> {
   const { pins, pitch, width } = bank
   const along = sites[0].x === sites[1].x ? "x" : "y"
@@ -92,6 +94,7 @@ export function* turnedRuns({
   }
   for (const { end, launch } of ends) {
     for (const head of [-1, 1]) {
+      if (outward && head * (start[along] - pins[0].to[along]) < 0) continue
       const sign = along === "x" ? head * orientation : -head * orientation
       for (let i = 0; i <= 6; i++) {
         const run = tangent + width + i * (pitch + 2 * width)
