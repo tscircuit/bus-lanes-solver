@@ -1,3 +1,4 @@
+import { joinSideRows } from "./side-rows"
 import { leadEnd, padPosition } from "./field"
 import { routeFan } from "./fan"
 import { trim } from "./trim"
@@ -21,7 +22,7 @@ function* closeBranches(
   context: BallField,
 ): Generator<void, Leg[] | undefined> {
   const { input, unit } = context
-  const { west, north, east, south } = context.frame
+  const { west, north, east } = context.frame
 
   const { wrap, direct, shapes } = f
   if (wrap.length < 2 || direct.length < 2) return
@@ -123,79 +124,11 @@ function* closeBranches(
       ),
     )
   }
-  const join = r.side.map((q) => {
-    const t = (q.i === a[0].i ? a : b)[q.j]
-    if (q.j === 1 || (q.j === 2 && q.i === b[0].i)) return q
-    if (q.j === 2)
-      return finishLead({ pin: { ...t, path: q.path }, points: [] }, context)
-    if (q.j === 3 && q.i === b[0].i)
-      return finishLead(
-        {
-          pin: { ...t, path: q.path.slice(0, -1) },
-          points: [
-            [14, -6],
-            [t.site[0] - 2, -6],
-          ],
-        },
-        context,
-      )
-    const edge = east + 8,
-      v = leadEnd(t)[1]
-    const h = t.site[1]
-    const start = [edge, v]
-    if (q.i === b[0].i) return finishLead({ pin: t, points: [start] }, context)
-    return finishLead(
-      {
-        pin: t,
-        points: [start, [edge + v - h - 2, h + 2], [t.site[0] - 2, h + 2]],
-      },
-      context,
-    )
-  })
-  const band = shapes.filter(
-    (t) =>
-      (t.i === g.outerRail[0].i &&
-        t.pad[0] >= east - 8 &&
-        leadEnd(t)[0] !== 0 &&
-        t.j >= g.outerRail.length - 3) ||
-      (t.i === g.outerRail[0].i && t.pad[0] === east - 4 && t.pad[1] === 0),
+
+  return yield* joinSideRows(
+    { shelf: r, outer: g.outerRail, board: [...board, ...tight, ...last] },
+    context,
   )
-  const order = band.sort((t, u) => t.pad[1] - u.pad[1] || t.pad[0] - u.pad[0])
-  for (const [i, q] of order.entries()) {
-    const rise = g.outerRail[q.j]
-    const level = leadEnd(rise)[1]
-    const u = a[2].site[0] + 2 + i
-    const v = south - 7 - i
-    const distance = 8 + 2 * i
-    const h = rise.pad[1] === 0 ? 0 : 3
-    const s = q.path.findIndex(([, y]) => y <= -19)
-    if (s < 0) return
-    const tail = q.path.slice(s)
-    const [ox, oy] = tail[0]
-    const goal = v - distance
-    const start = Math.min(oy, goal)
-    const elbow = ox + oy - start
-    const turns = [
-      ...rise.path,
-      [u - h, level],
-      [u, level - h],
-      [u, v],
-      [u + start - v, start],
-      [elbow, start],
-    ]
-    const exit = tail.findIndex(([, y]) => y <= south - 28)
-    if (exit < 0) return
-    if (i === 0) turns.push(...tail.slice(1, exit + 1))
-    else {
-      const [ex, ey] = tail[exit]
-      turns[turns.length - 1] = [ex + start - ey, start]
-      turns.push(tail[exit])
-    }
-    for (const r of board)
-      if (padPosition(r, context) === padPosition(q, context))
-        r.path = trim([...turns, ...r.path.slice(s + exit + 1)], context)
-  }
-  return [...board, ...tight, ...last, ...join]
 }
 
 export function* planBranchLeads(

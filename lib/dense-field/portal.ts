@@ -13,7 +13,7 @@ export function* ramp(
   const { outerRail, pair, paths } = g
   const split = partitionLeads(g, context)
   const low = outerRail.filter((t) => leadEnd(t)[0] === west)
-  if (low.length < 2 || pair.some((bank) => bank.length < 3)) return
+  if (low.length < 2 || pair.some((bank) => bank.length < 4)) return
   const front = low[0],
     tail = low[1]
   const rising = [
