@@ -107,7 +107,9 @@ export function* routeSites({
   fromPads = true,
   expansions,
   padIndices,
+  wireOnly,
 }: {
+  wireOnly?: ReadonlySet<Cell>
   state: SiteSearch
   sites: Point[]
   trial: SurfaceTrial
@@ -124,7 +126,7 @@ export function* routeSites({
       (c, i) =>
         c < 0 ||
         c >= grid.area ||
-        fixed[c + grid.vias] ||
+        (!wireOnly?.has(c) && fixed[c + grid.vias]) ||
         distance(sites[i], grid.point(c)) > 1e-6,
     )
   )
@@ -135,7 +137,14 @@ export function* routeSites({
   const legs = cells.map((site, i) => {
     const index = padIndices?.[i] ?? i
     const pad = pads[index]
-    const end = makeEnd({ grid, pad, fromVia: !fromPads, site, id: index + 1 })
+    const end = makeEnd({
+      grid,
+      pad,
+      fromVia: !fromPads,
+      site,
+      wireOnly: wireOnly?.has(site),
+      id: index + 1,
+    })
     const tree = owners.get(pad) ?? end
     if (tree !== end) {
       tree.separateEnds = true
