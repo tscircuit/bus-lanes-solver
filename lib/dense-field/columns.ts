@@ -55,27 +55,35 @@ export function* planColumns(
   const taps = leads.branches
     .map((t) => rows[t[0].i])
     .sort((a, b) => b.sites[0].x - a.sites[0].x || a.sites[0].y - b.sites[0].y)
-  const [inner, outer, low, high] = taps
-  const capTap = rows[leads.tap[0].i]
+  const [inner, outer, ...returnTaps] = taps
+  const capTap = leads.tap[0] && rows[leads.tap[0].i]
   const [south, north] = arms
   const ends: number[] = []
 
   ends[inner.i] = snapToPitch(inner.origin[0])
-  ends[capTap.i] = snapToPitch(capTap.origin[0])
-  ends[outer.i] = ends[capTap.i] + 2 * outer.sites.length
-  ends[north.i] = (ends[inner.i] + ends[capTap.i]) / 2
+  const anchor = snapToPitch((capTap ?? outer).origin[0])
+  if (capTap) ends[capTap.i] = anchor
+  ends[outer.i] = anchor + 2 * outer.sites.length
+  ends[north.i] = (ends[inner.i] + anchor) / 2
   ends[trunk.i] = trunk.origin[0] - trunk.sites.length + 2
   ends[adjacent.i] = 0
   ends[edge.i] = snapToPitch(edge.origin[0]) - edge.sites.length + 1
-  ends[low.i] = ends[south.i] =
-    snapToPitch(edge.origin[0]) - 2 * edge.sites.length
-  ends[high.i] = ends[low.i] - 8
+  const left = snapToPitch(edge.origin[0]) - 2 * edge.sites.length
+  ends[south.i] = left
+  // Keep the launch stagger tied to the pad rows. Removing a lower tap
+  // must not pull the next one in front of the crossing.
+  const firstPad = toGrid(inner.bank.pins[0].to, context)
+  for (const tap of returnTaps) {
+    const pad = toGrid(tap.bank.pins[0].to, context)
+    ends[tap.i] = left - (pad[1] - firstPad[1])
+  }
   ends[straight.i] = straight.origin[1] + 2 * (leads.crossRow.length + 1) * 2.5
   ends[crossing.i] = straight.origin[1] + 3 * (leads.crossRow.length + 1) * 2.5
 
   const placed: PlacedBank[] = []
 
-  for (const r of [inner, capTap, outer])
+  const launches = capTap ? [inner, capTap, outer] : [inner, outer]
+  for (const r of launches)
     if (!(yield* routeRail({ placed, rows, ends, r }, context))) return
   const last = yield* routeRail({ placed, rows, ends, r: trunk }, context)
   if (!last) return
@@ -88,7 +96,7 @@ export function* planColumns(
         ends,
         r: adjacent,
         laneEnd: last,
-        leftBound: ends[low.i] - 2,
+        leftBound: left - 2,
       },
       context,
     ))
@@ -114,7 +122,10 @@ export function* planColumns(
   )
     return
   if (
-    !(yield* weave({ placed, rows, ends, group: [south, low, high] }, context))
+    !(yield* weave(
+      { placed, rows, ends, group: [south, ...returnTaps] },
+      context,
+    ))
   )
     return
 
@@ -162,8 +173,8 @@ function snapToPitch(x: number): number {
   return Math.round(x / 4) * 4
 }
 
-// Preserve the local exits before a crossing can fence them in. A tap
-// whose pads are all served can share the established fanout afterwards.
+// Connect the local banks first. Branches can then share their pad
+// escapes before a crossing cuts off the last approach.
 function* placeConnectors(
   { placed, others }: { placed: PlacedBank[]; others: BankContext[] },
   context: BallField,
@@ -184,16 +195,16 @@ function* placeConnectors(
     if (!(yield* placeBank(placed, bank))) return false
     for (const pin of bank.pins) served.add(padKey(pin.to))
   }
+  for (const b of taps) {
+    if (yield* finishOuterBank({ placed, b }, context)) continue
+    if (!(yield* placeBank(placed, b))) return false
+  }
   const bounds = others.flatMap((bank) =>
     bank.pins.map((p) => toGrid(p.to, context)[0]),
   )
   for (const bank of crossings) {
     if (yield* placeBridge({ placed, bank, bounds }, context)) continue
     if (!(yield* placeBank(placed, bank))) return false
-  }
-  for (const b of taps) {
-    if (yield* finishOuterBank({ placed, b }, context)) continue
-    if (!(yield* placeBank(placed, b))) return false
   }
   return true
 }

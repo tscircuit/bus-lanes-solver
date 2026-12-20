@@ -15,6 +15,7 @@ function distribute({
 }): number[] {
   const spacing = 8
   const pitch = 2
+  if (!indices.length) return Array.from({ length: n }, (_, i) => y + i * pitch)
   const gates: number[] = Array(n).fill(NaN)
   for (const [i, end] of indices.entries()) {
     const level = y + i * spacing
