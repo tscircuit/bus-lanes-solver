@@ -14,7 +14,10 @@ export function* foldRows(
   const margin = 1.5
   const xTap = west - branches[0].length * 2 - 1
   const taps = branches.flatMap((bank, i) => {
-    const x = xTap - (i % 3 ? 2 * margin : 0)
+    // Fold inward from both ends. Each additional pair needs its own
+    // column of drills between the edge and the return tracks.
+    const depth = Math.min(i, branches.length - 1 - i)
+    const x = xTap - depth * 2 * margin
     const rise = (branches.at(-1)![0].pad[1] - bank[0].pad[1]) / 2
     return bank.map((t) => ({ ...t, site: [x, t.pad[1] + rise] }))
   })

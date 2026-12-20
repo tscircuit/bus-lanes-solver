@@ -92,16 +92,22 @@ export function columnGroups(context: BallField): PackageRows | undefined {
   const outside = all
     .filter((a) => a.length >= height / 2 && a[0].pad[0] > split)
     .sort((a, b) => a[0].pad[0] - b[0].pad[0])
-  if (outside.length !== 2 || arms.length !== 2 || branches.length !== 4) return
+  if (outside.length !== 2 || arms.length !== 2 || branches.length < 2) return
   const [cross, straight] = outside
   const tap = shared.find((a) => onColumn(cross[0].pad[0], a))
-  if (!tap) return
-  if (
-    new Set([...runs, ...outside, ...branches, ...arms, tap]).size !==
-    all.length
-  )
-    return
-  return { through, adjacent, edge, branches, arms, cross, straight, tap }
+  const assigned = new Set([...runs, ...outside, ...branches, ...arms])
+  if (tap) assigned.add(tap)
+  if (assigned.size !== all.length) return
+  return {
+    through,
+    adjacent,
+    edge,
+    branches,
+    arms,
+    cross,
+    straight,
+    tap: tap ?? [],
+  }
 }
 
 export function* columnExits(
