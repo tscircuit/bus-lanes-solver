@@ -142,12 +142,20 @@ export function* planParallelBuses(
     const field = yield* planInterleavedBanks(input, widestFirst)
     if (field) return field
   }
-  const first = yield* tryBankOrder({ input, requests: requests.slice() })
+  const attempts: BankAttempts = {
+    firstPlans: new Map(),
+  }
+  const first = yield* tryBankOrder({
+    input,
+    requests: requests.slice(),
+    attempts,
+  })
   if (first || input.traces?.length) return first
   // A blocked bank can cycle back to the front while another wide bank
   // remains last. Give the widest corridors first choice on that retry.
   const direct = yield* tryBankOrder({
     input,
+    attempts,
     requests: widestFirst.slice(),
     reserveBanks: true,
   })
@@ -155,6 +163,7 @@ export function* planParallelBuses(
 
   // Defer blocked banks until we know which straight channels remain.
   const placed: PlacedBank[] = []
+  let blockedSpan: SimpleRouteJson | undefined
   let alternative: PlacedBank[] = []
   const previous = new Map<SimpleRouteJson, PlacedBank>()
   let withoutWidest: PlacedBank[] = []
@@ -164,11 +173,13 @@ export function* planParallelBuses(
     const packed = yield* planBanksInOrder({
       input,
       requests: order,
+      attempts,
       reserveBanks: true,
       deferBlocked: true,
       placed: banks,
     })
     if (!("blocked" in packed)) return packed
+    if (banks === placed) blockedSpan = packed.blocked
     for (const bank of banks) {
       if (!previous.has(bank.request)) previous.set(bank.request, bank)
     }
@@ -232,7 +243,12 @@ export function* planParallelBuses(
     if (plan) return plan
   }
   if (placed.length) {
-    const plan = yield* repackBanks({ input, placed, requests: widestFirst })
+    const plan = yield* repackBanks({
+      input,
+      placed,
+      requests: widestFirst,
+      blockedSpan,
+    })
     if (plan) return plan
   }
   // With one or two blocked banks, keep the best alternate packing.
@@ -471,7 +487,12 @@ function* bankOrders(widest: SimpleRouteJson[]): Generator<SimpleRouteJson[]> {
   }
 }
 
+interface BankAttempts {
+  firstPlans: Map<SimpleRouteJson, RepairedBusDogbones | undefined>
+}
+
 interface BankOrder {
+  attempts?: BankAttempts
   seed?: RepairedBusDogbones
   placed?: PlacedBank[]
   input: SimpleRouteJson
@@ -517,6 +538,7 @@ function withSharedPadOwner({
 
 function* planBanksInOrder({
   input,
+  attempts,
   requests,
   reserveBanks,
   deferBlocked,
@@ -540,7 +562,18 @@ function* planBanksInOrder({
       ),
       traces: [...(input.traces ?? []), ...escapes, ...traces],
     }
-    const plan = yield* planBank({ input: inputForBank, reserveBanks })
+    // Without earlier copper, the same request has the same search in every
+    // order. Remember failed attempts too. Existing traces require a new plan.
+    const cache =
+      inputForBank.traces.length === 0 ? attempts?.firstPlans : undefined
+    let plan = cache?.get(request)
+    if (!cache?.has(request)) {
+      plan = yield* planBank({
+        input: inputForBank,
+        reserveBanks,
+      })
+      cache?.set(request, plan)
+    }
     if (!plan) {
       if (!deferBlocked) return { blocked: request }
       pending.push(request)
@@ -621,7 +654,6 @@ function* insertBank({
     plan ??= yield* planBank({ input, reserveBanks: true, retry: "shared" })
     const local = moving.length > 1 || wideFirst
     plan ??= yield* spanPlan(input, local ? "local" : "initial")
-    if (!plan && !moving.length) plan = yield* spanPlan(input, "fromVia")
     if (!plan) return
     next.push({ request: current, plan })
   }
@@ -631,17 +663,18 @@ function* insertBank({
 function* fitBank({
   request,
   placed,
+  spanFailed,
 }: {
   request: SimpleRouteJson
   placed: PlacedBank[]
+  spanFailed: boolean
 }): Generator<void, PlacedBank[] | undefined> {
-  const direct = yield* insertBank({
-    request,
-    placed,
-    moving: [],
-    strategy: "incoming",
-  })
-  if (direct) return direct
+  const input = withCopper(request, placed)
+  let plan = yield* planBank({ input, reserveBanks: true, retry: "shared" })
+  if (!spanFailed) plan ??= yield* spanPlan(input)
+  plan ??= yield* spanPlan(input, "fromVia")
+  if (plan) return [...placed, { request, plan }]
+
   for (const moving of nearbyBanks({ request, placed })) {
     for (const strategy of ["wider", "incoming"] as const) {
       const next = yield* insertBank({ request, placed, moving, strategy })
@@ -659,6 +692,7 @@ function* fitBank({
 }
 
 function* repackBanks({
+  blockedSpan,
   allowTurn = false,
   input,
   placed,
@@ -667,6 +701,7 @@ function* repackBanks({
   input: SimpleRouteJson
   placed: PlacedBank[]
   requests: SimpleRouteJson[]
+  blockedSpan?: SimpleRouteJson
   allowTurn?: boolean
 }): Generator<void, RepairedBusDogbones | undefined> {
   const pending = requests.filter(
@@ -680,7 +715,14 @@ function* repackBanks({
       if (moving)
         next = yield* insertBank({ request, placed, moving, strategy: "turn" })
     } else {
-      next = yield* fitBank({ request, placed })
+      // Only the first deferred bank sees the same copper as the earlier
+      // span attempt. Inserting any bank invalidates that result.
+      next = yield* fitBank({
+        request,
+        placed,
+        spanFailed: request === blockedSpan,
+      })
+      blockedSpan = undefined
     }
     if (!next && !allowTurn) {
       next = yield* retrySharedLanding({ request, placed, input, pending })

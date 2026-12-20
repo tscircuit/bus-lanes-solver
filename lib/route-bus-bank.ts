@@ -32,18 +32,35 @@ interface Candidate {
   score: number
 }
 
-function expandCorridor(
-  { launch, landing, path, sign }: Corridor,
-  { pins, pitch }: BankContext,
-): BankLane[] {
+function expandCorridor({
+  corridor: { launch, landing, path, sign },
+  ctx: { pins, pitch, width },
+  scene,
+}: {
+  corridor: Corridor
+  ctx: BankContext
+  scene: VectorScene
+}): BankLane[] | undefined {
   const middle = (pins.length - 1) / 2
-  return pins.map(({ connection, from }, i) => ({
-    connection,
-    from,
-    launch: launch.paths[i],
-    landing: landing.paths[i],
-    carrier: offsetPath(path, sign * pitch * (i - middle)),
-  }))
+  const lanes: BankLane[] = []
+  for (const [i, { connection, from }] of pins.entries()) {
+    const carrier = offsetPath(path, sign * pitch * (i - middle))
+    // A tight return can pinch an inner lane. Stop at the first invalid
+    // offset instead of constructing the rest of a rejected corridor.
+    if (
+      !scene.pathVisible(carrier) ||
+      !routedPathIsSelfClear(carrier, width / 2 + scene.margin)
+    )
+      return
+    lanes.push({
+      connection,
+      from,
+      launch: launch.paths[i],
+      landing: landing.paths[i],
+      carrier,
+    })
+  }
+  return lanes
 }
 
 function facesSource({ launch, landing }: Corridor, ctx: BankContext): boolean {
@@ -105,17 +122,8 @@ export function* rankCorridors(
       if (last.facing && !facing) continue
       if (last.facing === facing && cost > last.score) continue
     }
-    const lanes = expandCorridor(corridor, ctx)
-    // Offsetting a tight return can pinch the innermost lane. Reject
-    // that corridor here while the planner can still try another one.
-    if (
-      !lanes.every(
-        ({ carrier }) =>
-          scene.pathVisible(carrier) &&
-          routedPathIsSelfClear(carrier, ctx.width / 2 + scene.margin),
-      )
-    )
-      continue
+    const lanes = expandCorridor({ corridor, ctx, scene })
+    if (!lanes) continue
     const lengths = lanes.map(
       (lane) =>
         length(lane.launch) + length(lane.carrier) + length(lane.landing),
