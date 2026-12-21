@@ -24,6 +24,11 @@ import type {
 
 type CopperLayer = Terminal["layer"]
 
+/** Initial carrier length budget in mm, reserving one percent for tuning. */
+export function compactLaneLimit(members: Connection[]): number {
+  return 1.5 * 0.99 * Math.max(...members.map((c) => length(c.pointsToConnect)))
+}
+
 /** Queue-based rip-up routing adapted from the reference's negotiate-fine.ts.
  * Supplied copper and generated paired corridors remain fixed. Runtime candidate
  * selection can combine earlier compatible alternatives; only complete,
@@ -111,9 +116,7 @@ export function* negotiateLanes({
     const members = connections.filter((c) =>
       bus.connectionNames.includes(c.name),
     )
-    const limit =
-      // Reserve one percent of the compact search envelope for length tuning.
-      1.5 * 0.99 * Math.max(...members.map((c) => length(c.pointsToConnect)))
+    const limit = compactLaneLimit(members)
     for (const member of members) {
       const hardLimit = hardLengthLimitsMm.get(member.name)!
       limits.set(member.name, Math.min(limit, hardLimit))
