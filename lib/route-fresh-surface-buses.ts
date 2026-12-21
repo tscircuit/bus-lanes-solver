@@ -1,3 +1,4 @@
+import { routeMatchedSurfaceChannels } from "./route-matched-surface-channels"
 import { finishJointSurfaceRoutes } from "./finish-joint-surface-routes"
 import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
@@ -276,6 +277,7 @@ export function* routeFreshSurfaceSeeds(
     terminalLayers,
   })
   let plan = plans.next()
+  let attemptedChannels = false
   let greatest: FlexibleSignalState | null = null
   try {
     while (!plan.done) {
@@ -308,6 +310,15 @@ export function* routeFreshSurfaceSeeds(
         escapes: selectedEscapes,
         retained: paired,
         traces: [],
+      }
+      if (!attemptedChannels && selectedEscapes.length && native.layerDepths) {
+        attemptedChannels = true
+        const matched = yield* routeMatchedSurfaceChannels({
+          native,
+          seed: state,
+          options,
+        })
+        if (matched) yield { phase: "controls", state: matched }
       }
       if (ordinaryNames.size)
         state = yield* routeSurfaceOrdinarySignals(state, ordinaryNames, {
