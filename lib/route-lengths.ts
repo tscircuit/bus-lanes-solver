@@ -1,4 +1,4 @@
-import { length } from "./geometry"
+import { traceLength } from "./trace-length"
 import {
   measureSignalPath,
   getSignalPathEndpoints,
@@ -27,8 +27,7 @@ export function hasLengthConstraints(input: SimpleRouteJson): boolean {
   )
 }
 
-/** Planar copper length already routed for a connection. Via depth and package
- * delay require stackup/package data and are not inferred from XY coordinates. */
+/** Copper already routed for this connection, including any known via travel. */
 export function fixedRouteLength(
   input: SimpleRouteJson,
   name: ConnectionName,
@@ -87,7 +86,7 @@ export function fixedRouteLength(
         t.connection_name === name ||
         t.source_trace_id === (connection?.source_trace_id ?? name),
     )
-    .reduce((sum, t) => sum + length(t.route), 0)
+    .reduce((sum, t) => sum + traceLength(input, t), 0)
 }
 export interface ConnectionLengthReport {
   name: ConnectionName
@@ -125,7 +124,7 @@ function getConnectionLengthReport({
   )
   const fixedLengthMm = fixedRouteLength(input, connectionName)
   let carrierLengthMm: number | null = null
-  if (route) carrierLengthMm = length(route.route)
+  if (route) carrierLengthMm = traceLength(input, route)
   let totalLengthMm: number | null = null
   if (path) {
     totalLengthMm = measureSignalPath({
@@ -272,7 +271,7 @@ function initialLengthTargets(
   const targets = new Map(
     traces.map((t) => [
       t.connection_name!,
-      length(t.route) + fixedRouteLength(input, t.connection_name!),
+      traceLength(input, t) + fixedRouteLength(input, t.connection_name!),
     ]),
   )
   for (const bus of input.buses ?? []) {

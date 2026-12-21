@@ -1,3 +1,4 @@
+import { traceLength, viaTravel } from "./trace-length"
 import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
 import { getSurfaceTerminalAttachments } from "./get-surface-terminal-attachments"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
@@ -153,6 +154,7 @@ export function* routeSurfaceBridge(
     hole > diameter
   )
     return null
+  const viaDepth = viaTravel({ input, fromLayer: surface, toLayer: bridge })
   const softPenalty = options.softPenalty ?? 20,
     viaPenalty = options.viaPenalty ?? 4,
     requestedCells = options.maxGridCells ?? 1_000_000,
@@ -568,7 +570,7 @@ export function* routeSurfaceBridge(
       )
       if (
         result &&
-        length(joinSignalEscapes(result.carrier, result.escapes).route) <=
+        traceLength(input, joinSignalEscapes(result.carrier, result.escapes)) <=
           maxLength + 1e-8
       )
         return result
@@ -636,7 +638,7 @@ export function* routeSurfaceBridge(
           cell: current.cell,
           count,
           g,
-          routeLength: current.routeLength,
+          routeLength: current.routeLength + viaDepth,
           f: g + distance(point(current.cell), pads[1]),
           firstVia,
           viaCells: [...(current.viaCells ?? []), current.cell],

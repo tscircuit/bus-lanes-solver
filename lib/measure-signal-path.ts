@@ -1,3 +1,4 @@
+import { viaTravel } from "./trace-length"
 import {
   getCopperLayerNames,
   getRouteViaSpanLayers,
@@ -110,16 +111,23 @@ function addTraceCopper({
           layerNames: physicalLayers,
           allowBlindAndBuriedVias: input.allowBlindAndBuriedVias ?? false,
         })
-        const nodes = span.map((layer) =>
+        // Connect the barrel in stack order so a branch can enter on any layer.
+        const layers = physicalLayers.filter((layer) => span.includes(layer))
+        const nodes = layers.map((layer) =>
           getOrAddCopperNode(graph, { ...point, layer }),
         )
-        for (const node of nodes.slice(1))
+        for (let i = 1; i < nodes.length; i++) {
           connectCopper({
             graph,
-            fromNode: nodes[0],
-            toNode: node,
-            lengthMm: 0,
+            fromNode: nodes[i - 1],
+            toNode: nodes[i],
+            lengthMm: viaTravel({
+              input,
+              fromLayer: layers[i - 1],
+              toLayer: layers[i],
+            }),
           })
+        }
         continue
       }
       getOrAddCopperNode(graph, point)
@@ -201,7 +209,7 @@ function shortestCopperPathLength({
 
 /** Shortest connected pad-to-pad centerline in board-world mm, right-handed:
  * +X right, +Y up, +Z toward the top layer. Branch stubs add no path length.
- * Vias join manufactured layers with zero planar length; delay is not inferred. */
+ * Via travel contributes only when the board specifies copper depths. */
 export function measureSignalPath({
   input,
   traces,
