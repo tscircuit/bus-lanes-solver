@@ -1,7 +1,7 @@
 import { planPairTransitions } from "./plan-pair-transitions"
 import { validateBoardBranches } from "./board-branches/route-board-branches"
 import { carrierCompactionView } from "./carrier-compaction-view"
-import { finishSurfaceTiming } from "./finish-surface-timing"
+import { finishPairTiming } from "./finish-surface-timing"
 import { signalLayers } from "./flexible-signal-state"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import {
@@ -53,8 +53,8 @@ function* matchPairLengths({
     traces: traces.filter((t) => paired.has(t.connection_name!)),
   })
   if (!view) return null
-  const state = yield* finishSurfaceTiming(
-    {
+  const state = yield* finishPairTiming({
+    state: {
       native: view.input,
       pending: view.input,
       retained: [],
@@ -62,8 +62,8 @@ function* matchPairLengths({
       escapes: [],
     },
     options,
-    { preserveTiming: true },
-  )
+    preserveTiming: true,
+  })
   if (!state) return null
   const byName = new Map(
     [...state.retained, ...state.traces].map((t) => [t.connection_name, t]),

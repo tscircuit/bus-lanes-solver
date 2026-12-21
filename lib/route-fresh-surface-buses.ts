@@ -8,7 +8,7 @@ import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
 import { planNativePairSeed } from "./plan-native-pair-seed"
 import { routeSurfaceOrdinarySignals } from "./route-surface-ordinary-signals"
-import { finishSurfaceTiming } from "./finish-surface-timing"
+import { finishPairTiming, finishSurfaceTiming } from "./finish-surface-timing"
 import { insertNativeSurfaceSignal } from "./insert-native-surface-signal"
 import { surfaceBusShortcutCandidates } from "./surface-bus-shortcuts"
 import { insertSurfaceSignal } from "./insert-surface-signal"
@@ -85,7 +85,7 @@ export function* routeFreshSurfaceBuses({
       supplied.pendingRoutingAccess?.length ? supplied : native,
     )
     if (channels) {
-      const finished = yield* finishSurfaceTiming(channels, options)
+      const finished = yield* finishPairTiming({ state: channels, options })
       if (finished)
         return {
           input: finished.pending,
