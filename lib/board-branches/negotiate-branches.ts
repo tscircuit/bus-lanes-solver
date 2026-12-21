@@ -161,19 +161,20 @@ class Congestion {
   }
 
   private inspect(tree: Tree): number {
-    this.search.mark(tree, -1)
     tree.retry = false
     let count = 0
     for (const route of tree.routes) {
       route.retry = false
-      for (const p of route.samples) {
-        if (this.search.occupancy[p] <= 0) continue
+      const { samples, ownOccupancy } = route
+      if (!ownOccupancy) throw new Error("Inspecting an unmarked route")
+      for (let i = 0; i < samples.length; i++) {
+        const p = samples[i]
+        if (this.search.occupancy[p] <= ownOccupancy[i]) continue
         route.retry = tree.retry = true
         this.conflict(p)
         count++
       }
     }
-    this.search.mark(tree, 1)
     return count
   }
 

@@ -12,6 +12,7 @@ export interface Branch {
 export interface BranchRoute {
   path: Cell[]
   samples: Cell[]
+  ownOccupancy?: Int32Array
   retry?: boolean
 }
 export interface Tree {
@@ -19,6 +20,7 @@ export interface Tree {
   id: NetId
   terminals: Map<Cell, Connection>
   fixed: Map<Cell, Cell[]>
+  viaTaps?: Map<Cell, Cell[]>
   seed: Cell[]
   branches: Branch[]
   routes: BranchRoute[]
@@ -78,7 +80,11 @@ export function collectTrees(
     }
     padOwners.push(tree.id)
   }
-  const routed = new Set(fixed.map((t) => t.connection_name))
+  const routed = new Map<ConnectionName, Trace>()
+  for (const trace of fixed) {
+    if (!trace.connection_name) return
+    routed.set(trace.connection_name, trace)
+  }
   for (const c of grid.input.connections) {
     const tree = byPort.get(c.pointsToConnect[0]?.pcb_port_id!)
     if (!tree) return
@@ -90,17 +96,33 @@ export function collectTrees(
       cells.push(cell)
       tree.terminals.set(cell, c)
     }
-    if (!routed.has(c.name)) continue
+    const trace = routed.get(c.name)
+    if (!trace) continue
     const [a, b] = cells
     tree.fixed.set(a, [...(tree.fixed.get(a) ?? []), b])
     tree.fixed.set(b, [...(tree.fixed.get(b) ?? []), a])
+    // On the fine escape grid a branch can join either side of a
+    // through drill instead of having to squeeze back to a ball.
+    if (grid.step >= grid.input.minTraceWidth) continue
+    tree.viaTaps ??= new Map<Cell, Cell[]>()
+    const taps = tree.viaTaps.get(a) ?? []
+    for (const p of trace.route) {
+      if (p.route_type !== "via") continue
+      const site = grid.cell(p)
+      taps.push(site, site + grid.area)
+    }
+    tree.viaTaps.set(a, taps)
   }
   return { trees, padOwners, treeByName, fixed }
 }
 
 function connectedCells(
   start: Cell,
-  { remaining, fixed }: { remaining: Set<Cell>; fixed: Tree["fixed"] },
+  {
+    remaining,
+    fixed,
+    viaTaps,
+  }: { remaining: Set<Cell> } & Pick<Tree, "fixed" | "viaTaps">,
 ): Cell[] {
   const cells: Cell[] = []
   const stack = [start]
@@ -111,6 +133,12 @@ function connectedCells(
     const neighbors = fixed.get(cell)
     if (neighbors) stack.push(...neighbors.toReversed())
   }
+  // Taps join the tree only when their fixed branch does. They are
+  // available attachment points, never additional routing requests.
+  if (viaTaps) {
+    const taps = cells.flatMap((cell) => viaTaps.get(cell) ?? [])
+    cells.push(...taps)
+  }
   return cells
 }
 
@@ -118,7 +146,7 @@ function connectedCells(
 // on the live tree. Crossing a completed bus also connects its other end.
 export function spanTree(tree: Tree, grid: BoardGrid): void {
   const remaining = new Set(tree.terminals.keys())
-  const state = { remaining, fixed: tree.fixed }
+  const state = { remaining, fixed: tree.fixed, viaTaps: tree.viaTaps }
   tree.seed = connectedCells(remaining.values().next().value!, state)
   let added = tree.seed
   const nearest = new Map<Cell, { distance: number; target: Cell }>()
