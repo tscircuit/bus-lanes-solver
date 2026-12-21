@@ -5,7 +5,8 @@ import type { Trace } from "./types"
  * terminal approaches, curve chords, endpoints, and copper length. */
 export function coalesceSharedRuns(rails: Trace[]): Trace[] {
   return rails.map((trace) => {
-    const [start, end] = trace.coupledSection!
+    if (!trace.coupledSection) return trace
+    const [start, end] = trace.coupledSection
     const keep = trace.route
       .map((_, i) => i)
       .filter((i) => {
@@ -18,8 +19,18 @@ export function coalesceSharedRuns(rails: Trace[]): Trace[] {
           return true
         const a = trace.route[i - 1],
           b = trace.route[i],
-          c = trace.route[i + 1],
-          ab = distance(a, b),
+          c = trace.route[i + 1]
+        if (
+          a.route_type !== "wire" ||
+          b.route_type !== "wire" ||
+          c.route_type !== "wire" ||
+          a.layer !== b.layer ||
+          b.layer !== c.layer ||
+          a.width !== b.width ||
+          b.width !== c.width
+        )
+          return true
+        const ab = distance(a, b),
           bc = distance(b, c)
         return (
           ab < 1e-8 ||
