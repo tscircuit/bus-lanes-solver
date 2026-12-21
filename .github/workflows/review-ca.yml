@@ -1,0 +1,28 @@
+name: Render the completed AM3352 CA group
+on:
+  push:
+    branches:
+      - review/am3352-surface-tuning
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.0
+      - run: bun install
+      - name: Check the route and render the completed board
+        run: |
+          mkdir -p snaps
+          timeout 300 bun render-ca.ts inner-layers-complete-ca
+      - uses: actions/upload-artifact@v4
+        with:
+          name: complete-ca-routed
+          path: snaps/
+          retention-days: 1
