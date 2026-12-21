@@ -1,3 +1,4 @@
+import { supportsGrid } from "./board-branches/route-board-branches"
 import { FailedSurfaceRows } from "./failed-surface-rows"
 import { planDense } from "./dense-field/plan-dense"
 import { routeInterlockingColumns } from "./route-interlocking-columns"
@@ -41,12 +42,40 @@ import { projectBusBank, projectPlanarBank } from "./project-bus-bank"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import { hasLengthConstraints } from "./route-lengths"
 import type {
+  BusLengthMatchingPath,
   ConnectionName,
   PcbPortId,
   Connection,
   SimpleRouteJson,
   Trace,
 } from "./types"
+
+function withGridMargin(input: SimpleRouteJson): SimpleRouteJson {
+  if (input.defaultObstacleMargin !== undefined) return input
+  return { ...input, defaultObstacleMargin: input.minTraceToPadEdgeClearance }
+}
+
+export function canPlanSurfaceAccess(input: SimpleRouteJson): boolean {
+  return Boolean(bankRequests(input) && supportsGrid(withGridMargin(input)))
+}
+
+function matchesTerminals(
+  path: BusLengthMatchingPath,
+  connection?: Connection,
+): boolean {
+  if (!connection || path.pcbPortIds[0] === path.pcbPortIds[1]) return false
+  return path.pcbPortIds.every((id, index) => {
+    const terminal = connection.pointsToConnect.find(
+      (p) => p.pcb_port_id === id,
+    )
+    if (!terminal) return false
+    const point = index === 0 ? path.from : path.to
+    return (
+      !point ||
+      (point.layer === terminal.layer && distance(point, terminal) < 1e-6)
+    )
+  })
+}
 
 /** Reject overlapping groups before reserving any copper. Timing groups,
  * preferred layers and fanout sites belong to the existing matched search. */
@@ -64,11 +93,17 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
   for (const bus of input.buses) {
     if (
       bus.connectionNames.length < 2 ||
-      bus.lengthMatchingPaths?.length ||
       bus.preferredLayer ||
       bus.preferredLayers?.length
     )
       return
+    // Core identifies the measured terminals even on untimed lanes.
+    // A reference to other copper still needs the matched search.
+    const members = new Set(bus.connectionNames)
+    for (const path of bus.lengthMatchingPaths ?? []) {
+      if (!members.has(path.connectionName)) return
+      if (!matchesTerminals(path, remaining.get(path.connectionName))) return
+    }
     const connections: Connection[] = []
     for (const name of bus.connectionNames) {
       const connection = remaining.get(name)
@@ -94,6 +129,7 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
 export function* planParallelBuses(
   input: SimpleRouteJson,
 ): Generator<void, RepairedBusDogbones | undefined> {
+  input = withGridMargin(input)
   const requests = bankRequests(input)
   if (!requests) return
   if (requests.length === 1) {
@@ -147,6 +183,22 @@ export function* planParallelBuses(
     firstPlans: new Map(),
     failedRows: new FailedSurfaceRows(),
   }
+  const orders = Array.from(bankOrders(widestFirst))
+  // A short, dense bank can occupy the only turning space for a wider
+  // one. Reserve it first and project the wrapped bank onto the far edge.
+  const dense = orders[1]?.[0]
+  if (canMoveRows && dense && dense !== widestFirst[0]) {
+    const plan = yield* planBank({ input: dense, reserveBanks: true })
+    attempts.firstPlans.set(dense, plan)
+    if (plan) {
+      const facing = yield* retryFacingRows({
+        input,
+        requests: widestFirst,
+        first: { request: dense, plan },
+      })
+      if (facing) return facing
+    }
+  }
   const first = yield* tryBankOrder({
     input,
     requests: requests.slice(),
@@ -169,7 +221,6 @@ export function* planParallelBuses(
   let alternative: PlacedBank[] = []
   const previous = new Map<SimpleRouteJson, PlacedBank>()
   let withoutWidest: PlacedBank[] = []
-  const orders = Array.from(bankOrders(widestFirst))
   for (const order of orders) {
     const banks = order === widestFirst ? placed : []
     const packed = yield* planBanksInOrder({
@@ -271,7 +322,7 @@ export function* planParallelBuses(
     previous: [...previous.values()],
   })
   if (split) return yield* finishRows({ input, ...split })
-  if (withoutWidest.length) {
+  if (withoutWidest.length && withoutWidest[0].request !== dense) {
     const facing = yield* retryFacingRows({
       input,
       requests: widestFirst,
