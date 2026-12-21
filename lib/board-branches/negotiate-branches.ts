@@ -246,7 +246,6 @@ function* negotiate({
       yield
       if (!search.route(tree)) return false
     }
-    if (pass === 0 && phase === coarse) search.remainingExpansions = Infinity
     let count = congestion.measure(trees, pass)
     if (phase.sweep?.certify) {
       count += recheckClearance(search.grid, trees)
@@ -337,17 +336,35 @@ function* negotiateFixedBranches(
     reach: 0.95,
     sweep: { ...certify.sweep!, period: 5, pressure: 0.04 },
   }
-  for (const phase of [initial, detour, certify, widen]) {
+  const subdivided = grid.step < grid.input.minTraceWidth
+  grid.relaxedPads = true
+  for (const phase of [initial, detour]) {
     // A single pair of touching cells can go straight to clearance repair.
-    if (phase === detour && initial.sweep!.best <= 2) continue
-    const sweep = phase.sweep!
-    grid.relaxedPads = !sweep.certify
-    search.directionalCost = sweep.directionalCost
-    search.drillCost = sweep.drillCost
-    reset(search, board, false)
-    const solved = yield* negotiate({ search, trees: board.trees, phase })
-    if (solved && sweep.certify) return search
-    if (!Number.isFinite(sweep.best)) return null
+    if (phase === detour && initial.sweep!.best <= 2) break
+    search.directionalCost = phase.sweep!.directionalCost
+    search.drillCost = phase.sweep!.drillCost
+    reset(search, board, subdivided)
+    yield* negotiate({ search, trees: board.trees, phase })
+    if (!Number.isFinite(phase.sweep!.best)) return null
+  }
+
+  // Prefer an extra raster margin around barrels. If that seals the last
+  // channel, retry from the same proposal with exact via clearance.
+  search.directionalCost = detour.sweep!.directionalCost
+  search.drillCost = detour.sweep!.drillCost
+  const proposed = board.trees.map((tree) => tree.routes.slice())
+  grid.relaxedPads = false
+  const tangentChecks = subdivided ? [true] : [false, true]
+  for (const allowTangents of tangentChecks) {
+    grid.checkTangents = allowTangents
+    for (const [i, tree] of board.trees.entries())
+      tree.routes = proposed[i].slice()
+    for (const phase of [certify, widen]) {
+      phase.sweep!.best = Infinity
+      reset(search, board, subdivided)
+      if (yield* negotiate({ search, trees: board.trees, phase })) return search
+      if (!Number.isFinite(phase.sweep!.best)) break
+    }
   }
   return null
 }
@@ -361,15 +378,16 @@ export function* negotiateBranches({
   board: BoardTrees
   hasEscapes: boolean
 }): Generator<void, BranchSearch | null> {
-  const search = new BranchSearch(grid)
   // A fixed board can have a large unreachable region behind a via row.
   // Expand each cell at most once for a given branch in this search.
-  search.closedSet = !grid.input.buses?.length
-  // Cap the first forward pass over fixed copper at one board walk.
+  const closedSet = !grid.input.buses?.length
+  // Cap forward search over fixed copper at one board walk.
   // Repeatedly expanding the same large pocket calls for two fronts.
-  const fixedBoard = search.closedSet && !hasEscapes
+  const fixedBoard = closedSet && !hasEscapes
   if (fixedBoard && grid.step < grid.input.minTraceWidth)
     return yield* negotiateFixedBranches(grid, board)
+  const search = new BranchSearch(grid)
+  search.closedSet = closedSet
   if (fixedBoard) search.remainingExpansions = grid.vias
   const phases = hasEscapes
     ? [gridSearch, gridRelease, resolve]
