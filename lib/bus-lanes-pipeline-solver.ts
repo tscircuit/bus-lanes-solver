@@ -1,5 +1,6 @@
 import { busLaneViolation } from "./bus-lane-violation"
-import { planParallelBuses } from "./plan-parallel-bus"
+import { preserveSurfaceAccess } from "./preserve-surface-access"
+import { canPlanSurfaceAccess, planParallelBuses } from "./plan-parallel-bus"
 import { getSuppliedTerminalLayers } from "./get-supplied-terminal-layers"
 import { getComponentPad } from "./get-component-pad"
 import {
@@ -268,7 +269,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
           let viaRejected = false
           let improvedBest = false
           const previousBounds = signalEnvelope(original)
-          const view = carrierCompactionView(this.routingInput, original)
+          const view = carrierCompactionView({
+            input: this.routingInput,
+            traces: original,
+            preserveEscapes: this.planSurfaceAccess,
+          })
           if (!view) return
           const incumbentSpacing = exteriorPairSpacingReports(
             view.input,
@@ -393,10 +398,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
         ) &&
         matchingGroupsSupportEnvelope(this.routingInput, this.acceptedTraces!)
       ) {
-        const view = carrierCompactionView(
-          this.routingInput,
-          this.acceptedTraces!,
-        )
+        const view = carrierCompactionView({
+          input: this.routingInput,
+          traces: this.acceptedTraces!,
+        })
         if (view) {
           cohortStarted = performance.now()
           this.stats = {
@@ -696,6 +701,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     void,
     CompletedGeneratedSurfaceCarriers | null
   >
+  private readonly planSurfaceAccess: boolean
   /** The request as supplied, before escape site reservations. */
   private readonly suppliedInput: SimpleRouteJson
   constructor(input: SimpleRouteJson, options: BusLanesPipelineOptions = {}) {
@@ -721,7 +727,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
       options.reserveEscapeSites === true ||
       (options.reserveEscapeSites === "auto" &&
         (input.allowViaInPad === true || isFreshJointBusRequest))
-    if (reserveEscapeSites)
+    this.planSurfaceAccess =
+      options.reserveEscapeSites === "auto" &&
+      isFreshJointBusRequest &&
+      !input.allowViaInPad &&
+      canPlanSurfaceAccess(input)
+    if (reserveEscapeSites && !this.planSurfaceAccess)
       requestInput = {
         ...input,
         obstacles: [...input.obstacles, ...getEscapeSiteReservations(input)],
@@ -1240,8 +1251,15 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
-    const plan = yield* planParallelBuses(this.routingInput)
+    const plan = yield* planParallelBuses(this.routingInput, {
+      reserveAccess: this.planSurfaceAccess,
+    })
     if (plan) {
+      if (this.planSurfaceAccess) {
+        this.stats.preservedSurfaceAccess =
+          plan.preservedSurfaceAccess ??
+          (yield* preserveSurfaceAccess(this.routingInput, plan))
+      }
       this.escapes = plan.escapes
       this.child = BusLanesSolver.forRefinement(
         plan.input,

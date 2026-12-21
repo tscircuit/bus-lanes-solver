@@ -149,6 +149,11 @@ export function assembleBank({
         return
     }
     if (connection.pointsToConnect[0] !== from) route.reverse()
+    // The next routing stage sees only this trace, even if another net
+    // branch still needs to join it. Keep the original terminal order.
+    const [start, end] = connection.pointsToConnect
+    if (start.pcb_port_id && end.pcb_port_id)
+      carrier.connectsTo = [start.pcb_port_id, end.pcb_port_id]
     plan.carriers.push(carrier)
     plan.connections.push({
       ...connection,
