@@ -53,17 +53,17 @@ export function* preserveSurfaceAccess(
     grid.reserveTrace(trace, contacts.owner(trace))
   const carriers = grid.blocked.slice()
   const context = { input, plan, grid, contacts, carriers }
-  if (!(yield* planAccess({ ...context, windows: [] }))) return false
+  const padsAccessible = yield* planAccess({ ...context, windows: [] })
 
-  // The carrier never moved. Check for packages still covered on the
-  // opposite layer after opening the individually trapped pads.
+  // A covered package can need a shared exit even when the individual
+  // pad search could not open one. Keep its carrier and drills fixed.
   grid.blocked.set(carriers)
   const windows = surfaceAccessWindows({
     grid,
     pending: new Set(contacts.pending.map((p) => p.start)),
     traces: plan.escapes,
   })
-  if (!windows.length) return true
+  if (!windows.length) return padsAccessible
   grid.relaxedPads = true
   grid.reset(contacts.padOwners, true)
   for (const trace of plan.traces)
