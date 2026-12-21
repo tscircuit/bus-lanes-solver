@@ -1,3 +1,5 @@
+import { BoardGrid } from "./board-branches/board-grid"
+import { supportsGrid } from "./board-branches/route-board-branches"
 import { FailedSurfaceRows } from "./failed-surface-rows"
 import { planDense } from "./dense-field/plan-dense"
 import { routeInterlockingColumns } from "./route-interlocking-columns"
@@ -5,6 +7,7 @@ import { routeBallFold } from "./route-ball-fold"
 import { routeChannelBanks } from "./route-channel-banks"
 import { withCopper } from "./reconnect-bank"
 import { routeAdjacentEdges } from "./route-adjacent-edges"
+import { planArrayLanding } from "./plan-array-landing"
 import { planBank, spanPlan, spanPlans } from "./plan-bank"
 import { planChannel } from "./plan-channel"
 import { routePlannedRow } from "./route-planned-row"
@@ -41,12 +44,40 @@ import { projectBusBank, projectPlanarBank } from "./project-bus-bank"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
 import { hasLengthConstraints } from "./route-lengths"
 import type {
+  BusLengthMatchingPath,
   ConnectionName,
   PcbPortId,
   Connection,
   SimpleRouteJson,
   Trace,
 } from "./types"
+
+function withGridMargin(input: SimpleRouteJson): SimpleRouteJson {
+  if (input.defaultObstacleMargin !== undefined) return input
+  return { ...input, defaultObstacleMargin: input.minTraceToPadEdgeClearance }
+}
+
+export function canPlanSurfaceAccess(input: SimpleRouteJson): boolean {
+  return Boolean(bankRequests(input) && supportsGrid(withGridMargin(input)))
+}
+
+function matchesTerminals(
+  path: BusLengthMatchingPath,
+  connection?: Connection,
+): boolean {
+  if (!connection || path.pcbPortIds[0] === path.pcbPortIds[1]) return false
+  return path.pcbPortIds.every((id, index) => {
+    const terminal = connection.pointsToConnect.find(
+      (p) => p.pcb_port_id === id,
+    )
+    if (!terminal) return false
+    const point = index === 0 ? path.from : path.to
+    return (
+      !point ||
+      (point.layer === terminal.layer && distance(point, terminal) < 1e-6)
+    )
+  })
+}
 
 /** Reject overlapping groups before reserving any copper. Timing groups,
  * preferred layers and fanout sites belong to the existing matched search. */
@@ -64,11 +95,17 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
   for (const bus of input.buses) {
     if (
       bus.connectionNames.length < 2 ||
-      bus.lengthMatchingPaths?.length ||
       bus.preferredLayer ||
       bus.preferredLayers?.length
     )
       return
+    // Core identifies the measured terminals even on untimed lanes.
+    // A reference to other copper still needs the matched search.
+    const members = new Set(bus.connectionNames)
+    for (const path of bus.lengthMatchingPaths ?? []) {
+      if (!members.has(path.connectionName)) return
+      if (!matchesTerminals(path, remaining.get(path.connectionName))) return
+    }
     const connections: Connection[] = []
     for (const name of bus.connectionNames) {
       const connection = remaining.get(name)
@@ -93,7 +130,12 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
  * bank discards the whole tentative plan, leaving the original input intact. */
 export function* planParallelBuses(
   input: SimpleRouteJson,
-): Generator<void, RepairedBusDogbones | undefined> {
+  { reserveAccess = false } = {},
+): Generator<
+  void,
+  (RepairedBusDogbones & { preservedSurfaceAccess?: boolean }) | undefined
+> {
+  input = withGridMargin(input)
   const requests = bankRequests(input)
   if (!requests) return
   if (requests.length === 1) {
@@ -106,6 +148,10 @@ export function* planParallelBuses(
       if (!bank) continue
       const plan = assembleBank({ input, bank, surface })
       if (plan) return plan
+    }
+    if (reserveAccess && surface === "top") {
+      const landing = yield* planArrayLanding(input)
+      if (landing) return { ...landing, preservedSurfaceAccess: true }
     }
     const plan = yield* planBank({ input })
     if (plan) return plan
@@ -128,6 +174,10 @@ export function* planParallelBuses(
       !input.buses?.some((bus) => bus.allowedLayers),
   )
   if (canMoveRows) {
+    if (reserveAccess && !BoardGrid.canSubdivide(input)) {
+      const complete = yield* placeArrayFirst(input, widestFirst)
+      if (complete) return complete
+    }
     const dense = yield* planDense(input, widestFirst)
     if (dense) return dense
     const folded = yield* routeBallFold(input, widestFirst)
@@ -146,6 +196,22 @@ export function* planParallelBuses(
   const attempts: BankAttempts = {
     firstPlans: new Map(),
     failedRows: new FailedSurfaceRows(),
+  }
+  const orders = Array.from(bankOrders(widestFirst))
+  // A short, dense bank can occupy the only turning space for a wider
+  // one. Reserve it first and project the wrapped bank onto the far edge.
+  const dense = orders[1]?.[0]
+  if (canMoveRows && dense && dense !== widestFirst[0]) {
+    const plan = yield* planBank({ input: dense, reserveBanks: true })
+    attempts.firstPlans.set(dense, plan)
+    if (plan) {
+      const facing = yield* retryFacingRows({
+        input,
+        requests: widestFirst,
+        first: { request: dense, plan },
+      })
+      if (facing) return facing
+    }
   }
   const first = yield* tryBankOrder({
     input,
@@ -169,7 +235,6 @@ export function* planParallelBuses(
   let alternative: PlacedBank[] = []
   const previous = new Map<SimpleRouteJson, PlacedBank>()
   let withoutWidest: PlacedBank[] = []
-  const orders = Array.from(bankOrders(widestFirst))
   for (const order of orders) {
     const banks = order === widestFirst ? placed : []
     const packed = yield* planBanksInOrder({
@@ -271,7 +336,7 @@ export function* planParallelBuses(
     previous: [...previous.values()],
   })
   if (split) return yield* finishRows({ input, ...split })
-  if (withoutWidest.length) {
+  if (withoutWidest.length && withoutWidest[0].request !== dense) {
     const facing = yield* retryFacingRows({
       input,
       requests: widestFirst,
@@ -425,6 +490,28 @@ function* planSharedPorts(
     if ("blocked" in complete) continue
     const checked = finishBanks(input, [complete])
     if (checked) return checked
+  }
+}
+
+// Reserve the most constrained package before the other bus corridors.
+// Keep the full board in view for both routing and final validation.
+function* placeArrayFirst(
+  input: SimpleRouteJson,
+  requests: SimpleRouteJson[],
+): Generator<void, RepairedBusDogbones | undefined> {
+  for (const request of requests) {
+    const seed = yield* planArrayLanding(request, requests)
+    if (!seed) continue
+    const placedNames = new Set(seed.traces.map((t) => t.connection_name))
+    const placed = yield* planBanksInOrder({
+      input,
+      requests: requests.filter((r) => !placedNames.has(r.connections[0].name)),
+      seed,
+      reserveBanks: true,
+      deferBlocked: true,
+    })
+    if ("blocked" in placed) return
+    return finishBanks(input, [placed])
   }
 }
 

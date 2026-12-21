@@ -1,117 +1,52 @@
+import { routeConnectionTrees as routeTrees } from "@tscircuit/solver-utils/connection-tree-routing"
+import { supportsConnectionTreeRouting } from "@tscircuit/solver-utils/connection-tree-routing/internals"
+import { getConnectionCopperOwners } from "../get-connection-copper-owners"
 import {
   validateOriginalEndpointConnectivity,
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import {
-  BusLanesPipelineSolver,
   type BusLanesPipelineOptions,
+  BusLanesPipelineSolver,
 } from "../bus-lanes-pipeline-solver"
-import { hasLengthConstraints } from "../route-lengths"
-import { signalWidth } from "../repair-bus-dogbones"
 import { joinedSignalGeometryIsValid } from "../joined-signal-geometry"
+import { signalWidth } from "../repair-bus-dogbones"
+import { hasLengthConstraints } from "../route-lengths"
 import type { SimpleRouteJson, Trace } from "../types"
-import { BoardGrid, MAX_GRID_CELLS } from "./board-grid"
-import { collectTrees, spanTree } from "./connection-trees"
-import { escapeInnerPads } from "./grid-escapes"
-import {
-  negotiateBranches,
-  reserveFixed,
-  shortenBranches,
-} from "./negotiate-branches"
-import { branchTraces } from "./branch-traces"
 
 export function supportsGrid(
   input: SimpleRouteJson,
   searchBounds = input.bounds,
 ): boolean {
-  const {
-    bounds,
-    outline,
-    minTraceWidth: step,
-    defaultObstacleMargin: margin,
-  } = input
   if (
-    input.layerCount !== 2 ||
-    !input.buses?.length ||
-    input.pendingRoutingAccess?.length
-  )
-    return false
-  if (
+    input.pendingRoutingAccess?.length ||
     input.allowedLayers ||
-    input.differentialPairs?.length ||
-    hasLengthConstraints(input)
-  )
-    return false
-  if (
-    !margin ||
-    !input.minViaPadDiameter ||
-    !(step > 0) ||
-    margin < step / 2 ||
-    input.minViaPadDiameter + margin > 32 * step
-  )
-    return false
-  if (
-    input.buses.some(
+    hasLengthConstraints(input) ||
+    input.buses?.some(
       (bus) => bus.allowedLayers || bus.preferredLayer || bus.preferredLayers,
     )
   )
     return false
-  if (
-    input.connections.some(
-      (c) => !c.pointsToConnect.length || signalWidth(input, c) !== step,
-    )
-  )
-    return false
-  if (
-    [
-      input.minTraceToPadEdgeClearance,
-      input.minViaEdgeToPadEdgeClearance,
-      input.minBoardEdgeClearance,
-    ].some((gap) => gap !== undefined && gap > margin)
-  )
-    return false
-  if (
-    input.obstacles.some(
-      (p) =>
-        p.type !== "rect" || p.shape || (p.ccwRotationDegrees ?? 0) % 90 !== 0,
-    )
-  )
-    return false
-  const { minX, maxX, minY, maxY } = bounds
-  if (
-    input.connections.some((c) =>
-      c.pointsToConnect.some(
-        (p) =>
-          p.layer !== "top" ||
-          p.x < minX ||
-          p.x > maxX ||
-          p.y < minY ||
-          p.y > maxY,
-      ),
-    )
-  )
-    return false
-  if (
-    outline &&
-    (outline.length !== 4 ||
-      outline.some(
-        (p) => (p.x !== minX && p.x !== maxX) || (p.y !== minY && p.y !== maxY),
-      ))
-  )
-    return false
-  // Bound the dense search workspace before allocating the three planes.
-  const cells =
-    (Math.ceil((searchBounds.maxX - searchBounds.minX) / step) + 1) *
-    (Math.ceil((searchBounds.maxY - searchBounds.minY) / step) + 1)
-  return cells > 0 && cells <= MAX_GRID_CELLS
+  return supportsConnectionTreeRouting(input, {
+    searchBounds,
+    getTraceWidth: (connection) => signalWidth(input, connection),
+  })
 }
 
 export function validateBoardBranches(
   input: SimpleRouteJson,
   traces: Trace[],
 ): boolean {
-  if (traces.some((trace) => !joinedSignalGeometryIsValid({ input, trace })))
-    return false
+  return (
+    traces.every((trace) => joinedSignalGeometryIsValid({ input, trace })) &&
+    validateBranchCopper(input, traces)
+  )
+}
+
+function validateBranchCopper(
+  input: SimpleRouteJson,
+  traces: Trace[],
+): boolean {
   const inputSrj = {
     ...input,
     obstacles: input.obstacles.map((pad) => ({
@@ -147,6 +82,7 @@ export function* routeBoardBranches(
     options.fanout === "none" ||
     options.goal === "connectivity" ||
     input.traces?.length ||
+    !input.buses?.length ||
     !supportsGrid(input)
   )
     return null
@@ -164,21 +100,28 @@ export function* routeBoardBranches(
     yield
   }
   if (!solver.solved) return null
-  const grid = new BoardGrid(input)
-  const board = collectTrees(grid, solver.traces.slice())
-  if (!board) return null
-  grid.reset(board.padOwners, false)
-  reserveFixed(grid, board)
-  const hasEscapes = escapeInnerPads(grid, board)
-  board.trees = board.trees.filter((tree) => tree.terminals.size > 1)
-  for (const tree of board.trees) spanTree(tree, grid)
-  board.trees.sort((a, b) => b.branches.length - a.branches.length)
-  const search = yield* negotiateBranches({ grid, board, hasEscapes })
-  if (!search) return null
-  const routed = branchTraces(grid, board)
-  yield* shortenBranches(search, board)
-  const shorter = branchTraces(grid, board)
-  if (shorter && validateBoardBranches(input, shorter)) return shorter
-  if (routed && validateBoardBranches(input, routed)) return routed
-  return null
+  const routing = routeConnectionTrees({ input, fixedTraces: solver.traces })
+  if (!routing) return null
+  return yield* routing
+}
+
+/** Route the open branches of each net. A supplied pad-to-pad trace is an
+ * existing edge of the tree, including when a different branch owns the net. */
+export function routeConnectionTrees({
+  input,
+  fixedTraces,
+}: {
+  input: SimpleRouteJson
+  fixedTraces: Trace[]
+}): Generator<void, Trace[] | null> | undefined {
+  if (!supportsGrid(input)) return
+  return routeTrees({
+    input,
+    fixedTraces,
+    preservePackageAccess: !input.buses?.length,
+    getTraceWidth: (connection) => signalWidth(input, connection),
+    getCopperOwners: (connection) =>
+      getConnectionCopperOwners({ input, connection }),
+    validateRoutes: (traces) => validateBranchCopper(input, traces),
+  })
 }

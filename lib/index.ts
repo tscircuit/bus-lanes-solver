@@ -1,4 +1,5 @@
 export { BusLanesSolver } from "./bus-lanes-solver"
+export { routeConnectionTrees } from "./board-branches/route-board-branches"
 export type * from "./types"
 export {
   BusLanesPipelineSolver,

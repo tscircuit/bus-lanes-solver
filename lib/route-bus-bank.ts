@@ -223,10 +223,9 @@ export function* routeBusBank({
   }
 }
 
-export function* routeMultiRowBank(
+export function* gridCorridors(
   bank: GridBank,
-  failedRows?: FailedSurfaceRows,
-): Generator<BankLane[] | void> {
+): Generator<void | { landing: ViaRow; candidates: Candidate[] }> {
   const { ctx } = bank
   const { input } = ctx
   // Reserve a complete parallel corridor before searching the local
@@ -239,8 +238,6 @@ export function* routeMultiRowBank(
     ctx.copper,
   )
   const radius = (pitch * (ctx.pins.length - 1)) / 2
-  let failed: Set<LandingSites> | undefined
-  let searches = 0
   for (const landing of bank.landings) {
     const paths = directPaths(
       {
@@ -256,6 +253,23 @@ export function* routeMultiRowBank(
       ctx,
     )
     if (!candidates.length) continue
+    yield { landing, candidates }
+  }
+}
+
+export function* routeMultiRowBank(
+  bank: GridBank,
+  failedRows?: FailedSurfaceRows,
+): Generator<BankLane[] | void> {
+  const { ctx } = bank
+  let failed: Set<LandingSites> | undefined
+  let searches = 0
+  for (const entry of gridCorridors(bank)) {
+    if (!entry) {
+      yield
+      continue
+    }
+    const { landing, candidates } = entry
     // Each landing needs a new surface negotiation. Apply the same
     // shortlist limit to secondary pitches with a reachable corridor.
     if (!ctx.sharedLanding && bank.compacted && searches >= candidateLimit)
