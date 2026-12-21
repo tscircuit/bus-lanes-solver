@@ -1,5 +1,5 @@
-import type { Point, SimpleRouteJson, Trace, Via, Wire } from "../types"
 import { pointSegmentDistanceToPoints } from "../geometry"
+import type { Point, SimpleRouteJson, Trace, Via, Wire } from "../types"
 
 // One million cells at roughly 160 bytes per cell across the search planes.
 export const MAX_GRID_CELLS = 1024 * 1024
@@ -27,11 +27,18 @@ export class BoardGrid {
   readonly vias: number
   readonly diameter: number
   readonly clearance: number
+  // Relaxed planning may use the full pad gap. Certification restores
+  // conservative pad and barrel clearance and checks actual segments.
+  relaxedPads = false
+  exactWireGap = false
   readonly blocked: Int32Array
 
-  constructor(readonly input: SimpleRouteJson) {
+  constructor(
+    readonly input: SimpleRouteJson,
+    { subdivide = false } = {},
+  ) {
     const { minX, minY, maxX, maxY } = input.bounds
-    this.step = input.minTraceWidth
+    this.step = input.minTraceWidth / (subdivide ? 2 : 1)
     this.diameter = input.minViaPadDiameter!
     this.clearance = input.defaultObstacleMargin!
     this.width = Math.round((maxX - minX) / this.step) + 1
@@ -39,6 +46,18 @@ export class BoardGrid {
     this.area = this.width * this.height
     this.vias = 2 * this.area
     this.blocked = new Int32Array(3 * this.area)
+  }
+
+  // Keep the same board memory ceiling on the finer lattice. Subdivision
+  // changes where a track can be placed, never its width or clearance.
+  static canSubdivide(input: SimpleRouteJson): boolean {
+    const { minX, minY, maxX, maxY } = input.bounds
+    const step = input.minTraceWidth / 2
+    return (
+      (1 + Math.ceil((maxX - minX) / step)) *
+        (1 + Math.ceil((maxY - minY) / step)) <=
+      MAX_GRID_CELLS
+    )
   }
 
   x(cell: Cell): number {
@@ -67,7 +86,7 @@ export class BoardGrid {
       route_type: "wire",
       ...this.point(cell),
       layer: cell < this.area ? "top" : "bottom",
-      width: this.step,
+      width: this.input.minTraceWidth,
     }
   }
   via(cell: Cell): Via {
@@ -128,8 +147,9 @@ export class BoardGrid {
     )
     // Reserve a half-diagonal for segments between adjacent cells. In a
     // narrow pad gap defer that last check to exact segment validation.
-    const gap = radius + clearance + step / 2
-    const wireGap = tight ? gap : Math.hypot(gap, step * Math.SQRT1_2)
+    const gap = radius + clearance + this.input.minTraceWidth / 2
+    const wireGap =
+      tight || this.relaxedPads ? gap : Math.hypot(gap, step * Math.SQRT1_2)
     for (let y = lower; y <= upper; y++) {
       for (let x = left; x <= right; x++) {
         const distance = shape.distance({
@@ -157,7 +177,7 @@ export class BoardGrid {
           width - 1 - this.x(i),
           height - 1 - this.y(i),
         ) * step
-      if (edge < step / 2 + edgeGap - 1e-7)
+      if (edge < this.input.minTraceWidth / 2 + edgeGap - 1e-7)
         this.blocked[i] = this.blocked[i + area] = -1
       if (edge < diameter / 2 + edgeGap - 1e-7) this.blocked[i + this.vias] = -1
     }
@@ -195,15 +215,18 @@ export class BoardGrid {
       const via = a.route_type === "via"
       const b = via ? a : trace.route[index + 1]
       if (!via && b?.route_type !== "wire") continue
-      this.reserve({
-        low: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) },
-        high: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) },
-        radius: via ? (a.via_diameter ?? this.diameter) / 2 : a.width / 2,
-        top: via || a.layer === "top",
-        bottom: via || a.layer === "bottom",
-        owner,
-        distance: (p) => pointSegmentDistanceToPoints(p, a, b),
-      })
+      this.reserve(
+        {
+          low: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) },
+          high: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) },
+          radius: via ? (a.via_diameter ?? this.diameter) / 2 : a.width / 2,
+          top: via || a.layer === "top",
+          bottom: via || a.layer === "bottom",
+          owner,
+          distance: (p) => pointSegmentDistanceToPoints(p, a, b),
+        },
+        this.exactWireGap && !via,
+      )
     }
   }
 }
