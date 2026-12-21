@@ -78,9 +78,13 @@ test("compaction keeps the matched margin when a surface detour compensates for 
       })),
     },
   ]
+  // The planar detour must compensate for both 1.5 mm launches.
+  const planar = { ...input, layerDepths: undefined }
+  expect(busLengthReports(planar, traces)[0].skewMm).toBeCloseTo(3, 6)
   expect(busLengthReports(input, traces)[0].skewMm).toBeCloseTo(0, 6)
   const search = compactEnvelopeCandidate(input, traces, "flexible")
   let step = search.next()
   while (!step.done) step = search.next()
+  expect(busLengthReports(planar, step.value)[0].skewMm).toBeCloseTo(3, 6)
   expect(busLengthReports(input, step.value)[0].skewMm).toBeCloseTo(0, 6)
 })
