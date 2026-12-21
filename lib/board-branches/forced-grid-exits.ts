@@ -71,6 +71,26 @@ function* confinedBalls(
   }
 }
 
+export function blockedPackages(
+  grid: BoardGrid,
+  board: BoardTrees,
+): Set<string> {
+  const blocked = new Set<Cell>()
+  for (const { start, path } of confinedBalls(grid, board)) {
+    if (!path.length) blocked.add(start)
+  }
+  const packages = new Set<string>()
+  for (const pad of grid.input.obstacles) {
+    if (
+      pad.componentId &&
+      pad.shape === "circle" &&
+      blocked.has(grid.cell(pad.center))
+    )
+      packages.add(pad.componentId)
+  }
+  return packages
+}
+
 export function needsFinerEscapes(grid: BoardGrid, board: BoardTrees): boolean {
   if (!BoardGrid.canSubdivide(grid.input)) return false
   for (const { path } of confinedBalls(grid, board)) {

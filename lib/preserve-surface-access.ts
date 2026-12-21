@@ -1,3 +1,4 @@
+import { verifyPackageExits } from "./verify-package-exits"
 import { BoardGrid, type Cell } from "./board-branches/board-grid"
 import { BranchSearch } from "./board-branches/branch-search"
 import type { Tree } from "./board-branches/connection-trees"
@@ -97,12 +98,33 @@ function* planAccess(context: AccessContext): Generator<void, boolean> {
     const steps = pending.map((pad) => exitSteps(grid, pad))
     const trapped = pending.filter((_, i) => !Number.isFinite(steps[i]))
     if (!trapped.length && !windows.length) return true
+    if (!windows.length && !BoardGrid.canSubdivide(grid.input)) {
+      const componentId = trappedPackage(grid, trapped)
+      if (
+        componentId &&
+        (yield* verifyPackageExits({ input: context.input, plan, componentId }))
+      )
+        return true
+    }
     if (trapped.some(({ start }) => reopened.has(start))) return false
     for (const { start } of trapped) reopened.add(start)
     if (!(yield* openPads({ ...context, windows, steps, trapped })))
       return false
     windows = []
   }
+}
+
+function trappedPackage(
+  grid: BoardGrid,
+  trapped: Contact[],
+): string | undefined {
+  const positions = new Set(trapped.map((p) => p.start))
+  const balls = grid.input.obstacles.filter(
+    (p) => p.shape === "circle" && positions.has(grid.cell(p.center)),
+  )
+  if (balls.length !== positions.size) return
+  const componentId = balls[0]?.componentId
+  if (balls.every((p) => p.componentId === componentId)) return componentId
 }
 
 function* openPads({

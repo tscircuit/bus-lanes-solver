@@ -385,7 +385,7 @@ export function* negotiateBranches({
   // Cap forward search over fixed copper at one board walk.
   // Repeatedly expanding the same large pocket calls for two fronts.
   const fixedBoard = closedSet && !hasEscapes
-  if (fixedBoard && grid.step < grid.input.minTraceWidth)
+  if (fixedBoard && grid.exactWireGap)
     return yield* negotiateFixedBranches(grid, board)
   const search = new BranchSearch(grid)
   search.closedSet = closedSet
