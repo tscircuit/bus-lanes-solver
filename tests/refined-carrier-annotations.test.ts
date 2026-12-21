@@ -46,7 +46,7 @@ test("refining a carrier retains the physical escapes and their curve annotation
       },
     ],
   }
-  const view = carrierCompactionView(input, [trace])!
+  const view = carrierCompactionView({ input, traces: [trace] })!
   const carrier = view.carriers[0]
   carrier.route.splice(1, 0, { ...wire, x: 1, y: 0.125 })
   carrier.curvedSegments = [1, 2, 3]
