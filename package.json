@@ -29,7 +29,7 @@
     "@tscircuit/dogbone-solver": "https://jscdn.tscircuit.com/@tscircuit/dogbone-solver/0.0.5.tgz",
     "@tscircuit/fanout-solver": "github:tscircuit/fanout-solver#8a0e3271cee4fdbe48b4b093d952711085789fad",
     "@tscircuit/math-utils": "^0.0.38",
-    "@tscircuit/solver-utils": "https://pkg.pr.new/tscircuit/solver-utils/@tscircuit/solver-utils@6dd89f9",
+    "@tscircuit/solver-utils": "https://pkg.pr.new/tscircuit/solver-utils/@tscircuit/solver-utils@28b31bc",
     "@types/bun": "latest",
     "@types/react": "^19",
     "@types/react-dom": "^19",
