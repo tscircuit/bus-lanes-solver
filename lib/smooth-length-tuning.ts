@@ -98,9 +98,12 @@ export function tuneSmoothLengths(
     (pair) =>
       pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
   )
+  const tuningCoupledSections = traces.some((trace) => trace.coupledSection)
   const hasCoupledSections =
-    input.traces?.some((trace) => trace.coupledSection) ||
-    traces.some((trace) => trace.coupledSection)
+    tuningCoupledSections || input.traces?.some((trace) => trace.coupledSection)
+  // Keep the common pitch when tuning a pair or aligning adjacent lanes.
+  // Fixed pairs in the input do not constrain the pitch of a separate escape.
+  const independentBank = !options.alignPeriods && !tuningCoupledSections
   const fixed = fixedCopper(input)
   function* candidates(
     t: Trace,
@@ -201,9 +204,9 @@ export function tuneSmoothLengths(
           Math.max(2, Math.ceil(delta / (12 * width))),
         )
         if (options.packMeanders) {
-          // Below one bend diameter, try one shallow lobe before packing
-          // the full run. Denser patterns stay available in tight corridors.
-          preferredTeeth = delta <= 2 * minRadius ? 1 : maximumTeeth
+          preferredTeeth = maximumTeeth
+          // An isolated correction below one bend diameter needs only one lobe.
+          if (independentBank && delta <= 2 * minRadius) preferredTeeth = 1
         }
         const counts = Array.from(
           { length: maximumTeeth },
