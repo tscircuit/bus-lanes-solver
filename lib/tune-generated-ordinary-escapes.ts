@@ -1,3 +1,7 @@
+import {
+  effectiveCarrierLayers,
+  explicitlyAllowsCarrierLayer,
+} from "./effective-carrier-layers"
 import { traceLength } from "./trace-length"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { distance, length } from "./geometry"
@@ -12,7 +16,13 @@ import {
 } from "./smooth-length-tuning"
 import { createTerminalViaClearanceChecker } from "./terminal-via-clearance"
 import { fixedCopper, VectorScene } from "./vector-scene"
-import type { SimpleRouteJson, Trace, Wire } from "./types"
+import type {
+  Connection,
+  ConnectionName,
+  SimpleRouteJson,
+  Trace,
+  Wire,
+} from "./types"
 
 /** Tune only explicitly caller-owned surface approaches of ordinary signals.
  * Every carrier and barrel stays fixed. Supplied input traces, paired corridors,
@@ -35,7 +45,14 @@ export function* tuneGeneratedOrdinaryEscapes(
 > {
   const physical = getCopperLayerNames(input.layerCount)
   const surface = physical[0]
-  if (!input.allowedLayers?.includes(surface)) return null
+  const surfaceConnections = new Map<ConnectionName, Connection>()
+  for (const connection of input.connections) {
+    if (!explicitlyAllowsCarrierLayer(input, connection, surface)) continue
+    if (!effectiveCarrierLayers(input, connection).includes(surface)) continue
+    surfaceConnections.set(connection.name, connection)
+  }
+  if (!surfaceConnections.size) return null
+
   const carrierIds = new Set(carriers.map((t) => t.pcb_trace_id))
   const escapeIds = new Set(generatedEscapes.map((t) => t.pcb_trace_id))
   if (escapeIds.size !== generatedEscapes.length)
@@ -85,7 +102,7 @@ export function* tuneGeneratedOrdinaryEscapes(
   let changed = false
   for (const carrier of eligible) {
     const name = carrier.connection_name!
-    const originalConnection = input.connections.find((c) => c.name === name)
+    const originalConnection = surfaceConnections.get(name)
     if (!originalConnection) continue
     const maxLength = Math.min(
       Infinity,

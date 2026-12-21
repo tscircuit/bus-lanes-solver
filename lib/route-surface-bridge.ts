@@ -738,7 +738,7 @@ function materialize(
   for (let label: Label | undefined = found; label; label = label.parent)
     chain.push(label)
   chain.reverse()
-  let route: Trace["route"] = chain[0].attachment!.map((at) => ({
+  const route: Trace["route"] = chain[0].attachment!.map((at) => ({
     ...at,
     layers: undefined,
     route_type: "wire",
@@ -798,6 +798,37 @@ function materialize(
       }),
     ]
   }
+  return finishSurfaceBridge({
+    input,
+    connection,
+    route,
+    bridgeLayer: layers[1],
+    refinementCopper,
+    softTraces,
+    preservePath: softTraces.length > 0 && !negotiatedInner,
+  })
+}
+
+/** Validate and split an entire path so both pad approaches, the carrier
+ * and their manufactured vias are checked together after simplification. */
+export function finishSurfaceBridge({
+  input,
+  connection,
+  route,
+  bridgeLayer,
+  refinementCopper,
+  softTraces = [],
+  preservePath = false,
+}: {
+  input: SimpleRouteJson
+  connection: Connection
+  route: Trace["route"]
+  bridgeLayer: string
+  refinementCopper: ReturnType<typeof fixedCopper>
+  softTraces?: Trace[]
+  preservePath?: boolean
+}): SurfaceBridgeRoute | null {
+  const width = signalWidth(input, connection)
   const normalized: Trace["route"] = []
   let current: Wire[] = []
   const finish = () => {
@@ -812,7 +843,7 @@ function materialize(
         pcb_trace_id: "surface_piece",
         connection_name: connection.name,
         // Ordinary shortcuts can erase the path selected to avoid soft copper.
-        route: (softTraces.length && !negotiatedInner
+        route: (preservePath
           ? simplify(current)
           : reduceOrdinaryTurns(simplify(current), scene)
         ).map((at) => ({
@@ -890,8 +921,8 @@ function materialize(
         route: [{ ...pad, route_type: "wire", width }],
       })),
     }
-  const startsOnBridge = (route[0] as Wire).layer === layers[1]
-  const endsOnBridge = (route.at(-1)! as Wire).layer === layers[1]
+  const startsOnBridge = (route[0] as Wire).layer === bridgeLayer
+  const endsOnBridge = (route.at(-1)! as Wire).layer === bridgeLayer
   if (vias.length % 2 !== Number(startsOnBridge !== endsOnBridge)) return null
   // Check every manufactured barrel, including later transitions within the
   // target-owned approach, rather than only the two carrier handoffs.

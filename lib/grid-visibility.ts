@@ -188,7 +188,10 @@ function copperEntry(copper: Copper, margin: number): CopperEntry {
 // The reference searches a compact rectangle around the packages. Derive that
 // rectangle from this layer's copper and terminals, leaving one lane pitch per
 // connection outside the occupied envelope. No board coordinates are assumed.
-function routingBounds(scene: VectorScene, step: number) {
+export function routingBounds(
+  scene: VectorScene,
+  step: number,
+): SimpleRouteJson["bounds"] {
   const input = scene.input,
     board = input.bounds
   const layer = scene.connection.pointsToConnect[0].layer
