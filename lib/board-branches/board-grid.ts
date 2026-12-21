@@ -1,8 +1,15 @@
 import { pointSegmentDistanceToPoints } from "../geometry"
 import type { Point, SimpleRouteJson, Trace, Via, Wire } from "../types"
+import { clearanceToRect } from "../vector-scene"
 
-// One million cells at roughly 160 bytes per cell across the search planes.
-export const MAX_GRID_CELLS = 1024 * 1024
+// Keep the dense search planes within 160 MiB. Per board cell we use
+// 12 bytes for blocked cells, 36 for congestion, 16 for tree stamps,
+// 34 for both wire layers, 24 for shared queue links and 12 for refresh.
+// Round the 134-byte total up to a multiple of eight.
+const GRID_BYTES_PER_CELL = 136
+export const MAX_GRID_CELLS = Math.floor(
+  (160 * 1024 * 1024) / GRID_BYTES_PER_CELL,
+)
 
 export type Cell = number
 export type NetId = number
@@ -11,6 +18,7 @@ interface Keepout {
   low: Point
   high: Point
   radius: number
+  segmentDistance?: (from: Point, to: Point) => number
   top: boolean
   bottom: boolean
   owner: NetId
@@ -31,6 +39,7 @@ export class BoardGrid {
   // conservative pad and barrel clearance and checks actual segments.
   relaxedPads = false
   exactWireGap = false
+  checkTangents = false
   readonly blocked: Int32Array
 
   constructor(
@@ -132,6 +141,31 @@ export class BoardGrid {
     for (const offset of this.offsets(gap)) this.block(site + offset, owner)
   }
 
+  // Legal endpoints can still cut across the clearance at a corner.
+  // Only check the band where the half-diagonal estimate is uncertain.
+  private canFollowEdge({
+    from,
+    shape,
+    gap,
+  }: {
+    from: Point
+    shape: Keepout
+    gap: number
+  }): boolean {
+    if (!shape.segmentDistance) return false
+    const { step } = this
+    for (const dx of [-step, 0, step]) {
+      for (const dy of [-step, 0, step]) {
+        if (!dx && !dy) continue
+        const to = { x: from.x + dx, y: from.y + dy }
+        // A blocked neighbor can never be traversed.
+        if (shape.distance(to) < gap - 1e-7) continue
+        if (shape.segmentDistance(from, to) < gap - 1e-7) return false
+      }
+    }
+    return true
+  }
+
   private reserve(shape: Keepout, tight = false): void {
     const { minX, minY } = this.input.bounds
     const { step, clearance, diameter, width } = this
@@ -152,13 +186,17 @@ export class BoardGrid {
       tight || this.relaxedPads ? gap : Math.hypot(gap, step * Math.SQRT1_2)
     for (let y = lower; y <= upper; y++) {
       for (let x = left; x <= right; x++) {
-        const distance = shape.distance({
-          x: minX + x * step,
-          y: minY + y * step,
-        })
+        const point = { x: minX + x * step, y: minY + y * step }
+        const distance = shape.distance(point)
         const i = y * width + x
         if (distance < drillGap - 1e-7) this.block(i + this.vias, -1)
         if (distance >= wireGap - 1e-7) continue
+        if (
+          this.checkTangents &&
+          distance >= gap - 1e-7 &&
+          this.canFollowEdge({ from: point, shape, gap })
+        )
+          continue
         if (top) this.block(i, owner)
         if (bottom) this.block(i + this.area, owner)
       }
@@ -189,8 +227,13 @@ export class BoardGrid {
       const extra = pad.isNonPlatedHole
         ? Math.max(0, (this.input.minTraceToHoleEdgeClearance ?? 0) - clearance)
         : 0
+      const rect = { minX: x - w, maxX: x + w, minY: y - h, maxY: y + h }
       this.reserve(
         {
+          segmentDistance:
+            this.step < this.input.minTraceWidth && pad.shape !== "circle"
+              ? (a, b) => clearanceToRect([a, b], rect)
+              : undefined,
           low: { x: x - w, y: y - h },
           high: { x: x + w, y: y + h },
           radius: extra,
@@ -219,6 +262,9 @@ export class BoardGrid {
         {
           low: { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) },
           high: { x: Math.max(a.x, b.x), y: Math.max(a.y, b.y) },
+          segmentDistance: via
+            ? (from, to) => pointSegmentDistanceToPoints(a, from, to)
+            : undefined,
           radius: via ? (a.via_diameter ?? this.diameter) / 2 : a.width / 2,
           top: via || a.layer === "top",
           bottom: via || a.layer === "bottom",

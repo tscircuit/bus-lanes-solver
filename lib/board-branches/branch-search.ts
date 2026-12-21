@@ -52,7 +52,7 @@ export class BranchSearch {
     this.viaCount = new Uint8Array(vias)
     if (bidirectional) {
       this.heap = new BranchQueue(this.distance)
-      this.reverse = new BranchQueue(this.distance)
+      this.reverse = new BranchQueue(this.distance, this.heap)
     } else this.heap = new GridHeap(vias)
     this.directions = [
       1,
@@ -190,8 +190,10 @@ export class BranchSearch {
     // The next stamp in either direction marks the closed cells.
     this.searchId += 2
     let stamp = this.searchId
+    // Release both sets of links before either front claims a new seed.
+    forward.clear()
+    this.reverse?.clear()
     if (reverse) {
-      reverse.clear()
       reverse.push(target, 0, 0)
       previous[target] = -1
       seen[target] = -stamp
@@ -199,7 +201,6 @@ export class BranchSearch {
       viaCount[target] = 0
     }
     const viaCost = this.viaCost
-    heap.clear()
     heap.push(start, 0, 0)
     previous[start] = -1
     distance[start] = 0
@@ -211,7 +212,9 @@ export class BranchSearch {
       meet = -1,
       from = -1,
       lookahead = 0
-    while (forward.length && budget-- > 0) {
+    while (forward.length && budget > 0) {
+      if (meet >= 0 && lookahead-- <= 0) break
+      budget--
       if (reverse) {
         const backward = budget % 2 !== 0 && reverse.length > 0
         heap = backward ? reverse : forward
@@ -219,7 +222,6 @@ export class BranchSearch {
         targetX = backward ? startX : endX
         targetY = backward ? startY : endY
       }
-      if (meet >= 0 && lookahead-- <= 0) break
       heap.pop()
       const i = heap.id
       const closed = stamp > 0 ? stamp + 1 : stamp - 1
@@ -306,6 +308,9 @@ export class BranchSearch {
         heap.push(j, cost, cost + this.heuristic * estimate)
       }
     }
+    // Two fronts often meet before either reaches the starting tree.
+    // Charge these expansions to the same budget as a one-sided walk.
+    this.remainingExpansions -= limit - budget
     if (meet >= 0) return this.joinFronts(from, meet)
   }
 

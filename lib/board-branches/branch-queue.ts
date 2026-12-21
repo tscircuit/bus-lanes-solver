@@ -14,11 +14,16 @@ export class BranchQueue {
   id = 0
   g = 0
 
-  constructor(private readonly distance: Float64Array) {
+  constructor(
+    private readonly distance: Float64Array,
+    opposite?: BranchQueue,
+  ) {
     const size = distance.length
-    this.before = new Int32Array(size)
-    this.after = new Int32Array(size)
-    this.bucket = new Int32Array(size)
+    // A meeting ends expansion across that edge, so a cell can only
+    // belong to one frontier. Each queue still owns its bucket heads.
+    this.before = opposite?.before ?? new Int32Array(size)
+    this.after = opposite?.after ?? new Int32Array(size)
+    this.bucket = opposite?.bucket ?? new Int32Array(size)
   }
 
   clear(): void {

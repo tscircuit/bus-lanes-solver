@@ -191,7 +191,13 @@ export function clearanceToCopper(a: Point, b: Point, c: Copper) {
       return pointSegmentDistance(c.a, [a, b]) - c.radius
     return segmentDistance([a, b], [c.a, c.b]) - c.radius
   }
-  const r = c.orientedRect?.rect ?? c.rect
+  return clearanceToRect([a, b], c.orientedRect?.rect ?? c.rect)
+}
+
+export function clearanceToRect(
+  [a, b]: [Point, Point],
+  r: NonNullable<Copper["rect"]>,
+): number {
   if (intersectsRect(a, b, r)) return 0
   const corners = [
     { x: r.minX, y: r.minY },
