@@ -19,25 +19,27 @@ interface Contacts {
 
 // Stop at the first legal through site. Its precise location belongs to
 // the stage that actually routes this pad.
-export function hasExit(grid: BoardGrid, { id, start }: Contact): boolean {
+export function exitSteps(grid: BoardGrid, { id, start }: Contact): number {
   const w = grid.width
   const steps = [1, -1, w, -w, w + 1, w - 1, 1 - w, -w - 1]
-  const reached = new Set([start])
-  for (const cell of reached) {
-    if (!grid.blocked[cell + grid.vias]) return true
+  const reached = new Map<Cell, number>([[start, 0]])
+  for (const [cell, depth] of reached) {
+    if (!grid.blocked[cell + grid.vias]) return depth
     for (const step of steps) {
       const next = cell + step
       const owner = grid.blocked[next]
-      if (owner === 0 || owner === id) reached.add(next)
+      if (owner !== 0 && owner !== id) continue
+      if (!reached.has(next)) reached.set(next, depth + 1)
     }
   }
-  return false
+  return Infinity
 }
 
 export function getContacts(input: SimpleRouteJson, grid: BoardGrid): Contacts {
   const map = getIdConnectivityMap(input)
   const owners = new Map<NetName, NetId>()
   const contacts = new Map<NetId, Cell[]>()
+  const otherLayers = new Set<NetId>()
   const padOwners = input.obstacles.map((pad) => {
     const alias = pad.connectedTo[0]
     if (!alias) return -1
@@ -49,6 +51,8 @@ export function getContacts(input: SimpleRouteJson, grid: BoardGrid): Contacts {
       const cells = contacts.get(id) ?? []
       cells.push(grid.cell(pad.center))
       contacts.set(id, cells)
+    } else {
+      otherLayers.add(id)
     }
     return id
   })
@@ -59,7 +63,8 @@ export function getContacts(input: SimpleRouteJson, grid: BoardGrid): Contacts {
   )
   const pending: Contact[] = []
   for (const [id, cells] of contacts) {
-    if (cells.length < 2) continue
+    // A surface pad can be the only one on its net when its peer is plated.
+    if (cells.length < 2 && !otherLayers.has(id)) continue
     for (const start of cells) {
       if (!routed.has(start)) pending.push({ id, start })
     }
@@ -102,7 +107,11 @@ export function rerouteApproach({
   if (pad?.route_type !== "wire" || site?.route_type !== "wire")
     throw Error("Expected a pad-to-via surface escape")
   const wires = surfacePath(grid, tree.routes[0].path)
-  const fromPad = padApproach(wires, pad)
+  // A newly projected row supplies only a drill. Its pad is the checked
+  // grid terminal, whereas an existing approach may start off the lattice.
+  const start = tree.branches[0].start
+  const terminal = grid.cell(pad) === start ? pad : grid.point(start)
+  const fromPad = padApproach(wires, terminal)
   const path = simplify(padApproach(fromPad.reverse(), site).reverse())
   const approach = path.map(({ x, y }) => ({ ...pad, x, y }))
   return { ...trace, route: [...approach, ...trace.route.slice(-2)] }

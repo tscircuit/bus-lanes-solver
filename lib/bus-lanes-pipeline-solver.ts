@@ -260,7 +260,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
           let viaRejected = false
           let improvedBest = false
           const previousBounds = signalEnvelope(original)
-          const view = carrierCompactionView(this.routingInput, original)
+          const view = carrierCompactionView({
+            input: this.routingInput,
+            traces: original,
+            preserveEscapes: this.planSurfaceAccess,
+          })
           if (!view) return
           const incumbentSpacing = exteriorPairSpacingReports(
             view.input,
@@ -385,10 +389,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
         ) &&
         matchingGroupsSupportEnvelope(this.routingInput, this.acceptedTraces!)
       ) {
-        const view = carrierCompactionView(
-          this.routingInput,
-          this.acceptedTraces!,
-        )
+        const view = carrierCompactionView({
+          input: this.routingInput,
+          traces: this.acceptedTraces!,
+        })
         if (view) {
           cohortStarted = performance.now()
           this.stats = {
@@ -1195,13 +1199,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
       for (const name of group) targets.set(name, target)
       load.set(target, load.get(target)! + group.size)
     }
-    const plan = yield* planParallelBuses(this.routingInput)
+    const plan = yield* planParallelBuses(this.routingInput, {
+      reserveAccess: this.planSurfaceAccess,
+    })
     if (plan) {
       if (this.planSurfaceAccess) {
-        this.stats.preservedSurfaceAccess = yield* preserveSurfaceAccess(
-          this.routingInput,
-          plan,
-        )
+        this.stats.preservedSurfaceAccess =
+          plan.preservedSurfaceAccess ??
+          (yield* preserveSurfaceAccess(this.routingInput, plan))
       }
       this.escapes = plan.escapes
       this.child = BusLanesSolver.forRefinement(

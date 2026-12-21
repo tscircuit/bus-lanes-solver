@@ -42,7 +42,7 @@ test(
   "i.MX6 compaction keeps a valid tighter route that leaves every pair's coupling unchanged",
   async () => {
     const { input, acceptedTraces } = fixture
-    const view = carrierCompactionView(input, acceptedTraces)
+    const view = carrierCompactionView({ input, traces: acceptedTraces })
     if (!view) throw Error("The accepted i.MX6 route has no compaction view")
     const search = compactEnvelopeCandidate(
       view.input,
