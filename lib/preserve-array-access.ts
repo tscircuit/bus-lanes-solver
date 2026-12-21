@@ -1,3 +1,4 @@
+import { verifyPackageExits } from "./verify-package-exits"
 import { BoardGrid, type Cell, type NetId } from "./board-branches/board-grid"
 import { BranchSearch } from "./board-branches/branch-search"
 import type { Tree } from "./board-branches/connection-trees"
@@ -77,16 +78,21 @@ export function* preserveArrayAccess({
   plan,
   componentId,
   landingPads,
+  bounds,
 }: {
   input: SimpleRouteJson
   plan: RepairedBusDogbones
   componentId: string
+  bounds?: SimpleRouteJson["bounds"]
   landingPads?: ReadonlyMap<Trace, Point>
 }): Generator<void, boolean> {
-  if (!BoardGrid.canSubdivide(input)) return false
+  const local = bounds !== undefined
+  const shared = local && (input.buses?.length ?? 0) > 1
+  const area = bounds ?? input.bounds
+  if (!BoardGrid.canSubdivide({ ...input, bounds: area })) return false
   const grid = new BoardGrid(
-    { ...plan.input, obstacles: input.obstacles },
-    { subdivide: true },
+    { ...plan.input, bounds: area, obstacles: input.obstacles },
+    { subdivide: !shared },
   )
   const { owner, pending, padOwners } = getContacts(input, grid)
   const points: Point[] = []
@@ -99,7 +105,9 @@ export function* preserveArrayAccess({
   if (!ballLattice(points)) return false
   const moving = new Map<Trace, Tree>()
   for (const trace of plan.escapes) {
-    const start = grid.cell(landingPads?.get(trace) ?? trace.route[0])
+    const landing = landingPads?.get(trace)
+    if (landingPads && !landing) continue
+    const start = grid.cell(landing ?? trace.route[0])
     if (!cells.has(start)) continue
     const via = trace.route.at(-2)
     if (via?.route_type !== "via") return false
@@ -119,6 +127,14 @@ export function* preserveArrayAccess({
     .filter(([, id]) => id > 0)
     .map(([start, id]) => ({ start, id }))
   const trees = [...moving.values(), ...groupBallExits({ grid, balls, center })]
+  // When several banks land together, give the interior balls first
+  // choice of narrow channels through the perimeter.
+  if (shared)
+    trees.sort(
+      (a, b) =>
+        distanceFromCenter(a, { grid, center }) -
+        distanceFromCenter(b, { grid, center }),
+    )
   const search = new BranchSearch(grid, { bidirectional: true })
   const reserved = new Set<Cell>()
   // Moving one approach can cover a second package. Each additional pass
@@ -135,8 +151,8 @@ export function* preserveArrayAccess({
       const route = moving.has(trace) ? trace.route.slice(-2) : trace.route
       grid.reserveTrace({ ...trace, route }, owner(trace))
     }
-    reserveLaunchSide({ grid, plan, moving })
-    if (certify) {
+    if (!local) reserveLaunchSide({ grid, plan, moving })
+    if (certify && !local) {
       const previous = grid.blocked.slice()
       for (const [trace, tree] of moving)
         grid.reserveTrace(rerouteApproach({ trace, grid, tree }), tree.id)
@@ -154,8 +170,39 @@ export function* preserveArrayAccess({
       }
       grid.blocked.set(previous)
     }
-    if (!(yield* negotiateArrayAccess({ search, trees, certify }))) return false
+    const clear = yield* negotiateArrayAccess({ search, trees, certify })
+    if (!clear) {
+      // Grid reservations are temporary. Only the local, finer search can
+      // certify overlapping reservations. All bus wires must already fit.
+      if (!shared || !onlyExitConflicts(search, trees)) return false
+    }
+    if (certify && local) break
     if (!certify) search.remainingExpansions = budget
   }
-  return applyApproaches({ input, plan, grid, moving })
+  if (!applyApproaches({ input, plan, grid, moving })) return false
+  if (shared) return yield* verifyPackageExits({ input, plan, componentId })
+  return true
+}
+
+function distanceFromCenter(
+  tree: Tree,
+  { grid, center }: { grid: BoardGrid; center: Point },
+): number {
+  const p = grid.point(tree.branches[0].start)
+  return Math.abs(p.x - center.x) + Math.abs(p.y - center.y)
+}
+
+function onlyExitConflicts(search: BranchSearch, trees: Tree[]): boolean {
+  if (trees.some((t) => t.routes.length !== t.branches.length)) return false
+  search.occupancy.fill(0)
+  for (const tree of trees) search.mark(tree, 1)
+  for (const tree of trees) {
+    if (tree.branches[0].escape) continue
+    for (const { samples, ownOccupancy } of tree.routes) {
+      if (!ownOccupancy) throw new Error("Inspecting an unmarked route")
+      if (samples.some((p, i) => search.occupancy[p] > ownOccupancy[i]))
+        return false
+    }
+  }
+  return true
 }

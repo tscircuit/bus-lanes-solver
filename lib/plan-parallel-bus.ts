@@ -1,3 +1,4 @@
+import { BoardGrid } from "./board-branches/board-grid"
 import { supportsGrid } from "./board-branches/route-board-branches"
 import { FailedSurfaceRows } from "./failed-surface-rows"
 import { planDense } from "./dense-field/plan-dense"
@@ -173,6 +174,10 @@ export function* planParallelBuses(
       !input.buses?.some((bus) => bus.allowedLayers),
   )
   if (canMoveRows) {
+    if (reserveAccess && !BoardGrid.canSubdivide(input)) {
+      const complete = yield* placeArrayFirst(input, widestFirst)
+      if (complete) return complete
+    }
     const dense = yield* planDense(input, widestFirst)
     if (dense) return dense
     const folded = yield* routeBallFold(input, widestFirst)
@@ -485,6 +490,28 @@ function* planSharedPorts(
     if ("blocked" in complete) continue
     const checked = finishBanks(input, [complete])
     if (checked) return checked
+  }
+}
+
+// Reserve the most constrained package before the other bus corridors.
+// Keep the full board in view for both routing and final validation.
+function* placeArrayFirst(
+  input: SimpleRouteJson,
+  requests: SimpleRouteJson[],
+): Generator<void, RepairedBusDogbones | undefined> {
+  for (const request of requests) {
+    const seed = yield* planArrayLanding(request, requests)
+    if (!seed) continue
+    const placedNames = new Set(seed.traces.map((t) => t.connection_name))
+    const placed = yield* planBanksInOrder({
+      input,
+      requests: requests.filter((r) => !placedNames.has(r.connections[0].name)),
+      seed,
+      reserveBanks: true,
+      deferBlocked: true,
+    })
+    if ("blocked" in placed) return
+    return finishBanks(input, [placed])
   }
 }
 

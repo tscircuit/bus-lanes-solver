@@ -57,15 +57,19 @@ export function ballLattice(pads: Point[]): Lattice | undefined {
 function* parallelRows({
   pads,
   lattice,
+  direction,
 }: {
+  direction?: Point
   pads: Point[]
   lattice: Lattice
 }): Generator<ViaRow> {
   const first = pads[0]
   const last = pads.at(-1)!
   const horizontal = Math.abs(last.x - first.x) > Math.abs(last.y - first.y)
-  const dx = horizontal ? Math.sign(last.x - first.x) : 0
-  const dy = horizontal ? 0 : Math.sign(last.y - first.y)
+  const { x: dx, y: dy } = direction ?? {
+    x: horizontal ? Math.sign(last.x - first.x) : 0,
+    y: horizontal ? 0 : Math.sign(last.y - first.y),
+  }
   const heading = ((Math.atan2(dy, dx) * 4) / Math.PI + 6) % 8
   const { pitch } = lattice
   // Allow a full row of lateral movement and two spare pitches for a turn.
@@ -86,13 +90,23 @@ function* parallelRows({
   }
 }
 
-function* projectRows(
-  input: SimpleRouteJson,
-  lattice: Lattice,
-  aligned: boolean,
-  staggeredLanding: boolean,
-  refine?: LandingChoice,
-): Generator<void | BankLane[]> {
+interface LandingSearch {
+  input: SimpleRouteJson
+  lattice: Lattice
+  aligned: boolean
+  direction?: Point
+  staggeredLanding?: boolean
+  refine?: LandingChoice
+}
+
+function* projectRows({
+  input,
+  lattice,
+  aligned,
+  staggeredLanding = false,
+  refine,
+  direction,
+}: LandingSearch): Generator<void | BankLane[]> {
   const bank = getBankContext(input)
   if (!bank) return
   const outside = aligned
@@ -152,6 +166,7 @@ function* projectRows(
     for (const landing of parallelRows({
       pads: pins.map((p) => p.to),
       lattice,
+      direction,
     })) {
       const ordered = launches
         .slice()
@@ -175,28 +190,15 @@ function* projectRows(
 
 export function* landingChoices({
   request,
-  input,
-  lattice,
-  aligned,
-  staggeredLanding = false,
-  refine,
-}: {
-  request: SimpleRouteJson
-  input: SimpleRouteJson
-  lattice: Lattice
-  aligned: boolean
-  staggeredLanding?: boolean
-  refine?: LandingChoice
-}): Generator<void, LandingChoice[]> {
+  ...search
+}: LandingSearch & { request: SimpleRouteJson }): Generator<
+  void,
+  LandingChoice[]
+> {
+  const { input } = search
   const choices: LandingChoice[] = []
   const seen = new Set<string>()
-  for (const lanes of projectRows(
-    input,
-    lattice,
-    aligned,
-    staggeredLanding,
-    refine,
-  )) {
+  for (const lanes of projectRows(search)) {
     if (!lanes) {
       yield
       continue

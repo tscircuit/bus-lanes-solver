@@ -7,7 +7,7 @@ import { simplify } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { padApproach } from "./multi-row-bank"
 import type { RepairedBusDogbones } from "./repair-bus-dogbones"
-import type { ConnectionName, SimpleRouteJson, Trace } from "./types"
+import type { ConnectionName, Point, SimpleRouteJson, Trace } from "./types"
 
 export type Contact = { id: NetId; start: Cell }
 type NetName = string
@@ -35,6 +35,12 @@ export function exitSteps(grid: BoardGrid, { id, start }: Contact): number {
   return Infinity
 }
 
+// A point outside a cropped grid can alias a cell on a different row.
+function insideGrid(p: Point, grid: BoardGrid): boolean {
+  const { minX, minY, maxX, maxY } = grid.input.bounds
+  return p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY
+}
+
 export function getContacts(input: SimpleRouteJson, grid: BoardGrid): Contacts {
   const map = getIdConnectivityMap(input)
   const owners = new Map<NetName, NetId>()
@@ -47,7 +53,11 @@ export function getContacts(input: SimpleRouteJson, grid: BoardGrid): Contacts {
     if (!name) return -1
     const id = owners.get(name) ?? owners.size + 1
     owners.set(name, id)
-    if (pad.layers.length === 1 && pad.layers[0] === "top") {
+    if (
+      insideGrid(pad.center, grid) &&
+      pad.layers.length === 1 &&
+      pad.layers[0] === "top"
+    ) {
       const cells = contacts.get(id) ?? []
       cells.push(grid.cell(pad.center))
       contacts.set(id, cells)
@@ -58,7 +68,9 @@ export function getContacts(input: SimpleRouteJson, grid: BoardGrid): Contacts {
   })
   const routed = new Set(
     input.connections.flatMap((c) =>
-      c.pointsToConnect.map((p) => grid.cell(p)),
+      c.pointsToConnect
+        .filter((p) => insideGrid(p, grid))
+        .map((p) => grid.cell(p)),
     ),
   )
   const pending: Contact[] = []
