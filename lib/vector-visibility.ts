@@ -29,6 +29,31 @@ export function connectors(a: Point, b: Point): Point[][] {
     [a, { x: b.x, y: a.y }, b],
   ]
 }
+/** Return an obstacle-clear octilinear lower-bound path, when one exists. */
+export function getShortestVisibleConnector({
+  scene,
+  start,
+  end,
+  maxLength = Infinity,
+  pathCost = length,
+}: {
+  scene: VectorScene
+  start: Point
+  end: Point
+  maxLength?: number
+  pathCost?: (path: Point[]) => number
+}): Point[] | undefined {
+  const dx = Math.abs(end.x - start.x)
+  const dy = Math.abs(end.y - start.y)
+  const lowerBound = Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy)
+  return connectors(start, end).find(
+    (path) =>
+      length(path) <= Math.min(maxLength, lowerBound) + 1e-9 &&
+      scene.pathVisible(path) &&
+      (pathCost === length || pathCost(path) <= lowerBound + 1e-9),
+  )
+}
+
 interface Label {
   id: number
   g: number
@@ -62,23 +87,13 @@ export class VectorVisibilitySearch {
       this.geometryLoaded = true
       // A clear analytic octilinear shortest path cannot be improved by a
       // visibility search. Avoid constructing unrelated package geometry.
-      const lowerBound =
-        Math.max(
-          Math.abs(this.end.x - this.start.x),
-          Math.abs(this.end.y - this.start.y),
-        ) +
-        (Math.SQRT2 - 1) *
-          Math.min(
-            Math.abs(this.end.x - this.start.x),
-            Math.abs(this.end.y - this.start.y),
-          )
-      for (const path of connectors(this.start, this.end)) {
-        if (
-          length(path) > lowerBound + 1e-9 ||
-          !this.scene.pathVisible(path) ||
-          (this.pathCost !== length && this.pathCost(path) > lowerBound + 1e-9)
-        )
-          continue
+      const path = getShortestVisibleConnector({
+        scene: this.scene,
+        start: this.start,
+        end: this.end,
+        pathCost: this.pathCost,
+      })
+      if (path) {
         this.visibleEdges = [path]
         this.result = simplify(path)
         this.solved = true

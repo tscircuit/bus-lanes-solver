@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { routeCoupledPair } from "../lib/coupled-pair-routing"
 import {
-  isProvisionalPairPlan,
+  type PairCorridorPlan,
   planSharedPairCorridors,
 } from "../lib/plan-shared-pair-corridors"
 import { fixedCopper, routeCopper, VectorScene } from "../lib/vector-scene"
@@ -193,15 +193,15 @@ test("an unrelated supplied power fanout keeps fresh pair corrections in their p
 test("fresh shared-pair planning offers a physical provisional topology after the package correction", () => {
   const input = fixture()
   const original = structuredClone(input)
-  const search = planSharedPairCorridors(
+  const search = planSharedPairCorridors({
     input,
-    new Map(
+    terminalLayers: new Map(
       input.connections.map((connection) => [connection.name, ["bottom"]]),
     ),
-    true,
-    { preferPackageOnlyTuning: true },
-  )
-  const choices: Trace[][] = []
+    freshDogbones: true,
+    preferPackageOnlyTuning: true,
+  })
+  const choices: PairCorridorPlan[] = []
   let step = search.next(),
     iterations = 0
   while (!step.done && choices.length < 2 && iterations++ < 50000) {
@@ -210,11 +210,11 @@ test("fresh shared-pair planning offers a physical provisional topology after th
   }
   search.return(undefined)
   expect(choices).toHaveLength(2)
-  expect(isProvisionalPairPlan(choices[0])).toBe(false)
-  expect(isProvisionalPairPlan(choices[1])).toBe(true)
+  expect(choices[0].provisional).toBe(false)
+  expect(choices[1].provisional).toBe(true)
   expect(choices[1]).not.toEqual(choices[0])
   const fixed = fixedCopper(input)
-  for (const traces of choices) {
+  for (const { traces } of choices) {
     expect(pairLengthReports(input, traces)[0].matched).toBe(true)
     expect(sharedPairSpacingReports(input, traces)[0].matched).toBe(true)
     const copper = [...fixed, ...traces.flatMap(routeCopper)]
