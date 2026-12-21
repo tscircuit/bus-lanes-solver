@@ -56,7 +56,7 @@ function getViaInPadRules(input: SimpleRouteJson): {
  * connection joins its name, its source trace and its terminals; a supplied
  * trace joins its id, its connection and its source trace.
  */
-function getIdConnectivityMap(input: SimpleRouteJson): ConnectivityMap {
+export function getIdConnectivityMap(input: SimpleRouteJson): ConnectivityMap {
   const connMap = new ConnectivityMap({})
   const isId = (id: string | undefined): id is string => Boolean(id)
   const obstacleIdGroups = input.obstacles.map(
