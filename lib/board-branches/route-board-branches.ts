@@ -3,14 +3,15 @@ import {
   validateRoutedCopperDrc,
 } from "@tscircuit/fanout-solver"
 import {
-  BusLanesPipelineSolver,
   type BusLanesPipelineOptions,
+  BusLanesPipelineSolver,
 } from "../bus-lanes-pipeline-solver"
-import { hasLengthConstraints } from "../route-lengths"
-import { signalWidth } from "../repair-bus-dogbones"
 import { joinedSignalGeometryIsValid } from "../joined-signal-geometry"
+import { signalWidth } from "../repair-bus-dogbones"
+import { hasLengthConstraints } from "../route-lengths"
 import type { SimpleRouteJson, Trace } from "../types"
 import { BoardGrid, MAX_GRID_CELLS } from "./board-grid"
+import { branchTraces } from "./branch-traces"
 import { type BoardTrees, collectTrees, spanTree } from "./connection-trees"
 import { escapeInnerPads } from "./grid-escapes"
 import {
@@ -18,7 +19,7 @@ import {
   reserveFixed,
   shortenBranches,
 } from "./negotiate-branches"
-import { branchTraces } from "./branch-traces"
+import { shortenBranchBends } from "./shorten-branch-bends"
 
 export function supportsGrid(
   input: SimpleRouteJson,
@@ -207,6 +208,12 @@ function* routeBranches(
   const routed = branchTraces(grid, board)
   yield* shortenBranches(search, board)
   const shorter = branchTraces(grid, board)
+  if (shorter && grid.exactWireGap)
+    shortenBranchBends({
+      input,
+      traces: shorter,
+      fixedCount: board.fixed.length,
+    })
   if (shorter && validateBoardBranches(input, shorter)) return shorter
   if (routed && validateBoardBranches(input, routed)) return routed
   return null

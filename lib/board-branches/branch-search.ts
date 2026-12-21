@@ -1,5 +1,7 @@
 import { GridHeap } from "../grid-heap"
 import type { BoardGrid, Cell, NetId } from "./board-grid"
+import { BranchQueue } from "./branch-queue"
+import { conflictWindow, spliceBranch } from "./branch-window"
 import type { Branch, BranchRoute, Tree } from "./connection-trees"
 
 const BEND_COST = 1.75
@@ -19,7 +21,11 @@ export class BranchSearch {
   private readonly seen: Int32Array
   private readonly distance: Float64Array
   private readonly viaCount: Uint8Array
-  private readonly heap: GridHeap
+  private readonly heap: GridHeap | BranchQueue
+  private readonly reverse?: BranchQueue
+  repairMargin = 0
+  directionalCost = 0
+  drillCost = 25
   private readonly directions: number[]
   private treeId = 0
   private searchId = 0
@@ -30,8 +36,11 @@ export class BranchSearch {
   closedSet = false
   finishing = false
 
-  constructor(readonly grid: BoardGrid) {
-    const { width, area, vias, step, diameter, clearance } = grid
+  constructor(
+    readonly grid: BoardGrid,
+    { bidirectional = false } = {},
+  ) {
+    const { width, area, vias, diameter, clearance } = grid
     this.history = new Float32Array(3 * area)
     this.price = new Float32Array(3 * area)
     this.occupancy = new Int32Array(3 * area)
@@ -41,7 +50,10 @@ export class BranchSearch {
     this.seen = new Int32Array(vias)
     this.distance = new Float64Array(vias)
     this.viaCount = new Uint8Array(vias)
-    this.heap = new GridHeap(vias)
+    if (bidirectional) {
+      this.heap = new BranchQueue(this.distance)
+      this.reverse = new BranchQueue(this.distance)
+    } else this.heap = new GridHeap(vias)
     this.directions = [
       1,
       width,
@@ -52,8 +64,10 @@ export class BranchSearch {
       -width - 1,
       1 - width,
     ]
-    const wire = grid.offsets(clearance + step)
-    const mixed = grid.offsets(clearance + (diameter + step) / 2)
+    const wire = grid.offsets(clearance + grid.input.minTraceWidth)
+    const mixed = grid.offsets(
+      clearance + (diameter + grid.input.minTraceWidth) / 2,
+    )
     this.drillOffsets = grid.offsets(clearance + diameter)
     this.offsets = [
       wire.concat(mixed.map((d) => d + vias)),
@@ -116,7 +130,7 @@ export class BranchSearch {
   }
 
   private get viaCost(): number {
-    return this.finishing ? 45 : 25
+    return this.finishing ? 45 : this.drillCost
   }
 
   // Shared branches may overlap on the surface, but the pad owner also
@@ -132,13 +146,25 @@ export class BranchSearch {
     }
   }
 
+  // Reverse the search from the destination up to the meeting edge.
+  // Both fronts now form the same parent chain as a single-ended walk.
+  private joinFronts(from: Cell, meet: Cell): BranchRoute {
+    while (meet >= 0) {
+      const next = this.previous[meet]
+      this.previous[meet] = from
+      from = meet
+      meet = next
+    }
+    return this.backtrack(from)
+  }
+
   private walk(
-    { start, target, escape }: Branch,
+    { start, target, escape: seekDrill }: Branch,
     owner: NetId,
   ): BranchRoute | undefined {
     const {
       grid,
-      heap,
+      heap: forward,
       distance,
       seen,
       viaCount,
@@ -151,9 +177,27 @@ export class BranchSearch {
     } = this
     const { area, vias, blocked } = grid
     if (blocked[start] && blocked[start] !== owner) return
-    const targetX = grid.x(target)
-    const targetY = grid.y(target)
-    const stamp = ++this.searchId
+    const reverse =
+      this.finishing || seekDrill || start === target ? undefined : this.reverse
+    let heap = forward
+    const endX = grid.x(target)
+    const endY = grid.y(target)
+    const startX = grid.x(start)
+    const startY = grid.y(start)
+    let targetX = endX
+    let targetY = endY
+    // Positive and negative stamps identify the two open fronts.
+    // The next stamp in either direction marks the closed cells.
+    this.searchId += 2
+    let stamp = this.searchId
+    if (reverse) {
+      reverse.clear()
+      reverse.push(target, 0, 0)
+      previous[target] = -1
+      seen[target] = -stamp
+      distance[target] = 0
+      viaCount[target] = 0
+    }
     const viaCost = this.viaCost
     heap.clear()
     heap.push(start, 0, 0)
@@ -163,38 +207,73 @@ export class BranchSearch {
     viaCount[start] = 0
     const limit = Math.min(2 * vias, this.remainingExpansions)
     let budget = limit
-    while (heap.length && budget-- > 0) {
+    let best = Infinity,
+      meet = -1,
+      from = -1,
+      lookahead = 0
+    while (forward.length && budget-- > 0) {
+      if (reverse) {
+        const backward = budget % 2 !== 0 && reverse.length > 0
+        heap = backward ? reverse : forward
+        stamp = backward ? -this.searchId : this.searchId
+        targetX = backward ? startX : endX
+        targetY = backward ? startY : endY
+      }
+      if (meet >= 0 && lookahead-- <= 0) break
       heap.pop()
       const i = heap.id
-      // A negative stamp closes an expanded cell for this surface search.
-      if (this.closedSet) seen[i] = -stamp
-      if (escape ? i >= area : tree[i] === this.treeId) {
+      const closed = stamp > 0 ? stamp + 1 : stamp - 1
+      if (this.closedSet) seen[i] = closed
+      if (stamp > 0 && (seekDrill ? i >= area : tree[i] === this.treeId)) {
         this.remainingExpansions -= limit - budget
         return this.backtrack(i)
       }
       const before = previous[i]
       const direction = i - before
-      const site = i % area
+      const site = i < area ? i : i - area
       for (let n = 0; n <= directions.length; n++) {
         const via = n === directions.length
-        if (via && !escape && viaCount[i] >= this.viaLimit) continue
+        if (via && !seekDrill && viaCount[i] >= this.viaLimit) continue
         let j: number
         let cost: number
         if (via) {
           if (blocked[site + vias] || this.drills[site] === this.treeId)
             continue
           j = i < area ? i + area : i - area
-          cost = escape ? 0 : viaCost
+          cost = seekDrill ? 0 : viaCost
         } else {
           j = i + directions[n]
           cost = n >= 4 ? DIAGONAL_COST : 1
+          // Favor horizontal wires above vertical ones to prevent long
+          // routes from converging on the same narrow crossing.
+          if (n >= 4) cost += this.directionalCost / 2
+          else if ((n % 2 === 0) !== i < area) cost += this.directionalCost
         }
         if (
-          (this.closedSet && seen[j] === -stamp) ||
+          (this.closedSet && seen[j] === closed) ||
           j === before ||
           (blocked[j] && blocked[j] !== owner)
         )
           continue
+        if (reverse && (seen[j] === -stamp || seen[j] === -closed)) {
+          if (viaCount[i] + viaCount[j] + Number(via) > this.viaLimit) continue
+          let score = distance[i] + distance[j] + cost
+          if (via) {
+            const drill = site + vias
+            score +=
+              history[drill] +
+              (occupancy[drill] ? this.penalty * 3 * price[drill] : 0)
+          }
+          if (score >= best) continue
+          // The first bridge can land in occupied copper. Compare nearby
+          // alternatives without restarting the search.
+          if (meet < 0)
+            lookahead = Math.min(260, Math.floor((limit - budget) * 0.12) + 8)
+          best = score
+          from = stamp > 0 ? i : j
+          meet = stamp > 0 ? j : i
+          continue
+        }
         if (this.finishing && (occupancy[j] || (via && occupancy[site + vias])))
           continue
         cost += heap.g
@@ -218,14 +297,43 @@ export class BranchSearch {
         distance[j] = cost
         previous[j] = i
         viaCount[j] = viaCount[i] + Number(via)
-        const dx = Math.abs(grid.x(j) - targetX)
-        const dy = Math.abs(grid.y(j) - targetY)
-        const estimate = escape
-          ? 0
-          : Math.max(dx, dy) + 0.414213562 * Math.min(dx, dy)
+        const pos = j < area ? j : j - area
+        const dx = Math.abs((pos % grid.width) - targetX)
+        const dy = Math.abs(Math.floor(pos / grid.width) - targetY)
+        let estimate = Math.max(dx, dy) + 0.414213562 * Math.min(dx, dy)
+        if (seekDrill) estimate = 0
+        else if (this.reverse) estimate = dx + dy
         heap.push(j, cost, cost + this.heuristic * estimate)
       }
     }
+    if (meet >= 0) return this.joinFronts(from, meet)
+  }
+
+  private repair(route: BranchRoute, owner: NetId): BranchRoute | undefined {
+    const { path } = route
+    const window = conflictWindow({
+      grid: this.grid,
+      path,
+      occupancy: this.occupancy,
+      margin: this.repairMargin,
+    })
+    if (!window) return
+    const target = path[window.first]
+    const start = path[window.last]
+    const seed = this.tree[target]
+    this.tree[target] = this.treeId
+    const repair = this.walk({ start, target, attached: [] }, owner)
+    this.tree[target] = seed
+    if (!repair) return
+    const fresh = spliceBranch({
+      path,
+      window,
+      repair,
+      grid: this.grid,
+      drillOffsets: this.drillOffsets,
+    })
+    if (!fresh || this.drillConflict(fresh)) return
+    if (fresh.samples.length - fresh.path.length <= this.viaLimit) return fresh
   }
 
   route(tree: Tree): boolean {
@@ -236,11 +344,20 @@ export class BranchSearch {
       if (
         !route ||
         route.retry ||
-        this.tree[route.path[0]] !== this.treeId ||
+        (!branch.escape && this.tree[route.path[0]] !== this.treeId) ||
         this.drillConflict(route)
       ) {
         if (tree.separateEnds) this.startTree([branch.target])
-        const fresh = this.find(branch, tree.id)
+        let fresh: BranchRoute | undefined
+        if (
+          this.repairMargin &&
+          route &&
+          !branch.escape &&
+          this.tree[route.path[0]] === this.treeId &&
+          !this.drillConflict(route)
+        )
+          fresh = this.repair(route, tree.id)
+        fresh ??= this.find(branch, tree.id)
         if (!fresh) return false
         route = fresh
         tree.routes[index] = route

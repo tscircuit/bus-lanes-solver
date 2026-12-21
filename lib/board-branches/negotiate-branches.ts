@@ -12,7 +12,18 @@ export interface SurfaceTrial {
   localRefresh?: boolean
 }
 
+interface BranchSweep {
+  // Every few passes release both anchors and refresh the complete branch.
+  period: number
+  directionalCost: number
+  drillCost: number
+  pressure?: number
+  certify?: boolean
+  best: number
+}
+
 interface Phase {
+  sweep?: BranchSweep
   trial?: SurfaceTrial
   passes: number
   heuristic: number
@@ -134,6 +145,11 @@ class Congestion {
       }
       for (const off of this.ring)
         history[p + off] += phase.history * phase.spread
+      // Let repeated conflicts spread outward beyond the drill radius.
+      const pressure = phase.sweep?.pressure
+      if (pressure) {
+        for (const off of reach) history[p + off] += phase.history * pressure
+      }
       if (phase.push) this.conflicts.push(p)
     } else {
       for (const off of reach) {
@@ -209,25 +225,131 @@ function* negotiate({
   const congestion = new Congestion(search, phase)
   let best = Infinity
   let checkpoint: BranchRoute[][] = []
+  let lastImprovement = 0
   for (let pass = 0; pass < phase.passes; pass++) {
+    if (phase.sweep) {
+      const stale = pass - lastImprovement
+      if (stale > phase.passes / 2) break
+      if (!phase.sweep.certify && best <= 2) break
+    }
+    let ramp = Infinity
+    if (tight) ramp = 70
+    if (phase.sweep) {
+      ramp = 120
+      const age = pass % phase.sweep.period
+      search.repairMargin = age === 0 ? 0 : 12 + 4 * age
+    }
     search.penalty =
-      (phase.initial ?? 2) +
-      Math.min(pass, tight ? 70 : Infinity) * phase.increase
+      (phase.initial ?? 2) + Math.min(pass, ramp) * phase.increase
     for (const tree of trees) {
       if (!tree.retry) continue
       yield
       if (!search.route(tree)) return false
     }
-    const count = congestion.measure(trees, pass)
+    if (pass === 0 && phase === coarse) search.remainingExpansions = Infinity
+    let count = congestion.measure(trees, pass)
+    if (phase.sweep?.certify) {
+      count += recheckClearance(search.grid, trees)
+    }
+    if (phase.sweep) phase.sweep.best = Math.min(phase.sweep.best, count)
     if (phase.trial)
       phase.trial.conflicts = Math.min(phase.trial.conflicts, count)
     if (!count) return true
     if (count >= best) continue
+    lastImprovement = pass
     best = count
     checkpoint = trees.map((tree) => tree.routes.slice())
   }
   for (const [index, tree] of trees.entries()) tree.routes = checkpoint[index]
   return false
+}
+
+// Reopen a branch whose provisional path used a narrow corner. A blocked
+// route costs at least one full via move until it clears the fixed copper.
+function recheckClearance(grid: BoardGrid, trees: Tree[]): number {
+  let penalty = 0
+  for (const tree of trees) {
+    for (const route of tree.routes) {
+      const blocked = route.samples.some(
+        (cell) => grid.blocked[cell] !== 0 && grid.blocked[cell] !== tree.id,
+      )
+      if (!blocked) continue
+      route.retry = tree.retry = true
+      penalty += 20
+    }
+  }
+  return penalty
+}
+
+// On crowded boards, start with perpendicular preferred directions. Next
+// let crossing branches take a longer detour, then restore full barrel and
+// pad clearance and widen the congestion neighborhood for the last pass.
+function* negotiateFixedBranches(
+  grid: BoardGrid,
+  board: BoardTrees,
+): Generator<void, BranchSearch | null> {
+  for (const tree of board.trees) tree.routes = []
+  const search = new BranchSearch(grid, { bidirectional: true })
+  search.closedSet = true
+  grid.exactWireGap = true
+  const initial: Phase = {
+    passes: 450,
+    heuristic: 2.6,
+    initial: 12,
+    increase: 1,
+    viaLimit: 16,
+    history: 6,
+    refresh: 30,
+    spread: 0.07,
+    reach: 0.6,
+    push: 3,
+    sweep: { period: 7, directionalCost: 1, drillCost: 14, best: Infinity },
+  }
+  const detour: Phase = {
+    passes: 320,
+    heuristic: 2.2,
+    initial: 230,
+    increase: 0,
+    viaLimit: 20,
+    history: 7,
+    refresh: 13,
+    spread: 0.07,
+    reach: 0.55,
+    push: 3,
+    sweep: {
+      period: 6,
+      directionalCost: 0,
+      drillCost: 20,
+      pressure: 0.08,
+      best: Infinity,
+    },
+  }
+  const certify: Phase = {
+    ...detour,
+    sweep: { ...detour.sweep!, certify: true },
+  }
+  const widen: Phase = {
+    ...certify,
+    passes: 300,
+    heuristic: 1.8,
+    initial: 160,
+    refresh: 11,
+    reach: 0.95,
+    sweep: { ...certify.sweep!, period: 5, pressure: 0.04 },
+  }
+  for (const phase of [initial, detour, certify, widen]) {
+    // A single pair of touching cells can go straight to clearance repair.
+    if (phase === detour && initial.sweep!.best <= 2) continue
+    const sweep = phase.sweep!
+    grid.relaxedPads = !sweep.certify
+    search.directionalCost = sweep.directionalCost
+    search.drillCost = sweep.drillCost
+    reset(search, board, false)
+    const solved = yield* negotiate({ search, trees: board.trees, phase })
+    if (solved && sweep.certify) return search
+    if (!Number.isFinite(sweep.best)) return null
+  }
+  return null
 }
 
 export function* negotiateBranches({
@@ -243,12 +365,17 @@ export function* negotiateBranches({
   // A fixed board can have a large unreachable region behind a via row.
   // Expand each cell at most once for a given branch in this search.
   search.closedSet = !grid.input.buses?.length
+  // Cap the first forward pass over fixed copper at one board walk.
+  // Repeatedly expanding the same large pocket calls for two fronts.
+  const fixedBoard = search.closedSet && !hasEscapes
+  if (fixedBoard) search.remainingExpansions = grid.vias
   const phases = hasEscapes
     ? [gridSearch, gridRelease, resolve]
     : [coarse, release, resolve]
   for (const phase of phases) {
     reset(search, board, phase.spread !== undefined)
     if (yield* negotiate({ search, trees: board.trees, phase })) return search
+    if (fixedBoard) return yield* negotiateFixedBranches(grid, board)
   }
   return null
 }
@@ -257,13 +384,13 @@ export function* shortenBranches(
   search: BranchSearch,
   board: BoardTrees,
 ): Generator<void, void, void> {
-  reset(search, board, true)
+  reset(search, board, !search.grid.exactWireGap)
   yield* shorten(search, board.trees)
 }
 
 function* shorten(search: BranchSearch, trees: Tree[]): Generator<void> {
   search.finishing = true
-  search.heuristic = 1.14
+  if (!search.grid.exactWireGap) search.heuristic = 1.14
   const counts = new Int16Array(search.grid.area)
   for (let round = 0; round < 2; round++) {
     let updated = false
