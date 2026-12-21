@@ -196,14 +196,15 @@ export function tuneSmoothLengths(
         // Spread substantial deficits over several lobes without turning small
         // corrections into dozens of microscopic teeth.
         const maximumTeeth = Math.floor((span * 0.9) / pitch)
-        // Compact banks spend the available run on more rounded cells, so
-        // added length fills the allocated bank without a tall sparse lobe.
-        const preferredTeeth = Math.min(
+        let preferredTeeth = Math.min(
           maximumTeeth,
-          options.packMeanders
-            ? maximumTeeth
-            : Math.max(2, Math.ceil(delta / (12 * width))),
+          Math.max(2, Math.ceil(delta / (12 * width))),
         )
+        if (options.packMeanders) {
+          // Below one bend diameter, try one shallow lobe before packing
+          // the full run. Denser patterns stay available in tight corridors.
+          preferredTeeth = delta <= 2 * minRadius ? 1 : maximumTeeth
+        }
         const counts = Array.from(
           { length: maximumTeeth },
           (_, i) => i + 1,
