@@ -1,3 +1,4 @@
+import { finishJointSurfaceRoutes } from "./finish-joint-surface-routes"
 import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
 import { planNativePairSeed } from "./plan-native-pair-seed"
@@ -102,7 +103,9 @@ export function* routeFreshSurfaceBuses(
         candidate &&
         carrierCount(candidate.state) === native.connections.length
       ) {
-        const finished = yield* finishSurfaceTiming(candidate.state, options, {
+        const complete = { ...candidate.state }
+        if (native.layerDepths) complete.native = native
+        const finished = yield* finishSurfaceTiming(complete, options, {
           preserveTiming: true,
         })
         if (finished)
@@ -157,9 +160,7 @@ export function* routeFreshSurfaceBuses(
         }
         const joint = yield* negotiateSurfaceRoutes(native, candidate.state)
         if (joint) {
-          const finished = yield* finishSurfaceTiming(joint, options, {
-            preserveTiming: true,
-          })
+          const finished = yield* finishJointSurfaceRoutes(joint, options)
           if (finished)
             return {
               input: finished.pending,
@@ -233,6 +234,13 @@ export function* routeFreshSurfaceSeeds(
     )
       for (const name of pair.connectionNames) timingNames.add(name)
   const timing = scopeInput(native, timingNames)
+  // Via sites and carrier layers can still change during joint negotiation.
+  // Reserve tuning space in XY until the ordinary connections have landed.
+  const planInPlane =
+    timingNames.size < native.connections.length &&
+    native.layerDepths &&
+    !native.traces?.length
+  if (planInPlane) delete timing.layerDepths
   const timingPairs = new Set(
     timing.differentialPairs?.flatMap((pair) => pair.connectionNames),
   )
