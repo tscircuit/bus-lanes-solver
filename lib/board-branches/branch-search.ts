@@ -133,7 +133,7 @@ export class BranchSearch {
   }
 
   private walk(
-    { start, target }: Branch,
+    { start, target, escape }: Branch,
     owner: NetId,
   ): BranchRoute | undefined {
     const {
@@ -168,7 +168,7 @@ export class BranchSearch {
       const i = heap.id
       // A negative stamp closes an expanded cell for this surface search.
       if (this.closedSet) seen[i] = -stamp
-      if (tree[i] === this.treeId) {
+      if (escape ? i >= area : tree[i] === this.treeId) {
         this.remainingExpansions -= limit - budget
         return this.backtrack(i)
       }
@@ -177,14 +177,14 @@ export class BranchSearch {
       const site = i % area
       for (let n = 0; n <= directions.length; n++) {
         const via = n === directions.length
-        if (via && viaCount[i] >= this.viaLimit) continue
+        if (via && !escape && viaCount[i] >= this.viaLimit) continue
         let j: number
         let cost: number
         if (via) {
           if (blocked[site + vias] || this.drills[site] === this.treeId)
             continue
           j = i < area ? i + area : i - area
-          cost = viaCost
+          cost = escape ? 0 : viaCost
         } else {
           j = i + directions[n]
           cost = n >= 4 ? DIAGONAL_COST : 1
@@ -220,7 +220,9 @@ export class BranchSearch {
         viaCount[j] = viaCount[i] + Number(via)
         const dx = Math.abs(grid.x(j) - targetX)
         const dy = Math.abs(grid.y(j) - targetY)
-        const estimate = Math.max(dx, dy) + 0.414213562 * Math.min(dx, dy)
+        const estimate = escape
+          ? 0
+          : Math.max(dx, dy) + 0.414213562 * Math.min(dx, dy)
         heap.push(j, cost, cost + this.heuristic * estimate)
       }
     }

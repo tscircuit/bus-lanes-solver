@@ -11,7 +11,7 @@ import { signalWidth } from "../repair-bus-dogbones"
 import { joinedSignalGeometryIsValid } from "../joined-signal-geometry"
 import type { SimpleRouteJson, Trace } from "../types"
 import { BoardGrid, MAX_GRID_CELLS } from "./board-grid"
-import { collectTrees, spanTree } from "./connection-trees"
+import { type BoardTrees, collectTrees, spanTree } from "./connection-trees"
 import { escapeInnerPads } from "./grid-escapes"
 import {
   negotiateBranches,
@@ -30,12 +30,7 @@ export function supportsGrid(
     minTraceWidth: step,
     defaultObstacleMargin: margin,
   } = input
-  if (
-    input.layerCount !== 2 ||
-    !input.buses?.length ||
-    input.pendingRoutingAccess?.length
-  )
-    return false
+  if (input.layerCount !== 2 || input.pendingRoutingAccess?.length) return false
   if (
     input.allowedLayers ||
     input.differentialPairs?.length ||
@@ -51,7 +46,7 @@ export function supportsGrid(
   )
     return false
   if (
-    input.buses.some(
+    input.buses?.some(
       (bus) => bus.allowedLayers || bus.preferredLayer || bus.preferredLayers,
     )
   )
@@ -63,17 +58,18 @@ export function supportsGrid(
   )
     return false
   if (
-    [
-      input.minTraceToPadEdgeClearance,
-      input.minViaEdgeToPadEdgeClearance,
-      input.minBoardEdgeClearance,
-    ].some((gap) => gap !== undefined && gap > margin)
+    [input.minTraceToPadEdgeClearance, input.minViaEdgeToPadEdgeClearance].some(
+      (gap) => gap !== undefined && gap > margin,
+    )
   )
     return false
   if (
     input.obstacles.some(
       (p) =>
-        p.type !== "rect" || p.shape || (p.ccwRotationDegrees ?? 0) % 90 !== 0,
+        (p.type !== "rect" && p.type !== "oval") ||
+        ((p.type === "oval" || p.shape === "circle") && p.width !== p.height) ||
+        (p.shape !== undefined && p.shape !== "circle") ||
+        (p.ccwRotationDegrees ?? 0) % 90 !== 0,
     )
   )
     return false
@@ -147,6 +143,7 @@ export function* routeBoardBranches(
     options.fanout === "none" ||
     options.goal === "connectivity" ||
     input.traces?.length ||
+    !input.buses?.length ||
     !supportsGrid(input)
   )
     return null
@@ -164,9 +161,41 @@ export function* routeBoardBranches(
     yield
   }
   if (!solver.solved) return null
+  const routing = routeConnectionTrees({ input, fixedTraces: solver.traces })
+  if (!routing) return null
+  return yield* routing
+}
+
+/** Route the open branches of each net. A supplied pad-to-pad trace is an
+ * existing edge of the tree, including when a different branch owns the net. */
+export function routeConnectionTrees({
+  input,
+  fixedTraces,
+}: {
+  input: SimpleRouteJson
+  fixedTraces: Trace[]
+}): Generator<void, Trace[] | null> | undefined {
+  if (!supportsGrid(input)) return
+  const remaining = new Set(
+    input.connections
+      .filter((c) => c.pointsToConnect.length === 2)
+      .map((c) => c.name),
+  )
+  for (const trace of fixedTraces) {
+    if (!trace.connection_name || !remaining.delete(trace.connection_name))
+      return
+  }
   const grid = new BoardGrid(input)
-  const board = collectTrees(grid, solver.traces.slice())
-  if (!board) return null
+  const board = collectTrees(grid, fixedTraces.slice())
+  if (!board) return
+  return routeBranches(grid, board)
+}
+
+function* routeBranches(
+  grid: BoardGrid,
+  board: BoardTrees,
+): Generator<void, Trace[] | null> {
+  const { input } = grid
   grid.reset(board.padOwners, false)
   reserveFixed(grid, board)
   const hasEscapes = escapeInnerPads(grid, board)

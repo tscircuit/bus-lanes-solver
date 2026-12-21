@@ -1,7 +1,8 @@
 import type { Point, SimpleRouteJson, Trace, Via, Wire } from "../types"
 import { pointSegmentDistanceToPoints } from "../geometry"
 
-export const MAX_GRID_CELLS = 1_000_000
+// One million cells at roughly 160 bytes per cell across the search planes.
+export const MAX_GRID_CELLS = 1024 * 1024
 
 export type Cell = number
 export type NetId = number
@@ -146,6 +147,7 @@ export class BoardGrid {
 
   reset(padOwners: NetId[], tight: boolean): void {
     const { step, width, height, area, clearance, diameter } = this
+    const edgeGap = Math.max(clearance, this.input.minBoardEdgeClearance ?? 0)
     this.blocked.fill(0)
     for (let i = 0; i < area; i++) {
       const edge =
@@ -155,29 +157,33 @@ export class BoardGrid {
           width - 1 - this.x(i),
           height - 1 - this.y(i),
         ) * step
-      if (edge < step / 2 + clearance - 1e-7)
+      if (edge < step / 2 + edgeGap - 1e-7)
         this.blocked[i] = this.blocked[i + area] = -1
-      if (edge < diameter / 2 + clearance - 1e-7)
-        this.blocked[i + this.vias] = -1
+      if (edge < diameter / 2 + edgeGap - 1e-7) this.blocked[i + this.vias] = -1
     }
     for (const [index, pad] of this.input.obstacles.entries()) {
       const rotate = Math.abs((pad.ccwRotationDegrees ?? 0) % 180) === 90
       const w = (rotate ? pad.height : pad.width) / 2
       const h = (rotate ? pad.width : pad.height) / 2
       const { x, y } = pad.center
+      const extra = pad.isNonPlatedHole
+        ? Math.max(0, (this.input.minTraceToHoleEdgeClearance ?? 0) - clearance)
+        : 0
       this.reserve(
         {
           low: { x: x - w, y: y - h },
           high: { x: x + w, y: y + h },
-          radius: 0,
+          radius: extra,
           top: pad.layers.includes("top"),
           bottom: pad.layers.includes("bottom"),
           owner: padOwners[index],
-          distance: (p) =>
-            Math.hypot(
+          distance: (p) => {
+            if (pad.shape === "circle") return Math.hypot(p.x - x, p.y - y) - w
+            return Math.hypot(
               Math.max(0, Math.abs(p.x - x) - w),
               Math.max(0, Math.abs(p.y - y) - h),
-            ),
+            )
+          },
         },
         tight && w === h && 2 * w < 2 * (diameter + clearance),
       )

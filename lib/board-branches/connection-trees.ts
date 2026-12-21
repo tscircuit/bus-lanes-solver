@@ -2,6 +2,8 @@ import type { Connection, ConnectionName, PcbPortId, Trace } from "../types"
 import type { BoardGrid, Cell, NetId } from "./board-grid"
 
 export interface Branch {
+  /** Reserve an exit to any free drill site, without committing a new trace. */
+  escape?: boolean
   siblingKeepout?: Cell[]
   start: Cell
   target: Cell
@@ -39,11 +41,16 @@ export function collectTrees(
   const padOwners: NetId[] = []
   const treeByName = new Map<ConnectionName, Tree>()
   const byPort = new Map<PcbPortId, Tree>()
-  const ports = new Set<PcbPortId>()
+  const ports = new Map<PcbPortId, Cell>()
   for (const c of grid.input.connections) {
     for (const p of c.pointsToConnect) {
       if (!p.pcb_port_id) return
-      ports.add(p.pcb_port_id)
+      // A net can list all of its pads as aliases. A specific terminal
+      // must still occupy the same cell in both the fixed and open paths.
+      const cell = grid.cell(p)
+      const previous = ports.get(p.pcb_port_id)
+      if (previous !== undefined && previous !== cell) return
+      ports.set(p.pcb_port_id, cell)
     }
   }
   for (const pad of grid.input.obstacles) {
