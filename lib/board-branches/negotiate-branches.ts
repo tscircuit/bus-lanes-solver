@@ -493,6 +493,8 @@ export function* negotiateSurface({
   return true
 }
 
+export const ARRAY_ACCESS_PASSES = 150
+
 // In a packed array the outer approaches and inner ball escapes compete
 // for the same narrow gaps. Move both, then retain only the bus approaches.
 export function* negotiateArrayAccess({
@@ -505,7 +507,7 @@ export function* negotiateArrayAccess({
   certify: boolean
 }): Generator<void, boolean> {
   const phase: Phase = {
-    passes: 150,
+    passes: ARRAY_ACCESS_PASSES,
     viaLimit: 0,
     heuristic: 1.5,
     history: 5,
@@ -529,8 +531,21 @@ export function* negotiateArrayAccess({
   search.closedSet = true
   search.history.fill(0)
   search.price.fill(1)
-  search.remainingExpansions = phase.passes * search.grid.area
-  if (!(yield* negotiate({ search, trees, phase }))) return false
+  search.finishing = false
+  if (!(yield* negotiate({ search, trees, phase }))) {
+    if (certify || !Number.isFinite(phase.sweep!.best)) return false
+    // A nearly clear fan can be trapped by the cost of its earlier
+    // crossings. Reprice the best paths once, keeping the same work limit.
+    search.occupancy.fill(0)
+    search.history.fill(0)
+    search.price.fill(1)
+    for (const tree of trees) {
+      search.mark(tree, 1)
+      tree.retry = false
+    }
+    phase.sweep!.best = Infinity
+    if (!(yield* negotiate({ search, trees, phase }))) return false
+  }
   if (certify) {
     search.history.fill(0)
     yield* shorten(search, trees)

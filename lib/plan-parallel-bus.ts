@@ -6,6 +6,7 @@ import { routeBallFold } from "./route-ball-fold"
 import { routeChannelBanks } from "./route-channel-banks"
 import { withCopper } from "./reconnect-bank"
 import { routeAdjacentEdges } from "./route-adjacent-edges"
+import { planArrayLanding } from "./plan-array-landing"
 import { planBank, spanPlan, spanPlans } from "./plan-bank"
 import { planChannel } from "./plan-channel"
 import { routePlannedRow } from "./route-planned-row"
@@ -128,7 +129,11 @@ function bankRequests(input: SimpleRouteJson): SimpleRouteJson[] | undefined {
  * bank discards the whole tentative plan, leaving the original input intact. */
 export function* planParallelBuses(
   input: SimpleRouteJson,
-): Generator<void, RepairedBusDogbones | undefined> {
+  { reserveAccess = false } = {},
+): Generator<
+  void,
+  (RepairedBusDogbones & { preservedSurfaceAccess?: boolean }) | undefined
+> {
   input = withGridMargin(input)
   const requests = bankRequests(input)
   if (!requests) return
@@ -142,6 +147,10 @@ export function* planParallelBuses(
       if (!bank) continue
       const plan = assembleBank({ input, bank, surface })
       if (plan) return plan
+    }
+    if (reserveAccess && surface === "top") {
+      const landing = yield* planArrayLanding(input)
+      if (landing) return { ...landing, preservedSurfaceAccess: true }
     }
     const plan = yield* planBank({ input })
     if (plan) return plan
