@@ -2,6 +2,7 @@ import { joinedSignalGeometryIsValid } from "../joined-signal-geometry"
 import type { SimpleRouteJson, Trace, Wire } from "../types"
 import { fixedCopper, VectorScene } from "../vector-scene"
 import { connectors } from "../vector-visibility"
+import type { BoardTrees } from "./connection-trees"
 
 // A grid walk can double back where two search fronts meet. Try the
 // existing octilinear connectors on one uninterrupted layer at a time.
@@ -41,10 +42,12 @@ export function shortenBranchBends({
   input,
   traces,
   fixedCount,
+  treeByName,
 }: {
   input: SimpleRouteJson
   traces: Trace[]
   fixedCount: number
+  treeByName: BoardTrees["treeByName"]
 }): void {
   for (let index = fixedCount; index < traces.length; index++) {
     const trace = traces[index]
@@ -53,7 +56,14 @@ export function shortenBranchBends({
       (c) => c.name === trace.connection_name,
     )
     if (!connection) continue
-    const copper = fixedCopper({ ...input, traces })
+    // Branch names can differ on one electrical tree. Keep the same
+    // ownership during bend cleanup as during the grid walk.
+    const owner = treeByName.get(connection.name)
+    if (!owner) continue
+    const others = traces.filter(
+      (t) => !t.connection_name || treeByName.get(t.connection_name) !== owner,
+    )
+    const copper = fixedCopper({ ...input, traces: others })
     const route: Trace["route"] = []
     let wires: Wire[] = []
     for (const p of [...trace.route, undefined]) {

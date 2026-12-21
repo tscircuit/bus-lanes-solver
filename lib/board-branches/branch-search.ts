@@ -88,13 +88,30 @@ export class BranchSearch {
     for (const cell of cells) this.tree[cell] = this.treeId
   }
 
-  mark(tree: Tree, change: number): void {
+  mark(tree: Tree, change: 1 | -1): void {
     const { area } = this.grid
+    // Record the whole tree's contribution at each sample when it moves.
+    // Overlapping clearances from sibling branches count as our own.
+    const measure = change === 1
+    if (measure) {
+      for (const route of tree.routes) {
+        const { samples } = route
+        route.ownOccupancy ??= new Int32Array(samples.length)
+        for (let i = 0; i < samples.length; i++)
+          route.ownOccupancy[i] = this.occupancy[samples[i]]
+      }
+    }
     for (const route of tree.routes) {
       for (const cell of route.samples) {
         for (const offset of this.offsets[Math.floor(cell / area)])
           this.occupancy[cell + offset] += change
       }
+    }
+    if (!measure) return
+    for (const { samples, ownOccupancy } of tree.routes) {
+      if (!ownOccupancy) throw new Error("Missing occupancy before marking")
+      for (let i = 0; i < samples.length; i++)
+        ownOccupancy[i] = this.occupancy[samples[i]] - ownOccupancy[i]
     }
   }
 

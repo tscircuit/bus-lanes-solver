@@ -1,6 +1,6 @@
 import type { Point, Trace, Wire } from "../types"
 import type { BoardGrid, Cell } from "./board-grid"
-import type { BoardTrees } from "./connection-trees"
+import type { BoardTrees, BranchRoute } from "./connection-trees"
 
 function trimToward(b: Wire, { a, trim }: { a: Wire; trim: number }): Wire {
   return {
@@ -58,6 +58,25 @@ function branchRoute(grid: BoardGrid, path: Cell[]): Trace["route"] {
   return route
 }
 
+// A branch with a single cell reached a terminal already on the tree.
+// Keep that terminal as an endpoint when removing collinear grid points.
+function* pathsBetweenTerminals(routes: BranchRoute[]): Generator<Cell[]> {
+  const reached = new Set<Cell>()
+  for (const { path } of routes) {
+    if (path.length === 1) reached.add(path[0])
+  }
+  for (const { path } of routes) {
+    if (path.length < 2) continue
+    let start = 0
+    for (let i = 1; reached.size && i < path.length - 1; i++) {
+      if (!reached.delete(path[i])) continue
+      yield path.slice(start, i + 1)
+      start = i
+    }
+    yield start ? path.slice(start) : path
+  }
+}
+
 export function branchTraces(
   grid: BoardGrid,
   board: BoardTrees,
@@ -65,8 +84,7 @@ export function branchTraces(
   const result = [...board.fixed]
   for (const tree of board.trees) {
     const junctions = new Map<Cell, Point>()
-    for (const { path } of tree.routes) {
-      if (path.length < 2) continue
+    for (const path of pathsBetweenTerminals(tree.routes)) {
       const connection = tree.terminals.get(path.at(-1)!)!
       const route = branchRoute(grid, path)
       const tap = junctions.get(path[0])

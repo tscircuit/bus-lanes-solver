@@ -225,6 +225,7 @@ function* routeBranches(
       input,
       traces: shorter,
       fixedCount: board.fixed.length,
+      treeByName: board.treeByName,
     })
   if (shorter && validateBoardBranches(input, shorter)) return shorter
   if (routed && validateBoardBranches(input, routed)) return routed
