@@ -1,0 +1,33 @@
+name: Inspect H616 on the CI runner
+on:
+  push:
+    branches:
+      - review/h616-surface-snapshots
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 480eb6922237196bea19b5570f8ebb1847b7e769
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install
+      - name: Render the completed routes
+        run: |
+          BUN_UPDATE_SNAPSHOTS=1 bun test --timeout 120000 ./tests/h616-eight-layer-staged-escape-sites.test.ts ./tests/h616-eight-layer-coupled-data-bytes.test.ts
+          git diff --stat
+      - name: Verify the generated snapshots are reproducible
+        run: bun test --timeout 120000 ./tests/h616-eight-layer-staged-escape-sites.test.ts ./tests/h616-eight-layer-coupled-data-bytes.test.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: h616-routed
+          path: |
+            tests/__snapshots__/h616-eight-layer-staged-escape-sites-pcb.snap.svg
+            tests/__snapshots__/h616-eight-layer-coupled-data-bytes-pcb.snap.svg
+          retention-days: 1
