@@ -1,6 +1,7 @@
 import { finishSurfaceTiming } from "./finish-surface-timing"
 import type { FlexibleSignalState } from "./flexible-signal-state"
 import { surfaceBusShortcutCandidates } from "./surface-bus-shortcuts"
+import { useThroughViaSpan } from "./use-through-via-span"
 import type { SimpleRouteJson, SolverOptions } from "./types"
 
 /** Target the precision of the paired reference where tuning space permits.
@@ -28,7 +29,10 @@ export function* finishJointSurfaceRoutes(
   if (!state.native.layerDepths) {
     return yield* finishSurfaceTiming(state, options, { preserveTiming: true })
   }
-  const outer = yield* surfaceBusShortcutCandidates(state, {
+  const direct = yield* surfaceBusShortcutCandidates(state, {
+    pass: "pad_layer",
+  })
+  const outer = yield* surfaceBusShortcutCandidates(direct.at(-1)!, {
     pass: "outer_layers",
     maxExpansions: 60000,
   })
@@ -37,9 +41,15 @@ export function* finishJointSurfaceRoutes(
   })
   const best = candidates.at(-1)!
   const native = preferredBusSkew(state.native)
-  const finished = yield* finishSurfaceTiming({ ...best, native }, options, {
+  const aligned = yield* useThroughViaSpan(best)
+  let finished = yield* finishSurfaceTiming({ ...aligned, native }, options, {
     preserveTiming: true,
   })
+  if (!finished && aligned !== best) {
+    finished = yield* finishSurfaceTiming({ ...best, native }, options, {
+      preserveTiming: true,
+    })
+  }
   if (!finished) {
     return yield* finishSurfaceTiming(state, options, { preserveTiming: true })
   }

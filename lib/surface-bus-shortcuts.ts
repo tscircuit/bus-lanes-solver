@@ -1,4 +1,9 @@
-import type { FlexibleSignalState } from "./flexible-signal-state"
+import { routeOnPadLayer } from "./route-on-pad-layer"
+import {
+  type FlexibleSignalState,
+  joinedSignalTraces,
+  replaceSignalCarrier,
+} from "./flexible-signal-state"
 import { traceLength } from "./trace-length"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
@@ -8,9 +13,9 @@ import {
   hasBusLengthConstraints,
 } from "./route-lengths"
 import { routeSurfaceBridgeOnCarriers } from "./route-surface-bridge-on-carriers"
-import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
+import type { ConnectionName, SimpleRouteJson, Trace } from "./types"
 
-type ShortcutPass = "matched" | "outer_layers" | "untimed"
+type ShortcutPass = "matched" | "outer_layers" | "untimed" | "pad_layer"
 
 interface ShortcutTarget {
   name: ConnectionName
@@ -34,6 +39,24 @@ function getProtectedNames(
     for (const name of bus.referenceConnectionNames ?? []) names.add(name)
   }
   return names
+}
+
+/** Reserve narrow pad channels for short local runs first. An unnamed
+ * neighbor of a bus is never a candidate for rerouting. */
+function padLayerTargets(
+  input: SimpleRouteJson,
+  joined: Trace[],
+  excluded: ReadonlySet<ConnectionName>,
+): ShortcutTarget[] {
+  const members = new Set(input.buses?.flatMap((bus) => bus.connectionNames))
+  const targets: ShortcutTarget[] = []
+  for (const trace of joined) {
+    const name = trace.connection_name
+    if (!name || !members.has(name) || excluded.has(name)) continue
+    if (!trace.route.some((point) => point.route_type === "via")) continue
+    targets.push({ name, totalLengthMm: traceLength(input, trace) })
+  }
+  return targets.sort((a, b) => a.totalLengthMm - b.totalLengthMm)
 }
 
 /** Only the longest member can lower a group's length target. In the outer
@@ -98,22 +121,21 @@ export function* surfaceBusShortcutCandidates(
   const candidates = [previous]
   const pass = options.pass ?? "matched"
   const excluded = getProtectedNames(previous.native, pass)
-  for (let attempt = 0; attempt < (options.maxAttempts ?? 6); attempt++) {
-    const carriers = [...state.retained, ...state.traces]
-    const joined = carriers.map((trace) =>
-      joinSignalEscapes(
-        trace,
-        state.escapes.filter(
-          (escape) => escape.connection_name === trace.connection_name,
-        ),
-      ),
-    )
-    const target = longestShortcutTarget({
-      input: state.native,
-      joined,
-      pass,
-      excluded,
-    })
+  const joined = joinedSignalTraces(state)
+  const direct =
+    pass === "pad_layer"
+      ? padLayerTargets(state.native, joined, excluded)
+      : undefined
+  const attempts = options.maxAttempts ?? direct?.length ?? 6
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const target = direct
+      ? direct[attempt]
+      : longestShortcutTarget({
+          input: state.native,
+          joined,
+          pass,
+          excluded,
+        })
     if (!target) break
     const name = target.name
     excluded.add(name)
@@ -150,14 +172,21 @@ export function* surfaceBusShortcutCandidates(
         searchPadding: 4,
       }),
     }
-    let replacement = yield* routeSurfaceBridgeOnCarriers({
-      input: local,
-      connection,
-      options: {
-        maxLength: nextCeiling,
-        ...search,
-      },
-    })
+    let replacement =
+      pass === "pad_layer"
+        ? yield* routeOnPadLayer({
+            input: local,
+            connection,
+            maxLength: oldLength,
+          })
+        : yield* routeSurfaceBridgeOnCarriers({
+            input: local,
+            connection,
+            options: {
+              maxLength: nextCeiling,
+              ...search,
+            },
+          })
     if (!replacement && nextCeiling < ceiling - 1e-6)
       replacement = yield* routeSurfaceBridgeOnCarriers({
         input: local,
@@ -170,41 +199,15 @@ export function* surfaceBusShortcutCandidates(
     if (!replacement) continue
     const improved = joinSignalEscapes(replacement.carrier, replacement.escapes)
     if (traceLength(state.native, improved) >= oldLength - 0.25 + 1e-8) continue
-    const replace = (trace: (typeof carriers)[number]) =>
-      trace.connection_name === name ? replacement.carrier : trace
-    const retained = state.retained.map(replace)
-    const traces = state.traces.map(replace)
-    const escapes = [
-      ...state.escapes.filter((escape) => escape.connection_name !== name),
-      ...replacement.escapes,
-    ]
-    const byName = new Map(
-      [...retained, ...traces].map((trace) => [trace.connection_name, trace]),
-    )
-    state = {
-      ...state,
-      retained,
-      traces,
-      escapes,
-      pending: {
-        ...state.pending,
-        connections: state.pending.connections.map((candidate) => {
-          const trace = byName.get(candidate.name)
-          return trace
-            ? {
-                ...candidate,
-                pointsToConnect: [
-                  trace.route[0],
-                  trace.route.at(-1)!,
-                ] as Wire[],
-              }
-            : candidate
-        }),
-        traces: [...(state.native.traces ?? []), ...escapes, ...retained],
-      },
-    }
-    candidates.push(state)
+    joined[joined.indexOf(old)] = improved
+    state = replaceSignalCarrier({
+      state,
+      carrier: replacement.carrier,
+      approaches: replacement.escapes,
+    })
+    if (pass !== "pad_layer") candidates.push(state)
     yield
   }
+  if (pass === "pad_layer" && state !== previous) candidates.push(state)
   return candidates
 }

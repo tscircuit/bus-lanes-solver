@@ -1,3 +1,7 @@
+import {
+  effectiveCarrierLayers,
+  explicitlyAllowsCarrierLayer,
+} from "./effective-carrier-layers"
 import { traceLength } from "./trace-length"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { distance, length } from "./geometry"
@@ -35,7 +39,6 @@ export function* tuneGeneratedOrdinaryEscapes(
 > {
   const physical = getCopperLayerNames(input.layerCount)
   const surface = physical[0]
-  if (!input.allowedLayers?.includes(surface)) return null
   const carrierIds = new Set(carriers.map((t) => t.pcb_trace_id))
   const escapeIds = new Set(generatedEscapes.map((t) => t.pcb_trace_id))
   if (escapeIds.size !== generatedEscapes.length)
@@ -87,6 +90,10 @@ export function* tuneGeneratedOrdinaryEscapes(
     const name = carrier.connection_name!
     const originalConnection = input.connections.find((c) => c.name === name)
     if (!originalConnection) continue
+    if (!explicitlyAllowsCarrierLayer(input, originalConnection, surface))
+      continue
+    if (!effectiveCarrierLayers(input, originalConnection).includes(surface))
+      continue
     const maxLength = Math.min(
       Infinity,
       ...(input.buses ?? [])
