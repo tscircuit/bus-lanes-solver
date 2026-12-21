@@ -1,3 +1,5 @@
+import { length } from "./geometry"
+import { refineMatchedPairs } from "./refine-matched-pairs"
 import { finishJointSurfaceRoutes } from "./finish-joint-surface-routes"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { finishSurfaceTiming } from "./finish-surface-timing"
@@ -229,6 +231,10 @@ export function* routeMatchedSurfaceChannels({
 }): Generator<void, FlexibleSignalState | null> {
   if (
     !native.layerDepths ||
+    !native.connections.length ||
+    native.buses?.some(
+      (bus) => bus.preferredLayer || bus.preferredLayers?.length,
+    ) ||
     native.traces?.length ||
     native.allowBlindAndBuriedVias ||
     !seed.retained.length
@@ -291,7 +297,13 @@ export function* routeMatchedSurfaceChannels({
   if (!initial) return null
   const matched = yield* finishJointSurfaceRoutes(initial, options)
   if (!matched) return null
-  return yield* refineControls(matched, options)
+  const balanced = yield* refineMatchedPairs({
+    state: matched,
+    options,
+    pass: "balance",
+  })
+  const refined = yield* refineControls(balanced, options)
+  return yield* refineMatchedPairs({ state: refined, options, pass: "trim" })
 }
 
 function* routeChannels({
@@ -299,11 +311,13 @@ function* routeChannels({
   references,
   connections,
   windows,
+  innerLayer,
 }: {
   native: SimpleRouteJson
   references: FlexibleSignalState
   connections: Connection[]
   windows: Map<ConnectionName, Window>
+  innerLayer?: string
 }): Generator<void, FlexibleSignalState | null> {
   const surface = native.connections[0].pointsToConnect[0].layer
   const input = { ...native, traces: joinedSignalTraces(references) }
@@ -321,11 +335,12 @@ function* routeChannels({
       const carriers = grid.layers
         .map((_, i) => i)
         .filter((i) => i > 0 && allowed.includes(grid.layers[i]))
+        .filter((i) => !innerLayer || i === 1 || grid.layers[i] === innerLayer)
       return {
         connection,
         carriers,
         allowDirect: allowed.includes(surface),
-        maxLength: Math.ceil(longest * 1.5),
+        maxLength: longest * 1.5,
       }
     }
     const target = window.reference - window.skew / 3
@@ -353,7 +368,8 @@ function* routeChannels({
 
 /** A control can inherit a costly detour around a data route that later
  * moves during length matching. Reopen only the untimed controls and
- * keep the first valid board if the second pass cannot reduce transitions. */
+ * try to keep them on the surfaces plus the deepest inner layer already in
+ * use. This reduces unused through-hole barrel without claiming another plane. */
 function* refineControls(
   matched: FlexibleSignalState,
   options: SolverOptions,
@@ -363,7 +379,8 @@ function* refineControls(
     native.differentialPairs?.flatMap((pair) => pair.connectionNames),
   )
   for (const bus of native.buses ?? []) {
-    if (!hasBusLengthConstraints(bus)) continue
+    if (!hasBusLengthConstraints(bus) && !bus.lengthMatchingPaths?.length)
+      continue
     for (const name of bus.connectionNames) protectedNames.add(name)
     for (const name of bus.referenceConnectionNames ?? [])
       protectedNames.add(name)
@@ -380,35 +397,52 @@ function* refineControls(
   }
   const previous = controlCosts(matched)
   if (!previous.inner) return matched
+  const surface = connections[0].pointsToConnect[0].layer
+  const depth = (toLayer: string) =>
+    viaTravel({ input: native, fromLayer: surface, toLayer })
+  const [innerLayer] = [...previous.layers].sort((a, b) => depth(b) - depth(a))
   const candidate = yield* routeChannels({
     native,
     references,
     connections,
     windows: new Map(),
+    innerLayer,
   })
   if (!candidate) return matched
-  const next = controlCosts(candidate)
-  if (next.inner >= previous.inner || next.vias > previous.vias) return matched
   const validated = yield* finishSurfaceTiming(candidate, options, {
     preserveTiming: true,
   })
-  return validated ?? matched
+  if (!validated) return matched
+  const next = controlCosts(validated)
+  if (
+    next.inner >= previous.inner ||
+    next.vias > previous.vias ||
+    next.wire > previous.wire
+  )
+    return matched
+  return validated
 }
 
 function controlCosts(state: FlexibleSignalState): {
   inner: number
   vias: number
+  layers: Set<string>
+  wire: number
 } {
   let inner = 0
   let vias = 0
+  let wire = 0
+  const layers = new Set<string>()
   for (const trace of joinedSignalTraces(state)) {
-    if (
-      trace.route.some(
-        (p) => p.route_type === "wire" && p.layer.startsWith("inner"),
-      )
+    wire += length(trace.route)
+    const carrier = trace.route.find(
+      (p) => p.route_type === "wire" && p.layer.startsWith("inner"),
     )
+    if (carrier?.route_type === "wire") {
       inner++
+      layers.add(carrier.layer)
+    }
     for (const p of trace.route) if (p.route_type === "via") vias++
   }
-  return { inner, vias }
+  return { inner, vias, layers, wire }
 }

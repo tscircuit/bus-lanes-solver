@@ -246,21 +246,13 @@ export function* finishSurfaceTiming(
       }
     }
     if (!accepted()) return null
-    const validator = BusLanesSolver.forValidation(
-      prepared.input,
-      prepared.traces,
+    const valid = yield* validateSurfaceTiming({
+      input: prepared.input,
+      traces: prepared.traces,
       options,
-    )
-    try {
-      let steps = 0
-      while (!validator.solved && !validator.failed && steps++ < maxSteps) {
-        validator.step()
-        yield
-      }
-      if (!validator.solved) return null
-    } finally {
-      if (!validator.solved && !validator.failed) validator.tryFinalAcceptance()
-    }
+      maxSteps,
+    })
+    if (!valid) return null
     return {
       native,
       pending: prepared.input,
@@ -277,6 +269,22 @@ export function* finishSurfaceTiming(
   }
 }
 
+export function* validateSurfaceTiming({
+  input,
+  traces,
+  options,
+  maxSteps = 200000,
+}: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  options: SolverOptions
+  maxSteps?: number
+}): Generator<void, boolean> {
+  const validator = BusLanesSolver.forValidation(input, traces, options)
+  const result = yield* runSurfaceSolver(validator, maxSteps)
+  return result !== null
+}
+
 function* solveRefinement(
   input: SimpleRouteJson,
   traces: Trace[],
@@ -284,6 +292,13 @@ function* solveRefinement(
   maxSteps: number,
 ): Generator<void, Trace[] | null> {
   const solver = BusLanesSolver.forRefinement(input, traces, options)
+  return yield* runSurfaceSolver(solver, maxSteps)
+}
+
+function* runSurfaceSolver(
+  solver: BusLanesSolver,
+  maxSteps: number,
+): Generator<void, Trace[] | null> {
   try {
     let steps = 0
     while (!solver.solved && !solver.failed && steps++ < maxSteps) {
