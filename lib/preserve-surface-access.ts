@@ -1,4 +1,4 @@
-import { BoardGrid } from "./board-branches/board-grid"
+import { BoardGrid, type Cell } from "./board-branches/board-grid"
 import { BranchSearch } from "./board-branches/branch-search"
 import type { Tree } from "./board-branches/connection-trees"
 import { negotiateSurface } from "./board-branches/negotiate-branches"
@@ -52,17 +52,17 @@ export function* preserveSurfaceAccess(
     grid.reserveTrace(trace, contacts.owner(trace))
   const carriers = grid.blocked.slice()
   const context = { input, plan, grid, contacts, carriers }
-  if (!(yield* planAccess({ ...context, windows: [] }))) return false
+  const padsAccessible = yield* planAccess({ ...context, windows: [] })
 
-  // The carrier never moved. Check for packages still covered on the
-  // opposite layer after opening the individually trapped pads.
+  // A covered package can need a shared exit even when the individual
+  // pad search could not open one. Keep its carrier and drills fixed.
   grid.blocked.set(carriers)
   const windows = surfaceAccessWindows({
     grid,
     pending: new Set(contacts.pending.map((p) => p.start)),
     traces: plan.escapes,
   })
-  if (!windows.length) return true
+  if (!windows.length) return padsAccessible
   grid.relaxedPads = true
   grid.reset(contacts.padOwners, true)
   for (const trace of plan.traces)
@@ -84,13 +84,37 @@ interface AccessContext {
 }
 
 function* planAccess(context: AccessContext): Generator<void, boolean> {
+  const { plan, grid, contacts, carriers } = context
+  const { pending, owner } = contacts
+  const reopened = new Set<Cell>()
+  let { windows } = context
+
+  // A long approach can seal a different package well outside the repair
+  // window. Recheck the whole surface, but never chase a cycle of blocked pads.
+  while (true) {
+    grid.blocked.set(carriers)
+    for (const trace of plan.escapes) grid.reserveTrace(trace, owner(trace))
+    const steps = pending.map((pad) => exitSteps(grid, pad))
+    const trapped = pending.filter((_, i) => !Number.isFinite(steps[i]))
+    if (!trapped.length && !windows.length) return true
+    if (trapped.some(({ start }) => reopened.has(start))) return false
+    for (const { start } of trapped) reopened.add(start)
+    if (!(yield* openPads({ ...context, windows, steps, trapped })))
+      return false
+    windows = []
+  }
+}
+
+function* openPads({
+  steps,
+  trapped,
+  ...context
+}: AccessContext & { steps: number[]; trapped: Contact[] }): Generator<
+  void,
+  boolean
+> {
   const { input, plan, grid, contacts, carriers, windows } = context
   const { pending, owner } = contacts
-  for (const trace of plan.escapes) grid.reserveTrace(trace, owner(trace))
-  const steps = pending.map((pad) => exitSteps(grid, pad))
-  const trapped = pending.filter((_, i) => !Number.isFinite(steps[i]))
-  if (!trapped.length && !windows.length) return true
-
   const trappedCells = new Set(trapped.map((t) => t.start))
   const ball = input.obstacles.find(
     (p) =>

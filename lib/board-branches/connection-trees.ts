@@ -142,12 +142,25 @@ function connectedCells(
   return cells
 }
 
+// If several fixed branches belong to one net, start with its first
+// declared fixed pad. Bus placement order can change with congestion and
+// should not decide which disconnected part of the net grows first.
+function firstTerminal(tree: Tree, grid: BoardGrid): Cell {
+  const [first, connection] = tree.terminals.entries().next().value!
+  if (!tree.fixed.has(first) || tree.fixed.size <= 2) return first
+  for (const pad of connection.pointsToConnect) {
+    const cell = grid.cell(pad)
+    if (tree.fixed.has(cell)) return cell
+  }
+  return first
+}
+
 // Prim order gives the search a nearby target. It may stop at any point
 // on the live tree. Crossing a completed bus also connects its other end.
 export function spanTree(tree: Tree, grid: BoardGrid): void {
   const remaining = new Set(tree.terminals.keys())
   const state = { remaining, fixed: tree.fixed, viaTaps: tree.viaTaps }
-  tree.seed = connectedCells(remaining.values().next().value!, state)
+  tree.seed = connectedCells(firstTerminal(tree, grid), state)
   let added = tree.seed
   const nearest = new Map<Cell, { distance: number; target: Cell }>()
   while (remaining.size) {
