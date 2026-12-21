@@ -64,6 +64,25 @@ export function carrierCompactionView({
     carriers.map((trace) => [trace.connection_name, trace]),
   )
   if (input.connections.some((c) => !byName.has(c.name))) return null
+  // Fixed pieces need distinct IDs from the carrier and from each other.
+  const fixed = [...(input.traces ?? [])]
+  for (const [index, trace] of traces.entries()) {
+    const { start, end } = runs[index]
+    if (start > 0) {
+      fixed.push({
+        ...trace,
+        pcb_trace_id: `prefix_${trace.pcb_trace_id}`,
+        route: trace.route.slice(0, start + 1),
+      })
+    }
+    if (end < trace.route.length - 1) {
+      fixed.push({
+        ...trace,
+        pcb_trace_id: `suffix_${trace.pcb_trace_id}`,
+        route: trace.route.slice(end),
+      })
+    }
+  }
   const local: SimpleRouteJson = {
     ...input,
     connections: input.connections.map((c) => {
@@ -76,20 +95,7 @@ export function carrierCompactionView({
         ],
       }
     }),
-    traces: [
-      ...(input.traces ?? []),
-      ...traces.flatMap((trace, i) => {
-        const { start, end } = runs[i]
-        return [
-          ...(start
-            ? [{ ...trace, route: trace.route.slice(0, start + 1) }]
-            : []),
-          ...(end < trace.route.length - 1
-            ? [{ ...trace, route: trace.route.slice(end) }]
-            : []),
-        ]
-      }),
-    ],
+    traces: fixed,
   }
   return {
     input: local,

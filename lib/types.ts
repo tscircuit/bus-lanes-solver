@@ -115,6 +115,7 @@ export interface SimpleRouteJson {
   minTraceToPadEdgeClearance?: number
   minTraceToHoleEdgeClearance?: number
   minViaEdgeToPadEdgeClearance?: number
+  minPadEdgeToPadEdgeClearance?: number
   minBoardEdgeClearance?: number
   outline?: Point[]
   differentialPairs?: Array<{

@@ -1,3 +1,6 @@
+import { branchAccess, type BranchAccess } from "./branch-access"
+import { planPairTransitions } from "./plan-pair-transitions"
+import { rawChannelTrace } from "@tscircuit/solver-utils/connection-tree-routing/internals"
 import { length } from "./geometry"
 import { refineMatchedPairs } from "./refine-matched-pairs"
 import { finishJointSurfaceRoutes } from "./finish-joint-surface-routes"
@@ -32,7 +35,6 @@ import type {
   Wire,
 } from "./types"
 import { fixedCopper } from "./vector-scene"
-import { connectors } from "./vector-visibility"
 
 interface Window {
   reference: number
@@ -117,59 +119,6 @@ function* reserveReferences({
     options,
     { preserveTiming: true },
   )
-}
-
-function rawChannelTrace({
-  input,
-  grid,
-  connection,
-  cells,
-}: {
-  input: SimpleRouteJson
-  grid: SurfaceChannelGrid
-  connection: Connection
-  cells: number[]
-}): Trace {
-  const { layers, area, width } = grid
-  const physical = getCopperLayerNames(input.layerCount)
-  const [start, end] = connection.pointsToConnect
-  const wire = (p: Point, layer: string): Wire => ({
-    x: p.x,
-    y: p.y,
-    layer,
-    route_type: "wire",
-    width,
-  })
-  const route: Trace["route"] = connectors(start, grid.point(cells[0]))[0].map(
-    (p) => wire(p, start.layer),
-  )
-  let layer = start.layer
-  for (let i = 1; i < cells.length; i++) {
-    const point = grid.point(cells[i])
-    const next = layers[Math.floor(cells[i] / area)]
-    if (next !== layer) {
-      route.push({
-        ...point,
-        route_type: "via",
-        from_layer: layer,
-        to_layer: next,
-        layers: physical,
-        via_diameter: grid.diameter,
-        via_hole_diameter: input.minViaHoleDiameter ?? 0.15,
-      })
-      layer = next
-    }
-    if (cells[i + 1] - cells[i] !== cells[i] - cells[i - 1])
-      route.push(wire(point, layer))
-  }
-  const tail = connectors(grid.point(cells.at(-1)!), end)[0]
-  for (const p of tail.slice(1)) route.push(wire(p, end.layer))
-  return {
-    type: "pcb_trace",
-    pcb_trace_id: connection.name,
-    connection_name: connection.name,
-    route,
-  }
 }
 
 function finishChannels({
@@ -306,29 +255,90 @@ export function* routeMatchedSurfaceChannels({
   return yield* refineMatchedPairs({ state: refined, options, pass: "trim" })
 }
 
+/** When only the pairs need length matching the whole channel field is
+ * available for negotiation. Match the resulting spans in finishSurfaceTiming. */
+export function* routeArrayChannels(
+  native: SimpleRouteJson,
+): Generator<void, FlexibleSignalState | null> {
+  if (
+    native.traces?.length ||
+    native.layerCount !== 2 ||
+    native.allowBlindAndBuriedVias ||
+    !native.differentialPairs?.length ||
+    native.buses?.some(
+      (bus) =>
+        hasBusLengthConstraints(bus) ||
+        bus.preferredLayer ||
+        bus.preferredLayers?.length,
+    )
+  )
+    return null
+  const surface = native.connections[0]?.pointsToConnect[0]?.layer
+  if (!surface) return null
+  const access = branchAccess({
+    input: native,
+    connections: native.connections,
+    references: [],
+    width: native.minTraceWidth,
+  }).filter(
+    ({ connection, reservation }) =>
+      !reservation ||
+      (connection.pointsToConnect.length === 2 &&
+        connection.pointsToConnect.every((pad) => pad.layer === surface)),
+  )
+
+  return yield* routeChannels({
+    native,
+    references: {
+      native,
+      pending: native,
+      retained: [],
+      traces: [],
+      escapes: [],
+    },
+    connections: access.map(({ connection }) => connection),
+    access,
+    windows: new Map(),
+  })
+}
+
 function* routeChannels({
   native,
   references,
   connections,
   windows,
   innerLayer,
+  access,
 }: {
   native: SimpleRouteJson
   references: FlexibleSignalState
   connections: Connection[]
   windows: Map<ConnectionName, Window>
   innerLayer?: string
+  access?: BranchAccess[]
 }): Generator<void, FlexibleSignalState | null> {
   const surface = native.connections[0].pointsToConnect[0].layer
   const input = { ...native, traces: joinedSignalTraces(references) }
-  const grid = buildSurfaceChannelGrid({ input, connections })
+  const grid = buildSurfaceChannelGrid({
+    input,
+    connections,
+    alignLaunches: !!access,
+  })
   if (!grid) return null
   const longest = Math.max(
     ...connections.map((c) =>
       octileDistance(c.pointsToConnect[0], c.pointsToConnect[1]),
     ),
   )
-  const channels: Channel[] = connections.map((connection) => {
+  const channels: Channel[] = connections.map((connection, index) => {
+    // A later non-bus request may use the pad layer without a bus carrier.
+    if (index >= native.connections.length)
+      return {
+        connection,
+        carriers: [1],
+        allowDirect: true,
+        maxLength: longest * 1.5,
+      }
     const window = windows.get(connection.name)
     if (!window) {
       const allowed = signalLayers(native, connection)
@@ -352,8 +362,37 @@ function* routeChannels({
       timing: { target, slack: 0.75 * window.budget },
     }
   })
-  const paths = yield* negotiateSurfaceChannels({ grid, channels })
+  if (access) {
+    for (const [index, channel] of channels.entries()) {
+      channel.pending = access[index].pending
+    }
+    planPairTransitions({
+      pairs: native.differentialPairs,
+      channels,
+      layers: grid.layers,
+    })
+  }
+  const paths = yield* negotiateSurfaceChannels({
+    grid,
+    channels,
+    dense: !!access,
+  })
   if (!paths) return null
+  // Reserve the corridor during both smoothing and pair tuning. Remove
+  // provisional paths before joining any of the requested bus lanes.
+  const planned = channels.splice(native.connections.length)
+  if (planned.length) {
+    const reservations = planned.map(({ connection }, i) =>
+      rawChannelTrace({
+        input,
+        connection,
+        grid,
+        cells: paths[native.connections.length + i].cells,
+      }),
+    )
+    input.traces.push(...reservations)
+    native = { ...native, traces: reservations }
+  }
   const state = finishChannels({
     native,
     input,

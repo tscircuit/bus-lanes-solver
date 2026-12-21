@@ -1,3 +1,4 @@
+import { routeBranchChannels } from "./route-branch-channels"
 import { routeBoardBranches } from "./board-branches/route-board-branches"
 import { carrierCompactionView } from "./carrier-compaction-view"
 import { finishSurfaceTiming } from "./finish-surface-timing"
@@ -35,16 +36,22 @@ type CopperLayer = Terminal["layer"]
  * Keep separate two-terminal banks intact on mixed boards. For branched
  * buses retain the sequential strategy and its shared fanout retry.
  * Supplied copper stays immutable. */
-export function* routeMultiTerminalBuses(
-  input: SimpleRouteJson,
-  options: BusLanesPipelineOptions,
-): Generator<void, Trace[] | null> {
+export function* routeMultiTerminalBuses({
+  input,
+  options,
+  supplied,
+}: {
+  input: SimpleRouteJson
+  options: BusLanesPipelineOptions
+  supplied: SimpleRouteJson
+}): Generator<void, Trace[] | null> {
   const branches = yield* routeBoardBranches(input, options)
   if (branches) return branches
   const sequential = yield* routeMultiTerminalBusesAttempt({
     input,
     options,
     prepareTogether: false,
+    supplied,
   })
   if (sequential) return sequential
   return yield* routeMultiTerminalBusesAttempt({
@@ -60,9 +67,11 @@ function* routeMultiTerminalBusesAttempt({
   input,
   options,
   prepareTogether,
+  supplied,
 }: {
   input: SimpleRouteJson
   options: BusLanesPipelineOptions
+  supplied?: SimpleRouteJson
   prepareTogether: boolean
 }): Generator<void, Trace[] | null> {
   const branchedNames = new Set(
@@ -283,6 +292,14 @@ function* routeMultiTerminalBusesAttempt({
         differentialPairs: input.differentialPairs?.filter((pair) =>
           pair.connectionNames.every((name) => names.has(name)),
         ),
+      }
+      if (terminalIndex === 1 && !prepareTogether && !prepared.escapes.length) {
+        const result = yield* routeBranchChannels({
+          input: supplied ?? input,
+          request,
+          options,
+        })
+        if (result) return result
       }
       const solver = new BusLanesPipelineSolver(request, options)
       while (!solver.solved && !solver.failed) {

@@ -735,10 +735,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
         (connection) => connection.pointsToConnect.length > 2,
       )
     ) {
-      this.nativeSingleCarrier = routeMultiTerminalBuses(
-        this.routingInput,
-        this.options,
-      )
+      this.nativeSingleCarrier = routeMultiTerminalBuses({
+        input: this.routingInput,
+        options: this.options,
+        supplied: this.suppliedInput,
+      })
       this.phase = "route_multi_terminal_buses"
     } else if (options.goal === "connectivity") {
       if (options.fanout === "none")
@@ -1255,13 +1256,14 @@ export class BusLanesPipelineSolver extends BaseSolver {
       canRouteOnPadLayers(this.routingInput) &&
       (!independentGroups || this.canNegotiateGeneratedSites)
     ) {
-      this.sharedPackages = routeFreshSurfaceBuses(
-        this.routingInput,
-        laneInput,
-        this.escapes,
+      this.sharedPackages = routeFreshSurfaceBuses({
+        native: this.routingInput,
+        allocation: laneInput,
+        originalEscapes: this.escapes,
         terminalLayers,
-        this.childOptions(),
-      )
+        options: this.childOptions(),
+        supplied: this.suppliedInput,
+      })
       return
     }
     const busNames = new Set(laneInput.buses?.flatMap((b) => b.connectionNames))
