@@ -11,7 +11,7 @@ export function* ordinaryRunCandidates(
   a: Point,
   b: Point,
   original: Point[] = [],
-) {
+): Generator<Point[]> {
   const dx = b.x - a.x,
     dy = b.y - a.y
   const x = Math.abs(dx),
