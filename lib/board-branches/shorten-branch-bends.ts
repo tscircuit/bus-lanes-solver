@@ -19,7 +19,7 @@ function reconnectRun({
 }): Wire[] {
   if (joinedSignalGeometryIsValid({ input, trace: { ...trace, route: wires } }))
     return wires
-  for (let span = wires.length - 1; span >= 2; span--) {
+  for (let span = wires.length - 1; span >= 1; span--) {
     for (let i = 0; i + span < wires.length; i++) {
       const a = wires[i],
         b = wires[i + span]
@@ -71,7 +71,9 @@ export function shortenBranchBends({
         wires.push(p)
         continue
       }
-      if (wires.length > 2) {
+      // A tap on a trimmed corner can leave just one off-axis segment
+      // before a via. Keep both endpoints and reconnect it like any run.
+      if (wires.length >= 2) {
         const scene = new VectorScene(
           input,
           { ...connection, pointsToConnect: wires },

@@ -14,7 +14,10 @@ function trimToward(b: Wire, { a, trim }: { a: Wire; trim: number }): Wire {
 // copper. Only new branch segments are adjusted, never bus or via positions.
 function chamfer(
   route: Trace["route"],
-  { grid, junctions }: { grid: BoardGrid; junctions: Map<Cell, Point> },
+  {
+    grid,
+    junctions,
+  }: { grid: BoardGrid; junctions: Map<Cell, [Point, Point]> },
 ): void {
   for (let i = 1; i < route.length - 1; i++) {
     const a = route[i - 1],
@@ -39,12 +42,30 @@ function chamfer(
     route.splice(i, 1, first, second)
     // A later branch can land on this bend. Keep its centerline on the
     // new copper even when the old corner is within one trace width.
-    junctions.set(grid.cell(b), {
-      x: (first.x + second.x) / 2,
-      y: (first.y + second.y) / 2,
-    })
+    junctions.set(grid.cell(b), [first, second])
     i++
   }
+}
+
+// A branch continuing either leg meets its trimmed end. Moving that
+// tap to the midpoint would change the heading of the new branch.
+function tapOnChamfer({
+  start,
+  next,
+  cut,
+}: {
+  start: Point
+  next: Point
+  cut: [Point, Point]
+}): Point {
+  const dx = next.x - start.x
+  const dy = next.y - start.y
+  for (const p of cut) {
+    const cross = dx * (p.y - start.y) - dy * (p.x - start.x)
+    if (Math.abs(cross) < 1e-8) return p
+  }
+  const [a, b] = cut
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
 }
 
 function branchRoute(grid: BoardGrid, path: Cell[]): Trace["route"] {
@@ -83,14 +104,19 @@ export function branchTraces(
 ): Trace[] | null {
   const result = [...board.fixed]
   for (const tree of board.trees) {
-    const junctions = new Map<Cell, Point>()
+    const junctions = new Map<Cell, [Point, Point]>()
     for (const path of pathsBetweenTerminals(tree.routes)) {
       const connection = tree.terminals.get(path.at(-1)!)!
       const route = branchRoute(grid, path)
       const tap = junctions.get(path[0])
       if (tap) {
         if (route[1].route_type === "via") return null
-        Object.assign(route[0], tap)
+        const { x, y } = tapOnChamfer({
+          start: route[0],
+          next: route[1],
+          cut: tap,
+        })
+        Object.assign(route[0], { x, y })
       }
       chamfer(route, { grid, junctions })
       result.push({
