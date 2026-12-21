@@ -224,7 +224,7 @@ export class BranchSearch {
       const i = heap.id
       const closed = stamp > 0 ? stamp + 1 : stamp - 1
       if (this.closedSet) seen[i] = closed
-      if (stamp > 0 && (seekDrill ? i >= area : tree[i] === this.treeId)) {
+      if (stamp > 0 && ((seekDrill && i >= area) || tree[i] === this.treeId)) {
         this.remainingExpansions -= limit - budget
         return this.backtrack(i)
       }

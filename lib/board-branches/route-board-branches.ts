@@ -13,6 +13,7 @@ import type { SimpleRouteJson, Trace } from "../types"
 import { BoardGrid, MAX_GRID_CELLS } from "./board-grid"
 import { branchTraces } from "./branch-traces"
 import { type BoardTrees, collectTrees, spanTree } from "./connection-trees"
+import { needsFinerEscapes, reserveForcedExits } from "./forced-grid-exits"
 import { escapeInnerPads } from "./grid-escapes"
 import {
   negotiateBranches,
@@ -199,7 +200,18 @@ function* routeBranches(
   const { input } = grid
   grid.reset(board.padOwners, false)
   reserveFixed(grid, board)
-  const hasEscapes = escapeInnerPads(grid, board)
+  if (!input.buses?.length && needsFinerEscapes(grid, board)) {
+    grid = new BoardGrid(input, { subdivide: true })
+    const finer = collectTrees(grid, board.fixed)
+    if (!finer) return null
+    board = finer
+    grid.exactWireGap = true
+    grid.relaxedPads = true
+    grid.reset(board.padOwners, true)
+    reserveFixed(grid, board)
+    reserveForcedExits(grid, board)
+  }
+  const hasEscapes = !grid.exactWireGap && escapeInnerPads(grid, board)
   board.trees = board.trees.filter((tree) => tree.terminals.size > 1)
   for (const tree of board.trees) spanTree(tree, grid)
   board.trees.sort((a, b) => b.branches.length - a.branches.length)
