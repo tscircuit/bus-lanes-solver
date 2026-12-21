@@ -67,6 +67,11 @@ test("a timed lane crosses a direct control with one launch and one landing", ()
       layer === "top" ? "bottom" : "top",
       layer,
     ])
+    for (let i = 1; i < data.cells.length; i++) {
+      if (layers[i] === layers[i - 1]) continue
+      // The layer change must drill straight through at the same XY.
+      expect(data.cells[i] % grid.area).toBe(data.cells[i - 1] % grid.area)
+    }
     expect(control.cells.every((cell) => cell < grid.area)).toBe(true)
     grid.mark(data, -1)
     expect(grid.conflicts(data)).toBe(0)
