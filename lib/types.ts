@@ -39,9 +39,9 @@ export interface Bus {
   busId: string
   name?: string
   connectionNames: string[]
-  /** Maximum total planar copper per member, including supplied fanouts, in mm. */
+  /** Maximum total copper per member, including supplied fanouts, in mm. */
   maxLength?: number
-  /** Minimum total planar copper per member, including supplied fanouts, in mm. */
+  /** Minimum total copper per member, including supplied fanouts, in mm. */
   minLength?: number
   maxLengthSkew?: number
   /** Measure skew as a range (default) or maximum deviation from the mean. */
@@ -95,6 +95,8 @@ export type PcbTraceId = Trace["pcb_trace_id"]
 
 export interface SimpleRouteJson {
   layerCount: number
+  /** Copper center depth in mm from the top. Omit to measure planar length only. */
+  layerDepths?: Record<string, number>
   /** Allowed signal carrier layers; fixed copper and pad dogbones may use other physical layers. */
   allowedLayers?: string[]
   minTraceWidth: number

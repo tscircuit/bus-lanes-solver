@@ -1,0 +1,67 @@
+import { expect, test } from "bun:test"
+import { busLengthReports, type SimpleRouteJson, type Trace } from "../lib"
+import { minimumLengthTargets } from "../lib/route-lengths"
+
+test("the shorter lane compensates for the other lane's two transitions", () => {
+  const input: SimpleRouteJson = {
+    bounds: { minX: -1, minY: -1, maxX: 12, maxY: 5 },
+    layerCount: 4,
+    layerDepths: { top: 0, inner1: 0.12, inner2: 1.38, bottom: 1.5 },
+    minTraceWidth: 0.1,
+    obstacles: [],
+    connections: ["DQ", "DQS"].map((name, y) => ({
+      name,
+      pointsToConnect: [
+        { x: 0, y, layer: "top" },
+        { x: 10, y, layer: "top" },
+      ],
+    })),
+    buses: [
+      { busId: "data", connectionNames: ["DQ", "DQS"], maxLengthSkew: 0.25 },
+    ],
+  }
+  const traces: Trace[] = [
+    {
+      type: "pcb_trace",
+      pcb_trace_id: "data",
+      connection_name: "DQ",
+      route: [
+        { route_type: "wire", x: 0, y: 0, layer: "top", width: 0.1 },
+        { route_type: "wire", x: 10, y: 0, layer: "top", width: 0.1 },
+      ],
+    },
+    {
+      type: "pcb_trace",
+      pcb_trace_id: "strobe",
+      connection_name: "DQS",
+      route: [
+        { route_type: "wire", x: 0, y: 1, layer: "top", width: 0.1 },
+        { route_type: "wire", x: 1, y: 1, layer: "top", width: 0.1 },
+        {
+          route_type: "via",
+          x: 1,
+          y: 1,
+          from_layer: "top",
+          to_layer: "inner2",
+        },
+        { route_type: "wire", x: 1, y: 1, layer: "inner2", width: 0.1 },
+        { route_type: "wire", x: 9, y: 1, layer: "inner2", width: 0.1 },
+        {
+          route_type: "via",
+          x: 9,
+          y: 1,
+          from_layer: "inner2",
+          to_layer: "top",
+        },
+        { route_type: "wire", x: 9, y: 1, layer: "top", width: 0.1 },
+        { route_type: "wire", x: 10, y: 1, layer: "top", width: 0.1 },
+      ],
+    },
+  ]
+  const [report] = busLengthReports(input, traces)
+  expect(report.matched).toBe(false)
+  expect(report.skewMm).toBeCloseTo(2.76, 8)
+  expect(minimumLengthTargets(input, traces).get("DQ")).toBeCloseTo(12.51, 8)
+  const planar = { ...input, layerDepths: undefined }
+  expect(busLengthReports(planar, traces)[0].skewMm).toBe(0)
+})
