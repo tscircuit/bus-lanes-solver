@@ -368,6 +368,8 @@ export function* negotiateBranches({
   // Cap the first forward pass over fixed copper at one board walk.
   // Repeatedly expanding the same large pocket calls for two fronts.
   const fixedBoard = search.closedSet && !hasEscapes
+  if (fixedBoard && grid.step < grid.input.minTraceWidth)
+    return yield* negotiateFixedBranches(grid, board)
   if (fixedBoard) search.remainingExpansions = grid.vias
   const phases = hasEscapes
     ? [gridSearch, gridRelease, resolve]
@@ -470,5 +472,50 @@ export function* negotiateSurface({
   search.remainingExpansions = Infinity
   search.history.fill(0)
   yield* shorten(search, trees)
+  return true
+}
+
+// In a packed array the outer approaches and inner ball escapes compete
+// for the same narrow gaps. Move both, then retain only the bus approaches.
+export function* negotiateArrayAccess({
+  search,
+  trees,
+  certify,
+}: {
+  search: BranchSearch
+  trees: Tree[]
+  certify: boolean
+}): Generator<void, boolean> {
+  const phase: Phase = {
+    passes: 150,
+    viaLimit: 0,
+    heuristic: 1.5,
+    history: 5,
+    initial: 20,
+    increase: 0.9,
+    spread: 0.07,
+    refresh: 13,
+    reach: 0.6,
+    push: 2.5,
+    ring: certify ? undefined : 2.5 * search.grid.step,
+    sweep: {
+      period: 7,
+      pressure: 0.06,
+      best: Infinity,
+      certify,
+      directionalCost: 0,
+      drillCost: 0,
+    },
+  }
+  if (!certify) trees.push(trees.shift()!)
+  search.closedSet = true
+  search.history.fill(0)
+  search.price.fill(1)
+  search.remainingExpansions = phase.passes * search.grid.area
+  if (!(yield* negotiate({ search, trees, phase }))) return false
+  if (certify) {
+    search.history.fill(0)
+    yield* shorten(search, trees)
+  }
   return true
 }
