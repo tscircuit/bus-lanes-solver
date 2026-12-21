@@ -240,6 +240,9 @@ export function* negotiateBranches({
   hasEscapes: boolean
 }): Generator<void, BranchSearch | null> {
   const search = new BranchSearch(grid)
+  // A fixed board can have a large unreachable region behind a via row.
+  // Expand each cell at most once for a given branch in this search.
+  search.closedSet = !grid.input.buses?.length
   const phases = hasEscapes
     ? [gridSearch, gridRelease, resolve]
     : [coarse, release, resolve]
