@@ -392,15 +392,15 @@ function* routeMultiTerminalBusesAttempt({
         ...trace,
         connection_name: namesByTraceId.get(trace.pcb_trace_id)!,
       }))
-    const view = carrierCompactionView(
-      {
+    const view = carrierCompactionView({
+      input: {
         ...input,
         connections,
         buses: routingBuses,
         traces: [...(input.traces ?? []), ...fixed],
       },
-      movable,
-    )
+      traces: movable,
+    })
     if (!view) throw Error("Completed branch carriers cannot be refined")
     const finished = yield* finishSurfaceTiming(
       {
