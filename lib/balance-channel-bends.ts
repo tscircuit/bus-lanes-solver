@@ -24,19 +24,21 @@ function clearRun(
 /** Slide one bevel between perpendicular arms toward the paired lane's length.
  * Extending both arms by d shortens their diagonal by sqrt(2) d. Preserve
  * the via plan, bend count and at least one trace width on each segment.
- * The input is a newly routed channel in board mm, before curve tuning. */
+ * On a tuned pair, move only straight segments outside the coupled trunk. */
 export function balanceChannelBends({
   input,
   connection,
   copper,
   route,
   reference,
+  approach,
 }: {
   input: SimpleRouteJson
   connection: Connection
   copper: Copper[]
   route: Trace["route"]
   reference: Trace
+  approach?: Pick<Trace, "coupledSection" | "curvedSegments">
 }): Trace["route"] {
   const vias = route.filter((p) => p.route_type === "via")
   const other = reference.route.filter((p) => p.route_type === "via")
@@ -50,10 +52,14 @@ export function balanceChannelBends({
   )
     return route
   const desired = (length(reference.route) - length(route)) / (2 - Math.SQRT2)
+  const curved = new Set(approach?.curvedSegments)
+  const section = approach?.coupledSection
   const scenes = new Map<Wire["layer"], VectorScene>()
   let result = route
   let best = 0
   for (let i = 0; i + 3 < route.length; i++) {
+    if (section && i < section[1] && i + 3 > section[0]) continue
+    if (curved.has(i + 1) || curved.has(i + 2) || curved.has(i + 3)) continue
     const [a, b, c, d] = route.slice(i, i + 4)
     if (
       a.route_type !== "wire" ||
@@ -76,7 +82,9 @@ export function balanceChannelBends({
 
     const longest = (distance(b, c) - width) / Math.SQRT2
     const shortest = width - Math.min(distance(a, b), distance(c, d))
-    if (shortest > 0 || longest < 0) continue
+    if (approach) {
+      if (desired < shortest || desired > longest) continue
+    } else if (shortest > 0 || longest < 0) continue
     const shift = Math.max(shortest, Math.min(longest, desired))
     if (Math.abs(shift) <= best) continue
     let scene = scenes.get(layer)
@@ -96,6 +104,7 @@ export function balanceChannelBends({
     ) {
       const first = { ...b, x: b.x + step * u.x, y: b.y + step * u.y }
       const last = { ...c, x: c.x + step * w.x, y: c.y + step * w.y }
+      if (step < shortest || step > longest) break
       if (!scene.pathVisible([a, first, last, d])) continue
       const candidate = route.with(i + 1, first).with(i + 2, last)
       if (!clearRun(candidate, i, scene.margin + width / 2)) continue

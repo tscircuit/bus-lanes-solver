@@ -1,3 +1,4 @@
+import { balancePairApproaches } from "./balance-pair-approaches"
 import { allocateSignalLayers } from "./allocate-signal-layers"
 import { busLaneViolation } from "./bus-lane-violation"
 import { preserveSurfaceAccess } from "./preserve-surface-access"
@@ -460,6 +461,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
           }
         }
       }
+      this.acceptedTraces = yield* balancePairApproaches({
+        input: this.routingInput,
+        traces: this.acceptedTraces!,
+        options: this.options,
+      })
     } finally {
       this.stats = {
         ...this.stats,
