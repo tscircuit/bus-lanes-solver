@@ -64,4 +64,20 @@ test("the shorter lane compensates for the other lane's two transitions", () => 
   expect(minimumLengthTargets(input, traces).get("DQ")).toBeCloseTo(12.51, 8)
   const planar = { ...input, layerDepths: undefined }
   expect(busLengthReports(planar, traces)[0].skewMm).toBe(0)
+
+  const estimated = { ...planar, estimatedViaLength: 1.6 }
+  // Two nominal vias differ by more than twice the tight skew limit.
+  // Keep the planar constraint when no length can satisfy both models.
+  expect(minimumLengthTargets(estimated, traces).get("DQ")).toBe(10)
+  const relaxed = {
+    ...estimated,
+    buses: input.buses?.map((bus) => ({ ...bus, maxLengthSkew: 2 })),
+  }
+  expect(minimumLengthTargets(relaxed, traces).get("DQ")).toBeCloseTo(11.2, 8)
+  expect(busLengthReports(relaxed, traces)[0].skewMm).toBe(0)
+  expect(
+    minimumLengthTargets({ ...input, estimatedViaLength: 1.6 }, traces).get(
+      "DQ",
+    ),
+  ).toBeCloseTo(12.51, 8)
 })
