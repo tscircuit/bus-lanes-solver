@@ -17,7 +17,13 @@ import { fixedRouteLength, minimumLengthTargets } from "./route-lengths"
 import { distance, length } from "./geometry"
 import { VectorScene, fixedCopper, routeCopper } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
-import type { SimpleRouteJson, Trace, Point, Wire } from "./types"
+import type {
+  ConnectionName,
+  SimpleRouteJson,
+  Trace,
+  Point,
+  Wire,
+} from "./types"
 
 interface SharedTuningCorridor {
   localToBoardTransform: Matrix
@@ -60,12 +66,41 @@ export function tuneCoupledLengths(
 ): Trace[] {
   // First fix pair skew without allowing the individual tuner into the corridor.
   const pairedInput = { ...input, buses: [] }
-  let result = tuneSmoothLengths(
+  const result = tuneSmoothLengths(
     input,
     traces,
     minimumLengthTargets(pairedInput, traces),
     options,
   )
+  tuneSharedCorridors({ input, result, options })
+  // Shared additions can raise overlapping bus targets; propagate before tuning singles.
+  // The minimum-clearance rebuild is otherwise kept for buses without pairs;
+  // a pair with an uncoupled budget allows it, and the final pair check still
+  // holds each pair to that budget.
+  const pairsAllowUncoupledLength =
+    !!input.differentialPairs?.length &&
+    input.differentialPairs.every(
+      (pair) => pair.maxUncoupledLength !== undefined,
+    )
+  return tuneSmoothLengths(input, result, minimumLengthTargets(input, result), {
+    ...options,
+    pairsAllowUncoupledLength,
+  })
+}
+
+/** With unfinished lanes outside the working set, their lengths still
+ * determine how much copper the two rails must gain together. */
+export function tuneSharedCorridors({
+  input,
+  result,
+  options,
+  busTargets,
+}: {
+  input: SimpleRouteJson
+  result: Trace[]
+  options: { packMeanders?: boolean; maxCandidates?: number }
+  busTargets?: ReadonlyMap<ConnectionName, number>
+}): void {
   let attempted = 0
   const fixed = fixedCopper(input)
   for (const pair of input.differentialPairs ?? []) {
@@ -73,8 +108,8 @@ export function tuneCoupledLengths(
       result.findIndex((t) => t.connection_name === n),
     )
     const rails = indices.map((i) => result[i])
-    if (rails.some((t) => !t.coupledSection)) continue
-    const targets = minimumLengthTargets(input, result)
+    if (rails.some((t) => !t?.coupledSection)) continue
+    const targets = busTargets ?? minimumLengthTargets(input, result)
     const deficit = Math.max(
       ...rails.map(
         (t) => targets.get(t.connection_name!)! - totalTraceLength(input, t),
@@ -261,17 +296,4 @@ export function tuneCoupledLengths(
       result[index] = accepted![k]
     })
   }
-  // Shared additions can raise overlapping bus targets; propagate before tuning singles.
-  // The minimum-clearance rebuild is otherwise kept for buses without pairs;
-  // a pair with an uncoupled budget allows it, and the final pair check still
-  // holds each pair to that budget.
-  const pairsAllowUncoupledLength =
-    !!input.differentialPairs?.length &&
-    input.differentialPairs.every(
-      (pair) => pair.maxUncoupledLength !== undefined,
-    )
-  return tuneSmoothLengths(input, result, minimumLengthTargets(input, result), {
-    ...options,
-    pairsAllowUncoupledLength,
-  })
 }

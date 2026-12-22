@@ -3,7 +3,8 @@ import { length } from "./geometry"
 import { GridVisibilitySearch } from "./grid-visibility"
 import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { RouteConflictIndex } from "./route-conflict-index"
-import { fixedRouteLength } from "./route-lengths"
+import { tuneSharedCorridors } from "./tune-coupled-lengths"
+import { fixedRouteLength, minimumLengthTargets } from "./route-lengths"
 import {
   IncompleteLengthTuningError,
   tuneSmoothLengths,
@@ -275,7 +276,7 @@ function tuneLanesInOrder(
     order: params.order,
     routes: [...params.traces],
     finished: new Set(ctx.settledLanes),
-    tuned: [],
+    tuned: ctx.settledLanes.filter((i) => params.traces[i].coupledSection),
     blocked: null,
   }
   for (const laneIndex of params.order) {
@@ -313,8 +314,7 @@ function tuneLanesInOrder(
  * turn, never beyond its own target. A lane with no room on its layer moves to
  * another layer its terminals reach, least tuning demand first. A lane that
  * finds no room at all is moved to the front and the order is tried again.
- * Lanes already at their target stay put. The input has no coupled rails:
- * the caller only uses this for uncoupled lanes. The caller adopts
+ * Already matched lanes and tuned pairs stay put. The caller adopts
  * the returned carrier layers. Lengths are planar board mm and include each
  * lane's fixed escapes.
  */
@@ -324,7 +324,34 @@ export function tuneLengthsWithDisplacement(params: {
   targets: ReadonlyMap<ConnectionName, number>
   terminalLayers: ReadonlyMap<ConnectionName, LayerName[]>
 }): Trace[] {
-  const { input, traces, targets, terminalLayers } = params
+  const { input, terminalLayers } = params
+  const traces = [...params.traces]
+  let targets = params.targets
+  // Give each pair a shared tuning corridor before displacing individual
+  // lanes. A length correction on one rail can raise another bus's target.
+  if (traces.some((t) => t.coupledSection)) {
+    const settled = traces.filter((t) => {
+      const name = t.connection_name!
+      const total = length(t.route) + fixedRouteLength(input, name)
+      return (
+        t.coupledSection || total >= targets.get(name)! - LENGTH_TOLERANCE_MM
+      )
+    })
+    tuneSharedCorridors({
+      input,
+      result: settled,
+      options: { packMeanders: true },
+      busTargets: targets,
+    })
+    for (const rail of settled) {
+      if (!rail.coupledSection) continue
+      const index = traces.findIndex(
+        (t) => t.connection_name === rail.connection_name,
+      )
+      traces[index] = rail
+    }
+    targets = minimumLengthTargets(input, traces)
+  }
   // A leg of a length-only pair may only change layer together with its
   // partner, which lane negotiation does; here it stays where it is.
   const pairLegs = new Set(
@@ -348,6 +375,13 @@ export function tuneLengthsWithDisplacement(params: {
   ctx.missingLengths = traces.map(
     (lane) => getCarrierTarget(lane, ctx) - length(lane.route),
   )
+  if (
+    traces.some(
+      (lane, index) =>
+        lane.coupledSection && ctx.missingLengths[index] >= LENGTH_TOLERANCE_MM,
+    )
+  )
+    throw new Error("Paired lanes still require a shared tuning corridor")
   ctx.settledLanes = traces
     .map((_, laneIndex) => laneIndex)
     .filter((laneIndex) => ctx.missingLengths[laneIndex] < LENGTH_TOLERANCE_MM)

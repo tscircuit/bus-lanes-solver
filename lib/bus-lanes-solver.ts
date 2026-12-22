@@ -81,11 +81,13 @@ export function getProvisionalCarrierSearchIterations({
     return Math.min(availableIterations, 12000)
   return availableIterations
 }
+type LaneOptions = SolverOptions & { recoveredCarrierEscapes?: boolean }
+
 /** Routes on an implicit clearance-offset visibility graph in board-world mm.
  * Every step expands a geometric vertex or commits a complete lane. */
 export class BusLanesSolver extends BaseSolver {
   readonly input: SimpleRouteJson
-  readonly options: SolverOptions
+  readonly options: LaneOptions
   phase = "validate"
   failureCode: string | null = null
   traces: Trace[] = []
@@ -119,7 +121,7 @@ export class BusLanesSolver extends BaseSolver {
   }
   constructor(
     input: SimpleRouteJson,
-    options: SolverOptions = {},
+    options: LaneOptions = {},
     private readonly terminalLayers: ReadonlyMap<string, string[]> = new Map(),
   ) {
     super()
@@ -883,9 +885,14 @@ export class BusLanesSolver extends BaseSolver {
       this.phase = "route"
       return
     }
+    // Prefer the next carrier assignment for ordinary pairs. When an escape
+    // needed repair, changing layers can lose that handoff. Keep its pair
+    // together and give unfinished single lanes a chance to move around it.
+    const hasPairs = original.some((trace) => trace.coupledSection)
     if (
       this.options.smoothTuning &&
-      !original.some((trace) => trace.coupledSection)
+      (!hasPairs || this.options.recoveredCarrierEscapes) &&
+      original.some((trace) => !trace.coupledSection)
     ) {
       try {
         this.acceptDisplacedLayout(original)
@@ -898,7 +905,7 @@ export class BusLanesSolver extends BaseSolver {
     return
   }
   /**
-   * Last length-matching attempt for uncoupled lanes. The layout is
+   * Last length-matching attempt with movable neighboring lanes. The layout is
    * validated here rather than in the `validate_output` phase, so one that
    * misses a bound counts as one more failed matching attempt; the carrier
    * layers it gave the connections are then taken back off the input.

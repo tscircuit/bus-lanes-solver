@@ -79,6 +79,7 @@ export interface Trace {
   route: (Wire | Via)[]
 }
 export interface Obstacle {
+  isCopperPour?: boolean
   isNonPlatedHole?: boolean
   type?: string
   componentId?: string

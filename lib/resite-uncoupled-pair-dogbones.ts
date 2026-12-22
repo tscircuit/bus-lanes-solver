@@ -13,7 +13,8 @@ type DogboneOptions = Parameters<typeof routeAlternateSignalDogbones>[1]
 const PAIR_PROBE_STEPS = 100_000
 
 /** Search one coupled pair alone, against fixed copper only. */
-function* canRouteCoupled(params: {
+export function* canRouteCoupled(params: {
+  maxSteps?: number
   input: SimpleRouteJson
   pair: Pair
 }): Generator<void, boolean> {
@@ -27,7 +28,7 @@ function* canRouteCoupled(params: {
   let step = search.next()
   let steps = 0
   try {
-    while (!step.done && steps < PAIR_PROBE_STEPS) {
+    while (!step.done && steps < (params.maxSteps ?? PAIR_PROBE_STEPS)) {
       yield
       steps++
       step = search.next()
