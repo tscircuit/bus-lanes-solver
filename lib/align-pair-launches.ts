@@ -19,13 +19,25 @@ interface Launch {
   trace: Trace
 }
 
-function launchPairs(
-  positive: Launch[],
-  negative: Launch[],
-): [Launch, Launch][] {
-  return positive.flatMap((p) =>
-    negative.map((n) => [p, n] as [Launch, Launch]),
-  )
+function launchPairs({
+  choices,
+  positive,
+  negative,
+  viaPitch,
+}: {
+  choices: ReadonlyMap<Terminal, Launch[]>
+  positive: Terminal
+  negative: Terminal
+  viaPitch: number
+}): [Launch, Launch][] {
+  const pairs: [Launch, Launch][] = []
+  for (const p of choices.get(positive) ?? []) {
+    for (const n of choices.get(negative) ?? []) {
+      if (distance(p.site, n.site) < viaPitch - 1e-8) continue
+      pairs.push([p, n])
+    }
+  }
+  return pairs
 }
 
 /** Measure the signed order across the direction of travel. Opposite orders
@@ -34,22 +46,18 @@ function launchPairs(
 function bestLaunches({
   starts,
   ends,
-  viaPitch,
 }: {
   starts: [Launch, Launch][]
   ends: [Launch, Launch][]
-  viaPitch: number
 }): Launch[] {
   let best: Launch[] = []
   let cost = Infinity
   for (const [p, n] of starts) {
     const a = p.site,
       b = n.site
-    if (distance(a, b) < viaPitch - 1e-8) continue
     for (const [q, m] of ends) {
       const c = q.site,
         d = m.site
-      if (distance(c, d) < viaPitch - 1e-8) continue
       const dx = c.x + d.x - a.x - b.x
       const dy = c.y + d.y - a.y - b.y
       const left = dx * (b.y - a.y) - dy * (b.x - a.x)
@@ -154,10 +162,10 @@ export function alignPairLaunches({
       (name) =>
         aligned.connections.find((t) => t.name === name)!.pointsToConnect,
     )
+    const viaPitch = options.viaDiameter + options.clearance
     const launches = bestLaunches({
-      starts: launchPairs(choices.get(a) ?? [], choices.get(c) ?? []),
-      ends: launchPairs(choices.get(b) ?? [], choices.get(d) ?? []),
-      viaPitch: options.viaDiameter + options.clearance,
+      starts: launchPairs({ choices, positive: a, negative: c, viaPitch }),
+      ends: launchPairs({ choices, positive: b, negative: d, viaPitch }),
     })
     for (const launch of launches) chosen.set(launch.pad, launch)
   }
