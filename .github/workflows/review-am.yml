@@ -1,0 +1,155 @@
+name: Review AM3352 validation
+on:
+  push:
+    branches: [review/branch-access-validation]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect paired measurements from PR 461
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50937680081
+          pattern: am3352-*
+          path: am461
+          merge-multiple: true
+      - name: Verify inputs and print aggregate measurements for PR 461
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json,subprocess,statistics
+          def sha(rev):return subprocess.check_output(['git','-C','../ddr-bus','rev-parse',rev],text=True).strip()
+          def skews(items):return ' / '.join(f"{v['skewMm']:.4f}" for v in items)
+          samples=['control', 'control-inner1', 'right', 'left', 'above', 'inner-layers', 'inner-layers-right', 'inner-layers-left', 'inner-layers-above', 'inner-layers-complete-ca', 'outer-layers']
+          def diff(a,b):
+           a=skews(a)
+           b=skews(b)
+           return a if a==b else a+" → "+b
+          for n,run,head,base in [[461, 50937680081, '05f100c8c83adf9df5ca854b7334f9c1a2ac886a', '4954a070ef5665149a3080e4836907c2d0a4dd07']]:
+           changes=[]
+           folder=Path('am'+str(n))
+           rows=[]
+           times=[]
+           for sample in samples:
+            f=folder/(sample+'.json')
+            if not f.exists(): continue
+            data=json.loads(f.read_text()); meta=data['metadata']
+            assert data['timeoutSeconds']==3600 and data['sample']==sample
+            assert meta['mainSha']==meta['controllerSha']==base and meta['prSha']==head
+            assert meta['bunVersion']=='1.4.0' and meta['runnerName'].startswith('blacksmith-4vcpu-ubuntu-2404')
+            for key in ['main','pr']:
+             r=data[key]
+             assert r['exitCode']==0 and not r['error'] and not r['timedOut']
+             x=r['report']; v=x['validation']
+             assert x['solved'] and x['requestedSignals']==x['routedSignals']==47 and x['fixedPowerPreserved'] and x['inputUnchanged']
+             assert v['complete'] and v['valid'] and v['matched'] and v['combinedDrc']['valid'] and not v['combinedDrc']['issues'] and not v['issues']
+             assert all(j['matched'] for j in v['busLengths']+v['pairLengths']+v['quality']['exteriorPairGaps']+v['quality']['pairGaps'])
+             assert len(v['pairLengths'])==len(v['quality']['pairGaps'])==3
+            a,b=data['main']['report'],data['pr']['report']
+            for k in ('inputSha256','fixedPowerDogbones'):assert a[k]==b[k],(n,sample,k)
+            if any(a[k]!=b[k] for k in ('validation','iterations','carrierLayerCounts')):changes.append(sample)
+            u=a['validation']
+            t,h=[k['solveMilliseconds']/1000 for k in (a,b)]
+            times.append((t,h))
+            rows.append(f"| {sample} | 47/47 | 0 | {diff(u['busLengths'],v['busLengths'])} | {diff(u['pairLengths'],v['pairLengths'])} | 3/3 | {t:.2f} | {h:.2f} |")
+           if not rows:continue
+           print(n,changes)
+           t,h=map(sum,zip(*times));print(n,len(rows),round(t,1),round(h,1),round(100*(h/t-1),2))
+           if len(rows)!=11:continue
+
+           statement="Validation and iteration counts were identical." if not changes else "Validation or iteration counts changed on " + ", ".join("`"+k+"`" for k in changes) + "."
+           summary=f"""[AM3352 comparison](https://github.com/tscircuit/bus-lanes-solver/actions/runs/{run}) · Both revisions passed 11/11 fresh cases with 47/47 signals each. {statement} Total solve time was {t:.1f} → {h:.1f} s ({100*(h/t-1):+.1f}%) in one paired run.
+
+          <details>
+          <summary>Per-board skew, coupling and timing</summary>
+
+          Arrows show changes between `{base[:7]}` and `{head[:7]}`. A single value applies to both. Bus skew includes fixed copper and follows byte 0, byte 1, then address/control/clock where constrained. Both revisions preserved the fixed fanouts.
+
+          | AM3352 placement | Connected | DRC | Bus skew (mm) | Pair skew (mm) | Coupled | Base (s) | PR (s) |
+          | --- | ---: | ---: | --- | --- | ---: | ---: | ---: |
+          """+'\n'.join(rows)+f"""
+
+          All 11 passed both internal and exterior pair-spacing checks.
+
+          The [paired workflow](https://github.com/tscircuit/bus-lanes-solver/blob/{base}/.github/workflows/am3352-benchmark.yml) ran the base revision’s `scripts/pr-benchmark/run-pair.ts` with Bun 1.4.0 on Blacksmith Ubuntu 24.04, 4 vCPUs. It runs the same worker as `./benchmark.sh --worker <sample> --timeout-seconds 3600 --solver <checkout>/lib/index.ts` on both commits. The workflow summary and JSON artifacts include exact measurements.
+
+          </details>"""
+           print("BEGIN"+str(n),summary,"END"+str(n),sep="\n")
+
+          PY
+      - name: Collect paired measurements from PR 462
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50937763207
+          pattern: am3352-*
+          path: am462
+          merge-multiple: true
+      - name: Verify inputs and print aggregate measurements for PR 462
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import json,subprocess,statistics
+          def sha(rev):return subprocess.check_output(['git','-C','../ddr-bus','rev-parse',rev],text=True).strip()
+          def skews(items):return ' / '.join(f"{v['skewMm']:.4f}" for v in items)
+          samples=['control', 'control-inner1', 'right', 'left', 'above', 'inner-layers', 'inner-layers-right', 'inner-layers-left', 'inner-layers-above', 'inner-layers-complete-ca', 'outer-layers']
+          def diff(a,b):
+           a=skews(a)
+           b=skews(b)
+           return a if a==b else a+" → "+b
+          for n,run,head,base in [[462, 50937763207, '1ce5860d37f2ca29f83ba53483d57b98d639627b', '05f100c8c83adf9df5ca854b7334f9c1a2ac886a']]:
+           changes=[]
+           folder=Path('am'+str(n))
+           rows=[]
+           times=[]
+           for sample in samples:
+            f=folder/(sample+'.json')
+            if not f.exists(): continue
+            data=json.loads(f.read_text()); meta=data['metadata']
+            assert data['timeoutSeconds']==3600 and data['sample']==sample
+            assert meta['mainSha']==meta['controllerSha']==base and meta['prSha']==head
+            assert meta['bunVersion']=='1.4.0' and meta['runnerName'].startswith('blacksmith-4vcpu-ubuntu-2404')
+            for key in ['main','pr']:
+             r=data[key]
+             assert r['exitCode']==0 and not r['error'] and not r['timedOut']
+             x=r['report']; v=x['validation']
+             assert x['solved'] and x['requestedSignals']==x['routedSignals']==47 and x['fixedPowerPreserved'] and x['inputUnchanged']
+             assert v['complete'] and v['valid'] and v['matched'] and v['combinedDrc']['valid'] and not v['combinedDrc']['issues'] and not v['issues']
+             assert all(j['matched'] for j in v['busLengths']+v['pairLengths']+v['quality']['exteriorPairGaps']+v['quality']['pairGaps'])
+             assert len(v['pairLengths'])==len(v['quality']['pairGaps'])==3
+            a,b=data['main']['report'],data['pr']['report']
+            for k in ('inputSha256','fixedPowerDogbones'):assert a[k]==b[k],(n,sample,k)
+            if any(a[k]!=b[k] for k in ('validation','iterations','carrierLayerCounts')):changes.append(sample)
+            u=a['validation']
+            t,h=[k['solveMilliseconds']/1000 for k in (a,b)]
+            times.append((t,h))
+            rows.append(f"| {sample} | 47/47 | 0 | {diff(u['busLengths'],v['busLengths'])} | {diff(u['pairLengths'],v['pairLengths'])} | 3/3 | {t:.2f} | {h:.2f} |")
+           if not rows:continue
+           print(n,changes)
+           t,h=map(sum,zip(*times));print(n,len(rows),round(t,1),round(h,1),round(100*(h/t-1),2))
+           if len(rows)!=11:continue
+
+           statement="Validation and iteration counts were identical." if not changes else "Validation or iteration counts changed on " + ", ".join("`"+k+"`" for k in changes) + "."
+           summary=f"""[AM3352 comparison](https://github.com/tscircuit/bus-lanes-solver/actions/runs/{run}) · Both revisions passed 11/11 fresh cases with 47/47 signals each. {statement} Total solve time was {t:.1f} → {h:.1f} s ({100*(h/t-1):+.1f}%) in one paired run.
+
+          <details>
+          <summary>Per-board skew, coupling and timing</summary>
+
+          Arrows show changes between `{base[:7]}` and `{head[:7]}`. A single value applies to both. Bus skew includes fixed copper and follows byte 0, byte 1, then address/control/clock where constrained. Both revisions preserved the fixed fanouts.
+
+          | AM3352 placement | Connected | DRC | Bus skew (mm) | Pair skew (mm) | Coupled | Base (s) | PR (s) |
+          | --- | ---: | ---: | --- | --- | ---: | ---: | ---: |
+          """+'\n'.join(rows)+f"""
+
+          All 11 passed both internal and exterior pair-spacing checks.
+
+          The [paired workflow](https://github.com/tscircuit/bus-lanes-solver/blob/{base}/.github/workflows/am3352-benchmark.yml) ran the base revision’s `scripts/pr-benchmark/run-pair.ts` with Bun 1.4.0 on Blacksmith Ubuntu 24.04, 4 vCPUs. It runs the same worker as `./benchmark.sh --worker <sample> --timeout-seconds 3600 --solver <checkout>/lib/index.ts` on both commits. The workflow summary and JSON artifacts include exact measurements.
+
+          </details>"""
+           print("BEGIN"+str(n),summary,"END"+str(n),sep="\n")
+
+          PY
