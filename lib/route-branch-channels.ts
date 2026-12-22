@@ -1,3 +1,4 @@
+import { preferPairCorridors } from "./prefer-pair-corridors"
 import { planPairTransitions } from "./plan-pair-transitions"
 import { validateBoardBranches } from "./board-branches/route-board-branches"
 import { carrierCompactionView } from "./carrier-compaction-view"
@@ -186,6 +187,33 @@ export function* routeBranchChannels({
     )
       return null
   }
+  const preferred = preferPairCorridors(input)
+  if (preferred) {
+    const result = yield* negotiateBranches({
+      input: preferred,
+      request: preferred,
+      paired,
+      options,
+      coupled: true,
+    })
+    if (result) return result
+  }
+  return yield* negotiateBranches({ input, request, paired, options, coupled })
+}
+
+function* negotiateBranches({
+  input,
+  request,
+  paired,
+  options,
+  coupled,
+}: {
+  input: SimpleRouteJson
+  request: SimpleRouteJson
+  paired: Set<ConnectionName>
+  options: BusLanesPipelineOptions
+  coupled: boolean
+}): Generator<void, Trace[] | null> {
   const connections = input.connections.filter(
     (c) => !coupled || !paired.has(c.name),
   )
@@ -236,7 +264,11 @@ export function* routeBranchChannels({
       allowDirect: true,
       maxLength: longest * 2,
     }))
-    planPairTransitions({ pairs, channels, layers: grid.layers })
+    planPairTransitions({
+      pairs: input.differentialPairs,
+      channels,
+      layers: grid.layers,
+    })
     const trees = yield* negotiateBranchChannels({ grid, channels })
     if (!trees) continue
     const { raw, reservations } = collectBranches({

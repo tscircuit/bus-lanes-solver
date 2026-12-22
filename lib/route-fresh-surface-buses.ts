@@ -8,7 +8,7 @@ import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
 import { planNativePairSeed } from "./plan-native-pair-seed"
 import { routeSurfaceOrdinarySignals } from "./route-surface-ordinary-signals"
-import { finishPairTiming, finishSurfaceTiming } from "./finish-surface-timing"
+import { finishSurfaceTiming } from "./finish-surface-timing"
 import { insertNativeSurfaceSignal } from "./insert-native-surface-signal"
 import { surfaceBusShortcutCandidates } from "./surface-bus-shortcuts"
 import { insertSurfaceSignal } from "./insert-surface-signal"
@@ -81,18 +81,19 @@ export function* routeFreshSurfaceBuses({
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
   )
   if (!needsCoupledRouting && !needsBusMatching) {
-    const channels = yield* routeArrayChannels(
-      supplied.pendingRoutingAccess?.length ? supplied : native,
-    )
-    if (channels) {
-      const finished = yield* finishPairTiming({ state: channels, options })
-      if (finished)
-        return {
-          input: finished.pending,
-          traces: [...finished.retained, ...finished.traces],
-          escapes: finished.escapes,
-        }
-    }
+    const input = supplied.pendingRoutingAccess?.length ? supplied : native
+    const routed = yield* routeArrayChannels({
+      input,
+      allocation,
+      originalEscapes,
+      options,
+    })
+    if (routed)
+      return {
+        input: routed.pending,
+        traces: [...routed.retained, ...routed.traces],
+        escapes: routed.escapes,
+      }
     const joint = yield* negotiateSurfaceRoutes(native, {
       native,
       pending: native,
