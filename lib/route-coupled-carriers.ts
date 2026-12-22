@@ -9,8 +9,12 @@ export function* routeCoupledCarriers(
   input: SimpleRouteJson,
   protectedSites: Point[],
 ): Generator<string, PairPaths> {
+  if (!input.differentialPairs?.length) return []
+  if (protectedSites.length && !input.minViaPadDiameter) {
+    throw Error("Reserving drill sites requires the via pad diameter")
+  }
   const rails = new Set(
-    input.differentialPairs!.flatMap((p) => p.connectionNames),
+    input.differentialPairs.flatMap((pair) => pair.connectionNames),
   )
   const pairs = {
     ...input,

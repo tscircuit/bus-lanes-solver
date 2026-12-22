@@ -5,10 +5,20 @@ import {
 import { distance, length } from "./geometry"
 import { pairCouplingReports } from "./pair-coupling"
 import { tuneSharedCorridors } from "./tune-coupled-lengths"
-import type { ConnectionName, SimpleRouteJson, Trace } from "./types"
+import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 import type { PairPaths } from "./route-coupled-carriers"
 
-function splitLaunches(trace: PairPaths[number]) {
+interface Carrier {
+  trace: PairPaths[number]
+  rail: Trace
+  start: Wire
+  end: Wire
+  launch: number
+  entry: Trace
+  exit: Trace
+}
+
+function splitLaunches(trace: PairPaths[number]): Carrier {
   const { route } = trace
   const vias = route.filter((p) => p.route_type === "via")
   if (vias.length !== 0 && vias.length !== 2)
@@ -45,8 +55,6 @@ function splitLaunches(trace: PairPaths[number]) {
     exit: { ...trace, route: route.slice(to - 1) },
   }
 }
-
-type Carrier = ReturnType<typeof splitLaunches>
 
 // Estimate a sibling's longest approach before committing the pair. An
 // escape directed away from the target costs at most twice its displacement.
@@ -177,7 +185,11 @@ export function trimCoupledCarriers({
   const byName = new Map(input.connections.map((c) => [c.name, c]))
   const indexByName = new Map(paths.map((p, i) => [p.connection_name, i]))
   for (const pair of input.differentialPairs ?? []) {
-    const indices = pair.connectionNames.map((n) => indexByName.get(n)!)
+    const indices = pair.connectionNames.map((name) => {
+      const index = indexByName.get(name)
+      if (index === undefined) throw Error("Missing differential pair member")
+      return index
+    })
     const carriers = indices.map((i) => splitLaunches(paths[i]))
     const layer = carriers[0].start.layer
     const target = Math.max(...carriers.map((c) => length(c.trace.route)))
@@ -211,6 +223,8 @@ export function trimCoupledCarriers({
         maxCandidates: 1000,
       })
     } catch (error) {
+      // Trimming is optional. Leave the original rails for the final
+      // pad-to-pad skew and coupling checks if no shorter approach fits.
       if (error instanceof IncompleteLengthTuningError) continue
       throw error
     }
