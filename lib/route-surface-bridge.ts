@@ -1,3 +1,5 @@
+import { surfaceBridgeGridStep } from "@tscircuit/solver-utils/connection-tree-routing/internals"
+export { surfaceBridgeGridStep }
 import { traceLength, viaTravel } from "./trace-length"
 import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
 import { getSurfaceTerminalAttachments } from "./get-surface-terminal-attachments"
@@ -649,35 +651,6 @@ export function* routeSurfaceBridge(
     }
   }
   return null
-}
-
-/** Retain the requested resolution while the whole raster fits the memory
- * budget. A long narrow envelope may need more rows than a square raster. */
-export function surfaceBridgeGridStep(
-  rangeX: number,
-  rangeY: number,
-  requested: number,
-  maxCells = 1_000_000,
-) {
-  if (
-    !Number.isFinite(requested) ||
-    requested <= 0 ||
-    !Number.isFinite(rangeX) ||
-    !Number.isFinite(rangeY) ||
-    rangeX <= 0 ||
-    rangeY <= 0 ||
-    maxCells < 4
-  )
-    return NaN
-  const cells = (step: number) =>
-    (Math.floor(rangeX / step) + 1) * (Math.floor(rangeY / step) + 1)
-  if (cells(requested) <= maxCells) return requested
-  const sum = rangeX + rangeY,
-    quadratic =
-      (sum + Math.sqrt(sum * sum + 4 * (maxCells - 1) * rangeX * rangeY)) /
-      (2 * (maxCells - 1)),
-    coarse = Math.max(requested, quadratic)
-  return cells(coarse) <= maxCells ? coarse : coarse * (1 + 1e-12)
 }
 
 function surfaceSearchBounds(

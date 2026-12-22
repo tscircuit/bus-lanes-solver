@@ -1,4 +1,8 @@
-import { routeMatchedSurfaceChannels } from "./route-matched-surface-channels"
+import { scopeInput } from "./scope-input"
+import {
+  routeMatchedSurfaceChannels,
+  routeArrayChannels,
+} from "./route-matched-surface-channels"
 import { finishJointSurfaceRoutes } from "./finish-joint-surface-routes"
 import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { hasBusLengthConstraints } from "./route-lengths"
@@ -54,13 +58,21 @@ export interface SurfaceSeedOptions {
 /** Choose fresh surface sites before committing independent control dogbones.
  * Complete results still pass matching and physical coupling; partial computed
  * seeds expose compatible copper to a later joint surface negotiation. */
-export function* routeFreshSurfaceBuses(
-  native: SimpleRouteJson,
-  allocation: SimpleRouteJson,
-  originalEscapes: Trace[],
-  terminalLayers: ReadonlyMap<ConnectionName, string[]>,
-  options: SolverOptions,
-): Generator<void, RepairedBusDogbones | null> {
+export function* routeFreshSurfaceBuses({
+  native,
+  allocation,
+  originalEscapes,
+  terminalLayers,
+  options,
+  supplied = native,
+}: {
+  native: SimpleRouteJson
+  allocation: SimpleRouteJson
+  originalEscapes: Trace[]
+  terminalLayers: ReadonlyMap<ConnectionName, string[]>
+  options: SolverOptions
+  supplied?: SimpleRouteJson
+}): Generator<void, RepairedBusDogbones | null> {
   const needsCoupledRouting = native.differentialPairs?.some(
     (pair) =>
       pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
@@ -69,6 +81,18 @@ export function* routeFreshSurfaceBuses(
     (bus) => bus.connectionNames.length > 1 && bus.maxLengthSkew !== undefined,
   )
   if (!needsCoupledRouting && !needsBusMatching) {
+    const channels = yield* routeArrayChannels(
+      supplied.pendingRoutingAccess?.length ? supplied : native,
+    )
+    if (channels) {
+      const finished = yield* finishSurfaceTiming(channels, options)
+      if (finished)
+        return {
+          input: finished.pending,
+          traces: [...finished.retained, ...finished.traces],
+          escapes: finished.escapes,
+        }
+    }
     const joint = yield* negotiateSurfaceRoutes(native, {
       native,
       pending: native,
@@ -522,30 +546,6 @@ function* priorityPairPlans({
     nativeInput,
     generatedEscapes,
   })
-}
-
-function scopeInput(
-  input: SimpleRouteJson,
-  names: ReadonlySet<string>,
-): SimpleRouteJson {
-  return {
-    ...input,
-    connections: input.connections.filter((connection) =>
-      names.has(connection.name),
-    ),
-    buses: input.buses
-      ?.map((bus) => ({
-        ...bus,
-        connectionNames: bus.connectionNames.filter((name) => names.has(name)),
-        lengthMatchingPaths: bus.lengthMatchingPaths?.filter((path) =>
-          names.has(path.connectionName),
-        ),
-      }))
-      .filter((bus) => bus.connectionNames.length),
-    differentialPairs: input.differentialPairs?.filter((pair) =>
-      pair.connectionNames.every((name) => names.has(name)),
-    ),
-  }
 }
 
 function carrierInput(
