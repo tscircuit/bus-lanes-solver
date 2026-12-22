@@ -1,3 +1,4 @@
+import { shortenMatchedDetour } from "./shorten-matched-detour"
 import { balancePairApproaches } from "./balance-pair-approaches"
 import { allocateSignalLayers } from "./allocate-signal-layers"
 import { busLaneViolation } from "./bus-lane-violation"
@@ -461,6 +462,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
           }
         }
       }
+      this.acceptedTraces = yield* shortenMatchedDetour({
+        input: this.routingInput,
+        traces: this.acceptedTraces!,
+        options: this.options,
+      })
       this.acceptedTraces = yield* balancePairApproaches({
         input: this.routingInput,
         traces: this.acceptedTraces!,
