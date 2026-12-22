@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { busLengthReports, type SimpleRouteJson, type Trace } from "../lib"
+import { matchSmoothLengths } from "../lib/smooth-length-tuning"
 import { minimumLengthTargets } from "../lib/route-lengths"
 
 test("the shorter lane compensates for the other lane's two transitions", () => {
@@ -80,4 +81,28 @@ test("the shorter lane compensates for the other lane's two transitions", () => 
       "DQ",
     ),
   ).toBeCloseTo(12.51, 8)
+
+  // No tuning space is available on the surface lane.
+  const crowded = {
+    ...relaxed,
+    bounds: { ...input.bounds, minY: -0.12 },
+    obstacles: [
+      {
+        type: "rect" as const,
+        center: { x: 5, y: 0.3 },
+        width: 12,
+        height: 0.2,
+        layers: ["top"],
+        connectedTo: [],
+      },
+    ],
+  }
+  const matched = matchSmoothLengths({
+    input: crowded,
+    traces,
+    targets: minimumLengthTargets(crowded, traces),
+    packageOnlyPairTuning: false,
+  })
+  expect(matched).toEqual(traces)
+  expect(busLengthReports(crowded, matched)[0].matched).toBe(true)
 })
