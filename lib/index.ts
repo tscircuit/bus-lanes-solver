@@ -13,3 +13,10 @@ export {
   SingleLayerConnectivitySolver,
   type SingleLayerConnectivityOptions,
 } from "./single-layer-connectivity-solver"
+export { routeCoupledCarriers, type PairPaths } from "./route-coupled-carriers"
+export {
+  alignCoupledCarriers,
+  trimCoupledCarriers,
+} from "./tune-coupled-carriers"
+export { length as getPlanarLength } from "./geometry"
+export { assertMatchedCarriers } from "./assert-matched-carriers"
