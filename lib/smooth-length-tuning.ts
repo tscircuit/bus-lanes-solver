@@ -93,6 +93,8 @@ export function tuneSmoothLengths(
 ) {
   let attempted = 0
   let allowFolded = false
+  let preferWideReturns = !options.alignPeriods && !options.candidateScore
+  let triedWideReturn = false
   let allowClearanceBends = false
   const hasCoupledPairs = input.differentialPairs?.some(
     (pair) =>
@@ -230,13 +232,39 @@ export function tuneSmoothLengths(
             Math.abs(a - preferredTeeth) - Math.abs(b - preferredTeeth) ||
             b - a,
         )
-        function* placements() {
+        function* placements(): Generator<{
+          teeth: number
+          fraction: number
+          position: number
+          radius?: number
+        }> {
           if (folded) {
             for (const teeth of [1, 2, 3])
               for (const fraction of [0.9, 0.65, 0.4])
                 for (const position of [0.5, 0, 1])
                   yield { teeth, fraction, position }
             return
+          }
+          // A two-width radius leaves three widths between the return arms.
+          // At the tightest pitch (4r), one roughly square lobe adds 2πr.
+          // Try it first on an independent signal, retaining the compact
+          // placements when neighboring lanes leave less room.
+          if (
+            !compact &&
+            !pair &&
+            !t.coupledSection &&
+            preferWideReturns &&
+            maximumTeeth > 1
+          ) {
+            const radius = Math.max(minRadius, 2 * width)
+            const teeth = Math.min(
+              Math.floor((0.9 * span) / (4 * radius)),
+              Math.ceil(delta / (2 * Math.PI * radius)),
+            )
+            if (teeth > 0) {
+              triedWideReturn = true
+              yield { teeth, fraction: 0.9, position: 0.5, radius }
+            }
           }
           if (options.alignPeriods) {
             const projection = a.x * ux + a.y * uy
@@ -275,7 +303,12 @@ export function tuneSmoothLengths(
             }
           }
         }
-        for (const { teeth, fraction, position } of placements()) {
+        for (const {
+          teeth,
+          fraction,
+          position,
+          radius = minRadius,
+        } of placements()) {
           const w = (span * fraction) / teeth
           if (!folded && w < pitch) continue
           for (const side of [1, -1])
@@ -299,17 +332,10 @@ export function tuneSmoothLengths(
                 !folded &&
                 ++attempted > (options.maxCandidates ?? Infinity)
               ) {
-                if (options.packMeanders) return
+                if (triedWideReturn || options.packMeanders) return
                 throw Error("Smooth tuning candidate budget exhausted")
               }
-              const lobes = createLobes(
-                start,
-                end,
-                delta,
-                teeth,
-                side,
-                minRadius,
-              )
+              const lobes = createLobes(start, end, delta, teeth, side, radius)
               if (
                 !lobes ||
                 (regions.length &&
@@ -388,9 +414,8 @@ export function tuneSmoothLengths(
   const partialBanks = new Map<number, number>()
   const tuningOrder = [...pending]
   let allowPartial = false
-  let changed = true
-  while (pending.size && changed) {
-    changed = false
+  while (pending.size) {
+    let changed = false
     for (const index of pending) {
       const connection = input.connections.find(
         (c) => c.name === traces[index].connection_name,
@@ -455,10 +480,16 @@ export function tuneSmoothLengths(
         pending.delete(index)
       changed = true
     }
-    if (!changed && !allowPartial) {
+    if (changed) continue
+    // A wide bank may take the only space available to the next lane. Retry
+    // the original carriers and budget before splitting any correction.
+    preferWideReturns = false
+    if (triedWideReturn) {
+      triedWideReturn = false
+    } else if (!allowPartial) {
       allowPartial = true
-      changed = true
-    } else if (!changed && !allowFolded) {
+      continue
+    } else if (!allowFolded) {
       // Preserve all ordinary and partial-bank solutions before trying folded
       // pockets. Their separate bounded budget cannot starve package tuning.
       allowFolded = true
@@ -468,26 +499,22 @@ export function tuneSmoothLengths(
       // can make a previously solved small deficit impossible to fold.
       for (const index of pending) result[index] = traces[index]
       partialBanks.clear()
-      changed = true
+      continue
     } else if (
-      !changed &&
       !allowClearanceBends &&
       (options.pairsAllowUncoupledLength ||
         (!hasCoupledPairs && !hasCoupledSections))
     ) {
-      // Larger bends in a completed neighboring bank may occupy the space a
-      // blocked lane needs. Rebuild the ordinary banks from their original
-      // carriers, retaining the successful first-pass behavior above.
+      // Last resort for crowded banks, still using the requested clearance.
       allowClearanceBends = true
-      allowFolded = allowPartial = false
-      attempted = 0
-      partialBanks.clear()
-      pending.clear()
-      for (const index of tuningOrder) {
-        result[index] = traces[index]
-        pending.add(index)
-      }
-      changed = true
+    } else break
+    allowFolded = allowPartial = false
+    attempted = 0
+    partialBanks.clear()
+    pending.clear()
+    for (const index of tuningOrder) {
+      result[index] = traces[index]
+      pending.add(index)
     }
   }
   if (pending.size)
