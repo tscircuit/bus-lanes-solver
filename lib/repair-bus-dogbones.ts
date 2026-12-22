@@ -3,10 +3,18 @@ import { routeCoupledPair } from "./coupled-pair-routing"
 import { ejectBlockingLanes } from "./eject-blocking-lanes"
 import { negotiateLanes } from "./negotiate-lanes"
 import { runBoundedRouting } from "./run-bounded-routing"
+import type {
+  Connection,
+  ConnectionName,
+  SimpleRouteJson,
+  Trace,
+} from "./types"
 import { fixedCopper, routeCopper } from "./vector-scene"
-import type { Connection, SimpleRouteJson, Trace } from "./types"
 
-export function signalWidth(input: SimpleRouteJson, connection: Connection) {
+export function signalWidth(
+  input: SimpleRouteJson,
+  connection: Connection,
+): number {
   return (
     input.buses?.find((bus) => bus.connectionNames.includes(connection.name))
       ?.traceWidth ??
@@ -18,7 +26,7 @@ export function signalWidth(input: SimpleRouteJson, connection: Connection) {
 
 export function signalDogboneOptions(
   input: SimpleRouteJson,
-  targetLayers: Map<string, string>,
+  targetLayers: Map<ConnectionName, string>,
 ): Parameters<typeof routeAlternateSignalDogbones>[1] {
   return {
     targetLayers,
@@ -37,14 +45,26 @@ export function signalDogboneOptions(
 
 export function ownedSignalEscapes(
   native: SimpleRouteJson,
-  traces: ReturnType<typeof routeAlternateSignalDogbones>["traces"],
+  traces: Trace[] | ReturnType<typeof routeAlternateSignalDogbones>["traces"],
 ): Trace[] {
-  return traces.map((trace) => ({
-    ...trace,
-    source_trace_id:
-      native.connections.find((c) => c.name === trace.connection_name)
-        ?.source_trace_id ?? trace.connection_name,
-  })) as Trace[]
+  // Search with the widest lane for clearance, then emit the width of
+  // each connection. Only freshly generated escapes pass through here.
+  const connections = new Map(native.connections.map((c) => [c.name, c]))
+  return traces.map((trace) => {
+    const connection = connections.get(trace.connection_name ?? "")
+    const width = connection && signalWidth(native, connection)
+    return {
+      ...trace,
+      source_trace_id: connection?.source_trace_id ?? trace.connection_name,
+      route: trace.route.map((point) => {
+        if (point.route_type === "via") return point
+        if (point.route_type !== "wire")
+          throw Error("Unsupported dogbone route")
+        if (width === undefined || point.width === width) return point
+        return { ...point, width }
+      }),
+    }
+  })
 }
 
 export interface RepairedBusDogbones {
