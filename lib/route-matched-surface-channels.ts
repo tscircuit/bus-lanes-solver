@@ -5,7 +5,9 @@ import { length } from "./geometry"
 import { refineMatchedPairs } from "./refine-matched-pairs"
 import { finishJointSurfaceRoutes } from "./finish-joint-surface-routes"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
-import { finishSurfaceTiming } from "./finish-surface-timing"
+import { preferPairCorridors } from "./prefer-pair-corridors"
+import { matchCorridors } from "./reserve-branch-pairs"
+import { finishPairTiming, finishSurfaceTiming } from "./finish-surface-timing"
 import {
   joinedSignalTraces,
   signalLayers,
@@ -125,6 +127,7 @@ function finishChannels({
   native,
   input,
   paired,
+  referencesByName,
   grid,
   channels,
   paths,
@@ -132,6 +135,7 @@ function finishChannels({
   native: SimpleRouteJson
   input: SimpleRouteJson
   paired: FlexibleSignalState
+  referencesByName: ReadonlyMap<ConnectionName, Trace>
   grid: SurfaceChannelGrid
   channels: Channel[]
   paths: { cells: number[] }[]
@@ -152,6 +156,7 @@ function finishChannels({
       input,
       connection,
       route,
+      reference: referencesByName.get(connection.name),
       bridgeLayer: via?.to_layer ?? grid.layers[1],
       refinementCopper: fixed.filter(
         (item) => !item.owners.includes(connection.name),
@@ -255,11 +260,19 @@ export function* routeMatchedSurfaceChannels({
   return yield* refineMatchedPairs({ state: refined, options, pass: "trim" })
 }
 
-/** When only the pairs need length matching the whole channel field is
- * available for negotiation. Match the resulting spans in finishSurfaceTiming. */
-export function* routeArrayChannels(
-  native: SimpleRouteJson,
-): Generator<void, FlexibleSignalState | null> {
+/** Reserve skew-only pairs together first. If there is no room to route
+ * the rest of the field around them, negotiate every signal together. */
+export function* routeArrayChannels({
+  input: native,
+  allocation,
+  originalEscapes,
+  options,
+}: {
+  input: SimpleRouteJson
+  allocation: SimpleRouteJson
+  originalEscapes: Trace[]
+  options: SolverOptions
+}): Generator<void, FlexibleSignalState | null> {
   if (
     native.traces?.length ||
     native.layerCount !== 2 ||
@@ -273,12 +286,50 @@ export function* routeArrayChannels(
     )
   )
     return null
-  const surface = native.connections[0]?.pointsToConnect[0]?.layer
-  if (!surface) return null
+  if (!native.connections[0]?.pointsToConnect[0]?.layer) return null
+  const preferred = preferPairCorridors(native)
+  for (const input of [preferred, native]) {
+    if (!input) continue
+    let paired: FlexibleSignalState | null = null
+    if (input === preferred) {
+      paired = yield* matchCorridors({
+        native: input,
+        allocation: {
+          ...allocation,
+          differentialPairs: input.differentialPairs,
+        },
+        escapes: originalEscapes,
+        options,
+      })
+      if (!paired) continue
+    }
+    const state = yield* routeAroundPairs(input, paired)
+    if (!state) continue
+    const finished = yield* finishPairTiming({
+      state,
+      options,
+      preserveTiming: !!paired,
+    })
+    if (!finished) continue
+    const pending = {
+      ...finished.pending,
+      differentialPairs: native.differentialPairs,
+    }
+    return { ...finished, native, pending }
+  }
+  return null
+}
+
+function* routeAroundPairs(
+  native: SimpleRouteJson,
+  paired: FlexibleSignalState | null,
+): Generator<void, FlexibleSignalState | null> {
+  const surface = native.connections[0].pointsToConnect[0].layer
+  const reserved = new Set(paired?.retained.map((t) => t.connection_name))
   const access = branchAccess({
     input: native,
-    connections: native.connections,
-    references: [],
+    connections: native.connections.filter((c) => !reserved.has(c.name)),
+    references: paired ? joinedSignalTraces(paired) : [],
     width: native.minTraceWidth,
   }).filter(
     ({ connection, reservation }) =>
@@ -289,7 +340,7 @@ export function* routeArrayChannels(
 
   return yield* routeChannels({
     native,
-    references: {
+    references: paired ?? {
       native,
       pending: native,
       retained: [],
@@ -300,6 +351,36 @@ export function* routeArrayChannels(
     access,
     windows: new Map(),
   })
+}
+
+/** Only a single complete differential pair can serve as a group's
+ * length guide. Never pick a reference by the order of overlapping buses. */
+function getLaneReferences(
+  input: SimpleRouteJson,
+  paired: Trace[],
+): Map<ConnectionName, Trace> {
+  const references = new Map<ConnectionName, Trace>()
+  if (!paired.length) return references
+  const byName = new Map(paired.map((t) => [t.connection_name, t]))
+  const ambiguous = new Set<ConnectionName>()
+  for (const bus of input.buses ?? []) {
+    const members = bus.connectionNames.filter((name) => byName.has(name))
+    if (members.length !== 2) continue
+    const isPair = input.differentialPairs?.some((pair) =>
+      pair.connectionNames.every((name) => members.includes(name)),
+    )
+    if (!isPair) continue
+    const [first, second] = members.map((name) => byName.get(name)!)
+    const reference =
+      length(first.route) > length(second.route) ? first : second
+    for (const name of bus.connectionNames) {
+      if (references.has(name) && references.get(name) !== reference)
+        ambiguous.add(name)
+      references.set(name, reference)
+    }
+  }
+  for (const name of ambiguous) references.delete(name)
+  return references
 }
 
 function* routeChannels({
@@ -330,9 +411,12 @@ function* routeChannels({
       octileDistance(c.pointsToConnect[0], c.pointsToConnect[1]),
     ),
   )
+  const requested =
+    access?.filter((d) => !d.reservation).length ?? connections.length
+  const referencesByName = getLaneReferences(native, access ? input.traces : [])
   const channels: Channel[] = connections.map((connection, index) => {
     // A later non-bus request may use the pad layer without a bus carrier.
-    if (index >= native.connections.length)
+    if (index >= requested)
       return {
         connection,
         carriers: [1],
@@ -346,11 +430,21 @@ function* routeChannels({
         .map((_, i) => i)
         .filter((i) => i > 0 && allowed.includes(grid.layers[i]))
         .filter((i) => !innerLayer || i === 1 || grid.layers[i] === innerLayer)
+      // Keep an unrelated long control from setting the detour budget of
+      // a short data lane. Allow one full via pitch for each launch.
+      const reference = referencesByName.get(connection.name)
+      let maxLength = longest * 1.5
+      if (reference) {
+        const [a, b] = connection.pointsToConnect
+        maxLength =
+          Math.max(octileDistance(a, b), length(reference.route)) +
+          2 * grid.step * grid.pitch
+      }
       return {
         connection,
         carriers,
         allowDirect: allowed.includes(surface),
-        maxLength: longest * 1.5,
+        maxLength,
       }
     }
     const target = window.reference - window.skew / 3
@@ -380,14 +474,14 @@ function* routeChannels({
   if (!paths) return null
   // Reserve the corridor during both smoothing and pair tuning. Remove
   // provisional paths before joining any of the requested bus lanes.
-  const planned = channels.splice(native.connections.length)
+  const planned = channels.splice(requested)
   if (planned.length) {
     const reservations = planned.map(({ connection }, i) =>
       rawChannelTrace({
         input,
         connection,
         grid,
-        cells: paths[native.connections.length + i].cells,
+        cells: paths[requested + i].cells,
       }),
     )
     input.traces.push(...reservations)
@@ -397,6 +491,7 @@ function* routeChannels({
     native,
     input,
     paired: references,
+    referencesByName,
     grid,
     channels,
     paths,

@@ -2,7 +2,10 @@ import { validateBoardBranches } from "./board-branches/route-board-branches"
 import { allocateSignalLayers } from "./allocate-signal-layers"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
 import { finishSurfaceTiming } from "./finish-surface-timing"
-import { joinedSignalTraces } from "./flexible-signal-state"
+import {
+  joinedSignalTraces,
+  type FlexibleSignalState,
+} from "./flexible-signal-state"
 import { hasSharedPairNets } from "./has-shared-pair-nets"
 import { initialSignalDogbones } from "./initial-signal-dogbones"
 import { planSharedPairCorridors } from "./plan-shared-pair-corridors"
@@ -13,7 +16,7 @@ import { getComponentPad } from "./get-component-pad"
 import type { BusLanesPipelineOptions } from "./bus-lanes-pipeline-solver"
 import type { ConnectionName, SimpleRouteJson, Trace } from "./types"
 
-function* matchCorridors({
+export function* matchCorridors({
   native,
   allocation,
   escapes,
@@ -23,7 +26,7 @@ function* matchCorridors({
   allocation: SimpleRouteJson
   escapes: Trace[]
   options: BusLanesPipelineOptions
-}): Generator<void, Trace[] | null> {
+}): Generator<void, FlexibleSignalState | null> {
   const names = new Set(
     native.differentialPairs?.flatMap((pair) => pair.connectionNames),
   )
@@ -66,7 +69,7 @@ function* matchCorridors({
       options,
       { preserveTiming: true },
     )
-    if (matched) return joinedSignalTraces(matched)
+    if (matched) return matched
   }
   return null
 }
@@ -96,8 +99,15 @@ export function* reserveBranchPairs({
     connections: bones.connections as SimpleRouteJson["connections"],
   }
   const split = separatePackages(native)
-  if (!split.size || hasSharedPairNets(native))
-    return yield* matchCorridors({ native, allocation, escapes, options })
+  if (!split.size || hasSharedPairNets(native)) {
+    const matched = yield* matchCorridors({
+      native,
+      allocation,
+      escapes,
+      options,
+    })
+    return matched && joinedSignalTraces(matched)
+  }
   const rest = new Set(
     native.connections.map((c) => c.name).filter((name) => !split.has(name)),
   )
@@ -129,7 +139,10 @@ export function* reserveBranchPairs({
     })
 
     if (!pair) continue
-    const traces = [...retained, ...pair]
+    const traces = [
+      ...joinedSignalTraces(retained),
+      ...joinedSignalTraces(pair),
+    ]
     const paired = scopeInput(
       native,
       new Set(native.differentialPairs?.flatMap((p) => p.connectionNames)),

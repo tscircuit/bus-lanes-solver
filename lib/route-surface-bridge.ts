@@ -8,6 +8,7 @@ import { CopperIndex } from "./copper-index"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { checkPcbTraceSelfShorts } from "@tscircuit/checks"
+import { balanceChannelBends } from "./balance-channel-bends"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { distance, length, simplify } from "./geometry"
 import { signalLayers } from "./flexible-signal-state"
@@ -792,6 +793,7 @@ export function finishSurfaceBridge({
   refinementCopper,
   softTraces = [],
   preservePath = false,
+  reference,
 }: {
   input: SimpleRouteJson
   connection: Connection
@@ -800,6 +802,7 @@ export function finishSurfaceBridge({
   refinementCopper: ReturnType<typeof fixedCopper>
   softTraces?: Trace[]
   preservePath?: boolean
+  reference?: Trace
 }): SurfaceBridgeRoute | null {
   const width = signalWidth(input, connection)
   const normalized: Trace["route"] = []
@@ -855,6 +858,7 @@ export function finishSurfaceBridge({
   }
   if (!finish()) return null
   route = normalized
+
   const takenIds = new Set(
       [...(input.traces ?? []), ...softTraces].map(
         (trace) => trace.pcb_trace_id,
@@ -883,6 +887,25 @@ export function finishSurfaceBridge({
     surfaceBridgeSelfShorts(input, connection, joined)
   )
     return null
+  if (reference) {
+    const adjusted = balanceChannelBends({
+      input,
+      connection,
+      copper: refinementCopper,
+      route,
+      reference,
+    })
+    if (
+      adjusted !== route &&
+      !surfaceBridgeSelfShorts(input, connection, {
+        ...joined,
+        route: adjusted,
+      })
+    ) {
+      route = adjusted
+      joined.route = adjusted
+    }
+  }
   if (!vias.length)
     return {
       carrier: joined,
