@@ -1,12 +1,8 @@
-import { initialSignalDogbones } from "./initial-signal-dogbones"
-import { distance } from "./geometry"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
-import {
-  ownedSignalEscapes,
-  signalDogboneOptions,
-  signalWidth,
-} from "./repair-bus-dogbones"
+import { distance } from "./geometry"
+import { initialSignalDogbones } from "./initial-signal-dogbones"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
+import { ownedSignalEscapes, signalDogboneOptions } from "./repair-bus-dogbones"
 import type {
   Connection,
   ConnectionName,
@@ -62,16 +58,7 @@ export function* prepareMultiTerminalFanoutsTogether({
   const connectionsByName = new Map<ConnectionName, Connection>(
     connections.map((connection) => [connection.name, connection]),
   )
-  const traces = ownedSignalEscapes(request, result.traces).map((trace) => {
-    const connection = connectionsByName.get(trace.connection_name!)!
-    return {
-      ...trace,
-      route: trace.route.map((point) => {
-        if (point.route_type !== "wire") return point
-        return { ...point, width: signalWidth(input, connection) }
-      }),
-    }
-  })
+  const traces = ownedSignalEscapes(request, result.traces)
   const prepared: Connection[] = []
   for (const connection of result.connections) {
     const original = connectionsByName.get(connection.name)!
@@ -79,12 +66,12 @@ export function* prepareMultiTerminalFanoutsTogether({
       ...connection,
       pointsToConnect: connection.pointsToConnect.map(
         (point, index): Terminal => {
-          const escape = traces.find(
+          const dogbone = traces.find(
             (trace) =>
               trace.connection_name === connection.name &&
               distance(trace.route[0], original.pointsToConnect[index]) < 1e-8,
           )
-          const via = escape?.route.find((at) => at.route_type === "via")
+          const via = dogbone?.route.find((at) => at.route_type === "via")
           return {
             ...point,
             layer:

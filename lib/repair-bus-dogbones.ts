@@ -3,8 +3,8 @@ import { routeCoupledPair } from "./coupled-pair-routing"
 import { ejectBlockingLanes } from "./eject-blocking-lanes"
 import { negotiateLanes } from "./negotiate-lanes"
 import { runBoundedRouting } from "./run-bounded-routing"
-import { fixedCopper, routeCopper } from "./vector-scene"
 import type { Connection, SimpleRouteJson, Trace } from "./types"
+import { fixedCopper, routeCopper } from "./vector-scene"
 
 export function signalWidth(input: SimpleRouteJson, connection: Connection) {
   return (
@@ -37,14 +37,25 @@ export function signalDogboneOptions(
 
 export function ownedSignalEscapes(
   native: SimpleRouteJson,
-  traces: ReturnType<typeof routeAlternateSignalDogbones>["traces"],
+  traces: Trace[] | ReturnType<typeof routeAlternateSignalDogbones>["traces"],
 ): Trace[] {
-  return traces.map((trace) => ({
-    ...trace,
-    source_trace_id:
-      native.connections.find((c) => c.name === trace.connection_name)
-        ?.source_trace_id ?? trace.connection_name,
-  })) as Trace[]
+  // Search with the widest lane for clearance, then emit the width of
+  // each connection. Only freshly generated escapes pass through here.
+  const connections = new Map(native.connections.map((c) => [c.name, c]))
+  return traces.map((trace) => {
+    if (!trace.connection_name) return trace
+    const connection = connections.get(trace.connection_name)
+    if (!connection) return { ...trace, source_trace_id: trace.connection_name }
+    const width = signalWidth(native, connection)
+    return {
+      ...trace,
+      source_trace_id: connection.source_trace_id ?? trace.connection_name,
+      route: trace.route.map((point) => {
+        if (point.route_type !== "wire" || point.width === width) return point
+        return { ...point, width }
+      }),
+    }
+  }) as Trace[]
 }
 
 export interface RepairedBusDogbones {

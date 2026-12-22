@@ -66,7 +66,11 @@ import { boardOutlineError } from "./board-outline"
 import { routeSharedLayerBuses } from "./route-shared-layer-buses"
 import { simplifyMatchedTraces } from "./simplify-matched-traces"
 import { routeBackwardPackageBuses } from "./route-backward-package-buses"
-import type { RepairedBusDogbones } from "./repair-bus-dogbones"
+import {
+  type RepairedBusDogbones,
+  ownedSignalEscapes,
+  signalDogboneOptions,
+} from "./repair-bus-dogbones"
 import {
   exteriorPairSpacingRegressed,
   exteriorPairSpacingReports,
@@ -1047,29 +1051,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       )
       return
     }
-    const widths = this.routingInput.connections.map(
-      (c) =>
-        (this.routingInput.buses ?? []).find((b) =>
-          b.connectionNames.includes(c.name),
-        )?.traceWidth ??
-        c.nominalTraceWidth ??
-        c.width ??
-        this.routingInput.minTraceWidth,
-    )
-    // The shared site matcher uses a conservative width while reserving sites.
-    const dogboneOptions = {
-      targetLayers: targets,
-      viaDiameter: this.routingInput.minViaPadDiameter ?? 0.6,
-      viaHoleDiameter: this.routingInput.minViaHoleDiameter ?? 0.3,
-      traceWidth: Math.max(this.routingInput.minTraceWidth, ...widths),
-      clearance:
-        this.routingInput.minTraceToPadEdgeClearance ??
-        this.routingInput.defaultObstacleMargin ??
-        0.075,
-      boardEdgeClearance: this.routingInput.minBoardEdgeClearance,
-      holeToHoleClearance:
-        this.routingInput.minViaHoleEdgeToViaHoleEdgeClearance,
-    }
+    const dogboneOptions = signalDogboneOptions(this.routingInput, targets)
     const handoffs = yield* planCarrierEscapes({
       input: this.routingInput,
       options: dogboneOptions,
@@ -1080,12 +1062,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
           : 0,
     })
     this.routingInput = handoffs.input
-    this.escapes = handoffs.escapes.map((t) => ({
-      ...t,
-      source_trace_id:
-        this.routingInput.connections.find((c) => c.name === t.connection_name)
-          ?.source_trace_id ?? t.connection_name,
-    })) as Trace[]
+    this.escapes = ownedSignalEscapes(this.routingInput, handoffs.escapes)
     this.canNegotiateGeneratedSites = !!(
       this.routingInput.traces?.length &&
       this.options.denseSearch &&
