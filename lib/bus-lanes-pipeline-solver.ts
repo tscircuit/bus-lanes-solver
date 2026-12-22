@@ -31,7 +31,7 @@ import {
 } from "./route-matched-native-single-carrier"
 import { withInferredSurfaceLayers } from "./effective-carrier-layers"
 import { withSkewRoundoffReserve } from "./skew-roundoff-reserve"
-import { initialSignalDogbones } from "./initial-signal-dogbones"
+import { planCarrierEscapes } from "./restore-carrier-escapes"
 import { resiteUncoupledPairDogbones } from "./resite-uncoupled-pair-dogbones"
 import { routeMultiTerminalBuses } from "./route-multi-terminal-buses"
 import { routeGeneratedSignalSites } from "./route-generated-signal-sites"
@@ -199,7 +199,7 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
  * the interconnect solver retains its strict fixed-layer contract. */
 export class BusLanesPipelineSolver extends BaseSolver {
   readonly input: SimpleRouteJson
-  private readonly routingInput: SimpleRouteJson
+  private routingInput: SimpleRouteJson
   readonly options: BusLanesPipelineOptions
   phase = "resolve_layers"
   traces: Trace[] = []
@@ -1064,12 +1064,17 @@ export class BusLanesPipelineSolver extends BaseSolver {
       holeToHoleClearance:
         this.routingInput.minViaHoleEdgeToViaHoleEdgeClearance,
     }
-    const result = initialSignalDogbones(
-      this.routingInput,
-      dogboneOptions,
-      this.attempt,
-    )
-    this.escapes = result.traces.map((t) => ({
+    const handoffs = yield* planCarrierEscapes({
+      input: this.routingInput,
+      options: dogboneOptions,
+      attempt: this.attempt,
+      automaticReservations:
+        this.options.reserveEscapeSites === "auto"
+          ? this.input.obstacles.length - this.suppliedInput.obstacles.length
+          : 0,
+    })
+    this.routingInput = handoffs.input
+    this.escapes = handoffs.escapes.map((t) => ({
       ...t,
       source_trace_id:
         this.routingInput.connections.find((c) => c.name === t.connection_name)
@@ -1181,7 +1186,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     }
     // A leg whose approach is fixed (supplied copper, or a net with more pads)
     // runs on the layer its escape ends on, so its partner is offered that.
-    for (const connection of result.connections) {
+    for (const connection of handoffs.connections) {
       const point = connection.pointsToConnect[0]
       if (
         lengthOnlyPartners.has(connection.name) &&
@@ -1199,7 +1204,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     this.terminalLayers = terminalLayers
     const laneInput: SimpleRouteJson = {
       ...this.routingInput,
-      connections: result.connections as SimpleRouteJson["connections"],
+      connections: handoffs.connections,
       traces: [...(this.routingInput.traces ?? []), ...this.escapes],
     }
     const independentGroups = independentBusGroups(laneInput)

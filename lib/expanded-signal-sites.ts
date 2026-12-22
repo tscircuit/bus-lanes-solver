@@ -31,6 +31,7 @@ interface ExpandedSignalSiteRequest {
   connection: Connection
   targetLayer: string
   allowPadEdgeSites?: boolean
+  keepAnnulusOffPad?: boolean
 }
 
 const viaHoleClearance = (input: SimpleRouteJson) =>
@@ -213,6 +214,7 @@ export function* expandedSignalSites({
   connection,
   targetLayer,
   allowPadEdgeSites = false,
+  keepAnnulusOffPad = false,
 }: ExpandedSignalSiteRequest): Generator<
   void,
   [ExpandedSignalSite[], ExpandedSignalSite[]]
@@ -357,7 +359,8 @@ export function* expandedSignalSites({
           input.allowViaInPad !== true &&
           sourcePadCopper.some(
             (padCopper) =>
-              clearanceToCopper(point, point, padCopper) < hole / 2 - 1e-8,
+              clearanceToCopper(point, point, padCopper) <
+              (keepAnnulusOffPad ? diameter : hole) / 2 - 1e-8,
           )
         )
           continue
