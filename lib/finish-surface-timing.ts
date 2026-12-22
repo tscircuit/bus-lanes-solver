@@ -18,6 +18,38 @@ import { tuneGeneratedPairEscapes } from "./tune-generated-pair-escapes"
 import type { SimpleRouteJson, SolverOptions, Trace, Wire } from "./types"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 
+/** A skew limit is the maximum acceptable mismatch. On a freshly planned
+ * pair, try equal lengths first to leave margin for manufacturing variation.
+ * Keep the original tolerance for acceptance when tuning space is limited. */
+export function* finishPairTiming({
+  state,
+  options,
+  preserveTiming = false,
+}: {
+  state: FlexibleSignalState
+  options: SolverOptions
+  preserveTiming?: boolean
+}): Generator<void, FlexibleSignalState | null> {
+  const { native } = state
+  const pairs = native.differentialPairs
+  if (pairs?.some((pair) => pair.lengthTolerance > 0)) {
+    const target = pairs.map((pair) => ({ ...pair, lengthTolerance: 0 }))
+    const balanced = yield* finishSurfaceTiming(
+      { ...state, native: { ...native, differentialPairs: target } },
+      options,
+      { preserveTiming },
+    )
+    if (balanced) {
+      return {
+        ...balanced,
+        native,
+        pending: { ...balanced.pending, differentialPairs: pairs },
+      }
+    }
+  }
+  return yield* finishSurfaceTiming(state, options, { preserveTiming })
+}
+
 /** Reserve matched bus and paired copper before unrelated surface controls use
  * its tuning corridors. Later cleanup preserves valid timing paths and curves
  * while finishing newly inserted controls against that hard copper. */
