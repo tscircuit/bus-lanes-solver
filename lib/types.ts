@@ -97,6 +97,8 @@ export interface SimpleRouteJson {
   layerCount: number
   /** Copper center depth in mm from the top. Omit to measure planar length only. */
   layerDepths?: Record<string, number>
+  /** Host's nominal length per via in mm for skew planning without a stackup. */
+  estimatedViaLength?: number
   /** Allowed signal carrier layers; fixed copper and pad dogbones may use other physical layers. */
   allowedLayers?: string[]
   minTraceWidth: number

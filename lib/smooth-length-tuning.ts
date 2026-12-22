@@ -151,7 +151,9 @@ export function tuneSmoothLengths(
       ? returnSpacing / 2
       : Math.max(width * 1.2, clearance)
     const pitch = 4 * minRadius
-    // Tune the long interior runs before considering short terminal approaches.
+    // When displacing neighbors, candidateScore ranks the first clear banks
+    // by conflicts. Reordering equal runs changes that bounded candidate set.
+    const preferInterior = !options.candidateScore && !!t.curvedSegments?.length
     const segments = t.route
       .slice(1)
       .map((p, i) => {
@@ -169,9 +171,23 @@ export function tuneSmoothLengths(
             y: midpoint.y + side * normal.y * height,
           }),
         ).length
-        return { i, span, openSides }
+        // Repeated return arms are equal up to roundoff. When adding length
+        // to an existing bank, keep the extra folds away from terminal exits.
+        let inset = 0
+        if (preferInterior)
+          inset = Math.min(
+            distance(midpoint, t.route[0]),
+            distance(midpoint, t.route[t.route.length - 1]),
+          )
+        return { i, span, openSides, inset }
       })
-      .sort((a, b) => b.openSides - a.openSides || b.span - a.span)
+      .sort((a, b) => {
+        if (a.openSides !== b.openSides) return b.openSides - a.openSides
+        if (Math.abs(b.span - a.span) > 1e-8 || !preferInterior)
+          return b.span - a.span
+        if (Math.abs(b.inset - a.inset) < 1e-8) return 0
+        return b.inset - a.inset
+      })
     // Keep the established wide-bank search first. Package approaches can have
     // a small free pocket at an endpoint, so retry with compact, endpoint-aligned
     // banks only after every ordinary run has exhausted the original choices.

@@ -1,9 +1,9 @@
-import { traceLength } from "./trace-length"
 import {
-  measureSignalPath,
   getSignalPathEndpoints,
+  measureSignalPath,
 } from "./measure-signal-path"
 import { minimumMeanLengthTargets } from "./minimum-mean-length-targets"
+import { traceLength } from "./trace-length"
 import type {
   Bus,
   ConnectionName,
@@ -328,19 +328,100 @@ export function minimumLengthTargets(
       skewConstraints: constraints,
     })
   }
+  const travel = estimatedViaTravel({ input, traces })
+  if (travel.size) {
+    const preferred = new Map(targets)
+    const feasible = balanceLengths({ targets: preferred, constraints, travel })
+    const exceedsLimit = input.buses?.some(
+      (bus) =>
+        bus.maxLength !== undefined &&
+        bus.connectionNames.some(
+          (name) => (preferred.get(name) ?? 0) > bus.maxLength!,
+        ),
+    )
+    if (feasible && !exceedsLimit) return preferred
+  }
+  balanceLengths({ targets, constraints })
+  return targets
+}
+
+// A host without a stackup may count a nominal distance per via. Use that
+// model as a second planning window only. Report actual planar lengths as
+// before, and never count the barrel twice on boards with copper depths.
+function estimatedViaTravel({
+  input,
+  traces,
+}: {
+  input: SimpleRouteJson
+  traces: Trace[]
+}): Map<ConnectionName, number> {
+  const travel = new Map<ConnectionName, number>()
+  const estimate = input.estimatedViaLength
+  if (
+    input.layerDepths ||
+    !estimate ||
+    estimate <= 0 ||
+    !Number.isFinite(estimate)
+  )
+    return travel
+  for (const trace of [...(input.traces ?? []), ...traces]) {
+    const name = trace.connection_name
+    if (!name) continue
+    let distance = travel.get(name) ?? 0
+    for (const point of trace.route) {
+      if (point.route_type === "via") distance += estimate
+    }
+    travel.set(name, distance)
+  }
+  // Counting every via on a branched net would include unrelated stubs.
+  for (const bus of input.buses ?? []) {
+    for (const path of bus.lengthMatchingPaths ?? [])
+      travel.delete(path.connectionName)
+  }
+  return travel
+}
+
+function balanceLengths({
+  targets,
+  constraints,
+  travel,
+}: {
+  targets: Map<ConnectionName, number>
+  constraints: LengthSkewConstraint[]
+  travel?: ReadonlyMap<ConnectionName, number>
+}): boolean {
   for (let pass = 0; pass < targets.size; pass++) {
     let changed = false
     for (const { names, tolerance } of constraints) {
-      const floor = Math.max(...names.map((n) => targets.get(n)!)) - tolerance
-      for (const name of names)
-        if (targets.get(name)! < floor - 1e-9) {
-          targets.set(name, floor)
-          changed = true
-        }
+      const offsets = names.every((name) => travel?.has(name))
+        ? travel
+        : undefined
+      let longest = 0
+      let longestWithVias = 0
+      let shortestTravel = Infinity
+      for (const name of names) {
+        const length = targets.get(name)!
+        shortestTravel = Math.min(shortestTravel, offsets?.get(name) ?? 0)
+        longest = Math.max(longest, length)
+        longestWithVias = Math.max(
+          longestWithVias,
+          length + (offsets?.get(name) ?? 0),
+        )
+      }
+      for (const name of names) {
+        let floor = longest - tolerance
+        const offset = offsets?.get(name) ?? 0
+        if (longestWithVias > longest + shortestTravel + 1e-9)
+          floor = Math.max(floor, longestWithVias - offset - tolerance)
+        if (targets.get(name)! >= floor - 1e-9) continue
+        targets.set(name, floor)
+        changed = true
+      }
     }
-    if (!changed) break
+    if (!changed) return true
   }
-  return targets
+  // A positive cycle means both models cannot hold simultaneously.
+  return false
 }
 
 export function pairLengthReports(
