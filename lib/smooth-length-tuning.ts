@@ -7,6 +7,7 @@ import { smoothTuningLobes, roundedTuningLobes } from "./smooth-tuning"
 import {
   fixedRouteLength,
   minimumBalancedLengthTargets,
+  minimumLengthTargets,
   assertLengthTargets,
 } from "./route-lengths"
 import { distance, length, simplify, segmentDistance } from "./geometry"
@@ -31,8 +32,7 @@ export class IncompleteLengthTuningError extends Error {
   }
 }
 
-/** Retry a blocked mean-matching bank with the same minimum total copper,
- * distributed across the available lanes. Successful target plans stay intact. */
+/** Retry only when an alternative set of targets meets the same constraints. */
 export function matchSmoothLengths({
   input,
   traces,
@@ -44,23 +44,29 @@ export function matchSmoothLengths({
   targets: Map<ConnectionName, number>
   packageOnlyPairTuning: boolean
 }): Trace[] {
+  const options = { packageOnlyPairTuning, keepPendingViaSites: true }
   try {
-    return tuneSmoothLengths(input, traces, targets, {
-      packageOnlyPairTuning,
-      keepPendingViaSites: true,
-    })
+    return tuneSmoothLengths(input, traces, targets, options)
   } catch (error) {
-    if (
-      !(error instanceof IncompleteLengthTuningError) ||
-      !input.buses?.some((bus) => bus.skewReference === "mean")
+    if (!(error instanceof IncompleteLengthTuningError)) throw error
+    if (input.buses?.some((bus) => bus.skewReference === "mean")) {
+      const balanced = minimumBalancedLengthTargets({ input, traces })
+      assertLengthTargets(input, balanced)
+      return tuneSmoothLengths(input, traces, balanced, options)
+    }
+    // The host's via estimate can need more space than the board has.
+    // Keep every measured depth, declared length bound and skew window.
+    if (!input.estimatedViaLength || input.layerDepths) throw error
+    const required = minimumLengthTargets(
+      { ...input, estimatedViaLength: undefined },
+      traces,
     )
-      throw error
-    const balanced = minimumBalancedLengthTargets({ input, traces })
-    assertLengthTargets(input, balanced)
-    return tuneSmoothLengths(input, traces, balanced, {
-      packageOnlyPairTuning,
-      keepPendingViaSites: true,
-    })
+    const canReduce = [...required].some(
+      ([name, length]) => length < targets.get(name)! - 1e-9,
+    )
+    if (!canReduce) throw error
+    assertLengthTargets(input, required)
+    return tuneSmoothLengths(input, traces, required, options)
   }
 }
 
