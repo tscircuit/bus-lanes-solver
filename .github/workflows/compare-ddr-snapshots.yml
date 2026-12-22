@@ -11,27 +11,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: via-0
-            ref: 6b72dbcb044021eb62562c5d0c3c8e72a5a3f3aa
-            cases: h616-eight-layer-coupled-address-clock
-          - name: pairs-0
-            ref: dc1f6918dc399c842d6cfdecf26c97477047f96c
-            cases: h616-eight-layer-coupled-address-clock
-          - name: pairs-1
-            ref: dc1f6918dc399c842d6cfdecf26c97477047f96c
-            cases: h616-eight-layer-staged-escape-sites h616-eight-layer-coupled-data-bytes
-          - name: detour-0
-            ref: 6158d3744279d359a1173f93f94daf7d35f1f628
-            cases: h616-eight-layer-coupled-address-clock
-          - name: detour-1
-            ref: 6158d3744279d359a1173f93f94daf7d35f1f628
-            cases: h616-eight-layer-staged-escape-sites h616-eight-layer-coupled-data-bytes h616-eight-layer-data-bytes
-          - name: spacing-0
-            ref: f6a6c4ce800e53240821810a975a5ca4d27e1b46
-            cases: h616-eight-layer-coupled-address-clock
-          - name: spacing-1
-            ref: f6a6c4ce800e53240821810a975a5ca4d27e1b46
-            cases: h616-eight-layer-staged-escape-sites h616-eight-layer-coupled-data-bytes h616-eight-layer-data-bytes h616-declarative-skew repros/eight-bit-trainer repros/butterstick-tuning-pending-via-sites repros/planar-bus-skew
+          - name: addr-464
+            ref: 393e1e0baaf9992ca6ce5b5658515df46f86aa52
+            cases: h616-eight-layer-address-clock
+          - name: addr-465
+            ref: 9bb2a55e12c3aaf8cfe378701eef19f3a99cccc7
+            cases: h616-eight-layer-address-clock
+          - name: addr-466
+            ref: 439daa17ca62d31617c5ea06f5ade5e0ca3448da
+            cases: h616-eight-layer-address-clock
+          - name: addr-467
+            ref: 5d61017fad1701527ba5257f5bcd89212c2928b7
+            cases: h616-eight-layer-address-clock
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,7 +37,7 @@ jobs:
         run: |
           set -e
           for sample in $CASES; do
-            timeout 300 bun test "tests/$sample.test.ts" --timeout 300000
+            bun test "tests/$sample.test.ts" --timeout 120000
           done
           mkdir -p snapshots
           git diff --name-only -- 'tests/*.snap.svg' | while read -r svg; do
