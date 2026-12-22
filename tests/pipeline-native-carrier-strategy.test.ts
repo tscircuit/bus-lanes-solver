@@ -95,6 +95,7 @@ test("preserves a successful non-pad strategy and tries native carriers after re
   expect(fallback.failed).toBe(false)
   expect(fallback.stats.carrierStrategy).toBe("native_fallback")
   expect(fallback.stats.carrierStrategyReason).toBe("no_planar_route")
+  expect(fallback.stats.layerAttempt).toBe(0)
   expect(fallback.stats.carrierStrategyStartedAtIteration).toBeGreaterThan(0)
   expect(fallback.MAX_ITERATIONS).toBe(aggregateBudget)
   expect(fallback.iterations).toBeLessThan(aggregateBudget)

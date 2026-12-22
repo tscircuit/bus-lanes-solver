@@ -879,28 +879,16 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.carrierStrategy.name !== "preferred" ||
       !this.hasNativeCarrierAlternatives ||
       this.acceptedTraces ||
-      this.iterations >= this.MAX_ITERATIONS
+      // A retry needs time both to place the sites and to route them.
+      this.MAX_ITERATIONS - this.iterations < 2
     )
       return false
-    this.surfaceFinishing?.return(null)
-    this.surfaceFinishing = undefined
-    this.sharedPackages?.return(null)
-    this.sharedPackages = undefined
-    this.backwardPackages?.return(null)
-    this.backwardPackages = undefined
-    this.packageCoupling?.return([])
-    this.packageCoupling = undefined
-    this.siteRematch?.return({ connections: [], escapes: [] })
-    this.siteRematch = undefined
-    this.initialPairResite?.return({ connections: [], escapes: [] })
-    this.initialPairResite = undefined
     this.child?.tryFinalAcceptance()
     this.child = undefined
     this.escapes = []
     this.completedLanes = []
     this.remainingInput = undefined
     this.followingInput = undefined
-    this.attempt = 0
     this.carrierStrategy = {
       name: "native_fallback",
       startedAtIteration: this.iterations,
@@ -1804,19 +1792,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.initialPairResite?.return({ connections: [], escapes: [] })
       this.initialPairResite = undefined
       this.preparation = undefined
-      this.attempt++
-      if (
-        this.options.fanout !== "none" &&
-        this.attempt < this.routingInput.layerCount
-      ) {
-        this.child = undefined
-        this.escapes = []
-        this.completedLanes = []
-        this.remainingInput = undefined
-        this.followingInput = undefined
-        this.phase = "retry_layers"
-        return
-      }
+      // Exhaust the legal carrier layers of this assignment before moving
+      // its vias. A new assignment starts with the preferred layers again.
       if (
         this.child?.failed &&
         [
@@ -1827,6 +1804,20 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.retryWithNativeCarriers(this.child.failureCode!)
       )
         return
+      this.attempt++
+      if (
+        this.options.fanout !== "none" &&
+        this.attempt < this.routingInput.layerCount
+      ) {
+        this.child = undefined
+        this.escapes = []
+        this.completedLanes = []
+        this.remainingInput = undefined
+        this.followingInput = undefined
+        this.carrierStrategy = { name: "preferred", startedAtIteration: 0 }
+        this.phase = "retry_layers"
+        return
+      }
       this.failureCode = this.child?.failureCode ?? "local_dogbone_failed"
       this.error = error instanceof Error ? error.message : String(error)
       this.failed = true
