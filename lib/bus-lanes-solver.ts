@@ -885,7 +885,7 @@ export class BusLanesSolver extends BaseSolver {
     }
     if (
       this.options.smoothTuning &&
-      !original.some((trace) => trace.coupledSection)
+      original.some((trace) => !trace.coupledSection)
     ) {
       try {
         this.acceptDisplacedLayout(original)
@@ -898,7 +898,7 @@ export class BusLanesSolver extends BaseSolver {
     return
   }
   /**
-   * Last length-matching attempt for uncoupled lanes. The layout is
+   * Last length-matching attempt with movable neighboring lanes. The layout is
    * validated here rather than in the `validate_output` phase, so one that
    * misses a bound counts as one more failed matching attempt; the carrier
    * layers it gave the connections are then taken back off the input.
