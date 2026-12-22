@@ -1,3 +1,4 @@
+import { alignPairLaunches } from "./align-pair-launches"
 import { validateBoardBranches } from "./board-branches/route-board-branches"
 import { allocateSignalLayers } from "./allocate-signal-layers"
 import { getEscapeSiteReservations } from "./escape-site-reservations"
@@ -93,12 +94,26 @@ export function* reserveBranchPairs({
     signalDogboneOptions(native, targets),
     0,
   )
-  const escapes = ownedSignalEscapes(native, bones.traces)
-  const allocation = {
+  let escapes = ownedSignalEscapes(native, bones.traces)
+  let allocation: SimpleRouteJson = {
     ...native,
     connections: bones.connections as SimpleRouteJson["connections"],
   }
   const split = separatePackages(native)
+  if (
+    native.connections.some((c) => c.pointsToConnect.length > 2) &&
+    !hasSharedPairNets(native)
+  ) {
+    const aligned = alignPairLaunches({
+      native,
+      allocation,
+      escapes,
+      targets,
+      split,
+    })
+    escapes = aligned.escapes
+    allocation = aligned.allocation
+  }
   if (!split.size || hasSharedPairNets(native)) {
     const matched = yield* matchCorridors({
       native,
