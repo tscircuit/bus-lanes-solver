@@ -263,7 +263,10 @@ export function* restoreCarrierEscapes(params: {
 }
 
 type DogboneOptions = Parameters<typeof initialSignalDogbones>[1]
-type CarrierPlan = RematchedSignalDogbones & { input: SimpleRouteJson }
+type CarrierPlan = RematchedSignalDogbones & {
+  input: SimpleRouteJson
+  recovered: boolean
+}
 
 function onTargetLayers(
   plan: RematchedSignalDogbones,
@@ -290,6 +293,7 @@ export function* planCarrierEscapes(params: {
   const initial = initialSignalDogbones(input, options, attempt)
   const original = {
     input,
+    recovered: false,
     connections: initial.connections as Connection[],
     escapes: initial.traces as Trace[],
   }
@@ -328,6 +332,7 @@ export function* planCarrierEscapes(params: {
   }
   return {
     input: board,
+    recovered: true,
     connections: candidate.connections,
     escapes: candidate.escapes,
   }

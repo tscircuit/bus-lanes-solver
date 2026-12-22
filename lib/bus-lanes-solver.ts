@@ -81,11 +81,13 @@ export function getProvisionalCarrierSearchIterations({
     return Math.min(availableIterations, 12000)
   return availableIterations
 }
+type LaneOptions = SolverOptions & { recoveredCarrierEscapes?: boolean }
+
 /** Routes on an implicit clearance-offset visibility graph in board-world mm.
  * Every step expands a geometric vertex or commits a complete lane. */
 export class BusLanesSolver extends BaseSolver {
   readonly input: SimpleRouteJson
-  readonly options: SolverOptions
+  readonly options: LaneOptions
   phase = "validate"
   failureCode: string | null = null
   traces: Trace[] = []
@@ -119,7 +121,7 @@ export class BusLanesSolver extends BaseSolver {
   }
   constructor(
     input: SimpleRouteJson,
-    options: SolverOptions = {},
+    options: LaneOptions = {},
     private readonly terminalLayers: ReadonlyMap<string, string[]> = new Map(),
   ) {
     super()
@@ -883,8 +885,13 @@ export class BusLanesSolver extends BaseSolver {
       this.phase = "route"
       return
     }
+    // Prefer the next carrier assignment for ordinary pairs. When an escape
+    // needed repair, changing layers can lose that handoff. Keep its pair
+    // together and give unfinished single lanes a chance to move around it.
+    const hasPairs = original.some((trace) => trace.coupledSection)
     if (
       this.options.smoothTuning &&
+      (!hasPairs || this.options.recoveredCarrierEscapes) &&
       original.some((trace) => !trace.coupledSection)
     ) {
       try {

@@ -642,6 +642,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   // coupled corridor out of the package before the first negotiation.
   private initialPairResite?: Generator<void, RematchedSignalDogbones>
   private initialPairResiteContext?: {
+    recovered: boolean
     laneInput: SimpleRouteJson
     terminalLayers: Map<ConnectionName, string[]>
   }
@@ -1467,7 +1468,11 @@ export class BusLanesPipelineSolver extends BaseSolver {
         escapes: this.escapes,
         dogboneOptions,
       })
-      this.initialPairResiteContext = { laneInput, terminalLayers }
+      this.initialPairResiteContext = {
+        laneInput,
+        terminalLayers,
+        recovered: handoffs.recovered,
+      }
       return
     } else
       this.child = new BusLanesSolver(
@@ -1596,7 +1601,8 @@ export class BusLanesPipelineSolver extends BaseSolver {
         this.phase = "resite_pair_dogbones"
         if (!step.done) return
         this.initialPairResite = undefined
-        const { laneInput, terminalLayers } = this.initialPairResiteContext!
+        const { laneInput, terminalLayers, recovered } =
+          this.initialPairResiteContext!
         this.initialPairResiteContext = undefined
         this.escapes = step.value.escapes
         const input = {
@@ -1606,7 +1612,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         }
         this.child = new BusLanesSolver(
           input,
-          this.childOptions(),
+          { ...this.childOptions(), recoveredCarrierEscapes: recovered },
           terminalLayers,
         )
         this.child.MAX_ITERATIONS = getProvisionalCarrierSearchIterations({
