@@ -93,7 +93,6 @@ export function tuneSmoothLengths(
 ) {
   let attempted = 0
   let allowFolded = false
-  let preferWideReturns = !options.alignPeriods && !options.candidateScore
   let triedWideReturn = false
   let allowClearanceBends = false
   const hasCoupledPairs = input.differentialPairs?.some(
@@ -106,6 +105,11 @@ export function tuneSmoothLengths(
   // Keep the common pitch when tuning a pair or aligning adjacent lanes.
   // Fixed pairs in the input do not constrain the pitch of a separate escape.
   const independentBank = !options.alignPeriods && !tuningCoupledSections
+  const canChangeBendRadius =
+    options.pairsAllowUncoupledLength ||
+    (!hasCoupledPairs && !hasCoupledSections)
+  let preferWideReturns =
+    canChangeBendRadius && !options.alignPeriods && !options.candidateScore
   const fixed = fixedCopper(input)
   function* candidates(
     t: Trace,
@@ -246,22 +250,17 @@ export function tuneSmoothLengths(
             return
           }
           // A two-width radius leaves three widths between the return arms.
-          // At the tightest pitch (4r), one roughly square lobe adds 2πr.
-          // Try it first on an independent signal, retaining the compact
-          // placements when neighboring lanes leave less room.
-          if (
-            !compact &&
-            !pair &&
-            !t.coupledSection &&
-            preferWideReturns &&
-            maximumTeeth > 1
-          ) {
+          // A square lobe adds 2πr. Without packing, leave one diameter
+          // of extra straight run on each leg to reduce the number of turns.
+          if (!compact && !pair && !t.coupledSection && preferWideReturns) {
             const radius = Math.max(minRadius, 2 * width)
+            let lengthPerLobe = 2 * Math.PI * radius
+            if (!options.packMeanders) lengthPerLobe += 4 * radius
             const teeth = Math.min(
               Math.floor((0.9 * span) / (4 * radius)),
-              Math.ceil(delta / (2 * Math.PI * radius)),
+              Math.ceil(delta / lengthPerLobe),
             )
-            if (teeth > 0) {
+            if (teeth > 1) {
               triedWideReturn = true
               yield { teeth, fraction: 0.9, position: 0.5, radius }
             }
@@ -500,11 +499,7 @@ export function tuneSmoothLengths(
       for (const index of pending) result[index] = traces[index]
       partialBanks.clear()
       continue
-    } else if (
-      !allowClearanceBends &&
-      (options.pairsAllowUncoupledLength ||
-        (!hasCoupledPairs && !hasCoupledSections))
-    ) {
+    } else if (!allowClearanceBends && canChangeBendRadius) {
       // Last resort for crowded banks, still using the requested clearance.
       allowClearanceBends = true
     } else break
