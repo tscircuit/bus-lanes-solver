@@ -199,6 +199,7 @@ function canRouteOnPadLayers(input: SimpleRouteJson): boolean {
  * the interconnect solver retains its strict fixed-layer contract. */
 export class BusLanesPipelineSolver extends BaseSolver {
   readonly input: SimpleRouteJson
+  private readonly initialRoutingInput: SimpleRouteJson
   private routingInput: SimpleRouteJson
   readonly options: BusLanesPipelineOptions
   phase = "resolve_layers"
@@ -713,6 +714,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         nativeSingleCarrierEligible(routingInput))
     if (!usesNativeMatching)
       routingInput = withSkewRoundoffReserve(routingInput)
+    this.initialRoutingInput = routingInput
     this.routingInput = routingInput
     this.options = { smoothTuning: true, denseSearch: true, ...options }
     this.stats = { carrierStrategy: this.carrierStrategy.name }
@@ -1016,6 +1018,9 @@ export class BusLanesPipelineSolver extends BaseSolver {
   }
   private preparation?: Generator<void, void>
   private *prepare(): Generator<void, void> {
+    // Reservations belong to a layer assignment. A retry starts with the
+    // original obstacles, including any explicitly reserved escape sites.
+    this.routingInput = this.initialRoutingInput
     if (this.options.fanout === "none") {
       this.child = new BusLanesSolver(this.routingInput, this.options)
       return
