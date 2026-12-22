@@ -1,0 +1,60 @@
+name: Check completed DDR snapshots
+on:
+  push:
+    branches: [review/ddr-timing-svg]
+permissions:
+  contents: read
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: via-0
+            ref: 6b72dbcb044021eb62562c5d0c3c8e72a5a3f3aa
+            cases: h616-eight-layer-coupled-address-clock
+          - name: pairs-0
+            ref: dc1f6918dc399c842d6cfdecf26c97477047f96c
+            cases: h616-eight-layer-coupled-address-clock
+          - name: pairs-1
+            ref: dc1f6918dc399c842d6cfdecf26c97477047f96c
+            cases: h616-eight-layer-staged-escape-sites h616-eight-layer-coupled-data-bytes
+          - name: detour-0
+            ref: 6158d3744279d359a1173f93f94daf7d35f1f628
+            cases: h616-eight-layer-coupled-address-clock
+          - name: detour-1
+            ref: 6158d3744279d359a1173f93f94daf7d35f1f628
+            cases: h616-eight-layer-staged-escape-sites h616-eight-layer-coupled-data-bytes h616-eight-layer-data-bytes
+          - name: spacing-0
+            ref: f6a6c4ce800e53240821810a975a5ca4d27e1b46
+            cases: h616-eight-layer-coupled-address-clock
+          - name: spacing-1
+            ref: f6a6c4ce800e53240821810a975a5ca4d27e1b46
+            cases: h616-eight-layer-staged-escape-sites h616-eight-layer-coupled-data-bytes h616-eight-layer-data-bytes h616-declarative-skew repros/eight-bit-trainer repros/butterstick-tuning-pending-via-sites repros/planar-bus-skew
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install
+      - name: Render completed boards with the repository tests
+        env:
+          BUN_UPDATE_SNAPSHOTS: '1'
+          CASES: ${{ matrix.cases }}
+        run: |
+          set -e
+          for sample in $CASES; do
+            timeout 300 bun test "tests/$sample.test.ts" --timeout 300000
+          done
+          mkdir -p snapshots
+          git diff --name-only -- 'tests/*.snap.svg' | while read -r svg; do
+            sha256sum "$svg"
+            cp --parents "$svg" snapshots/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: snapshots/
+          retention-days: 3
