@@ -1,6 +1,44 @@
 import { CopperIndex } from "./copper-index"
 import { distance, pointSegmentDistanceToPoints } from "./geometry"
-import type { SimpleRouteJson, Trace, Wire } from "./types"
+import type { Point, SimpleRouteJson, Trace, Wire } from "./types"
+import type { Copper } from "./vector-scene"
+
+// Samples are 2 um apart. Points this close together share the few segments
+// that can be nearest to them, so one search serves a run of 0.13 mm.
+const samplesPerSearch = 64
+
+function edgeDistance(point: Point, segment: Copper): number {
+  return (
+    pointSegmentDistanceToPoints(point, segment.a, segment.b) - segment.radius
+  )
+}
+
+/** Every segment that can be nearest to some point between these two. */
+function nearbySegments(
+  [start, end]: [Point, Point],
+  index: CopperIndex,
+): Copper[] {
+  const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }
+  const nearest = index.distanceToPoint(middle, (s) => edgeDistance(middle, s))
+  // Going from the middle to either end changes a distance by at most half the
+  // span. That applies to the nearest segment and to any that replaces it, so
+  // the whole span is added. The last term only absorbs rounding.
+  const reach = nearest + distance(start, end) + 1e-9
+  const nearby: Copper[] = []
+  index.some(
+    {
+      minX: middle.x - reach,
+      maxX: middle.x + reach,
+      minY: middle.y - reach,
+      maxY: middle.y + reach,
+    },
+    (segment) => {
+      nearby.push(segment)
+      return false
+    },
+  )
+  return nearby
+}
 
 /** Check both rails across the entire declared shared corridor, including
  * meanders. Package approaches remain outside this corridor. A 45-degree
@@ -112,22 +150,25 @@ export function sharedPairSpacingReports(
         // Distance to a polyline is 1-Lipschitz. Include the half-interval
         // error bound so an excursion between samples cannot pass.
         maxSamplingErrorMm = Math.max(maxSamplingErrorMm, span / (2 * steps))
-        for (let j = 0; j < steps; j++) {
-          const fraction = (j + 0.5) / steps
-          const p = {
+        const pointAt = (sample: number): Point => {
+          const fraction = (sample + 0.5) / steps
+          return {
             x: a.x + (b.x - a.x) * fraction,
             y: a.y + (b.y - a.y) * fraction,
           }
-          const separation =
-            index.distanceToPoint(
-              p,
-              (segment) =>
-                pointSegmentDistanceToPoints(p, segment.a, segment.b) -
-                segment.radius,
-            ) -
-            a.width / 2
-          min = Math.min(min, separation)
-          max = Math.max(max, separation)
+        }
+        for (let first = 0; first < steps; first += samplesPerSearch) {
+          const last = Math.min(steps, first + samplesPerSearch) - 1
+          const nearby = nearbySegments([pointAt(first), pointAt(last)], index)
+          for (let j = first; j <= last; j++) {
+            const p = pointAt(j)
+            let nearest = Infinity
+            for (const segment of nearby)
+              nearest = Math.min(nearest, edgeDistance(p, segment))
+            const separation = nearest - a.width / 2
+            min = Math.min(min, separation)
+            max = Math.max(max, separation)
+          }
         }
       }
     }
