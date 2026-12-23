@@ -1,3 +1,4 @@
+import { pairedPadLaunches, routePadLaunches } from "./paired-pad-launches"
 import { BusLanesPipelineSolver } from "./bus-lanes-pipeline-solver"
 import type { SimpleRouteJson, Trace, Point, ConnectionName } from "./types"
 
@@ -47,6 +48,14 @@ export function* routeCoupledCarriers(
       }))
       .filter((b) => b.connectionNames.length > 1),
     connections: input.connections.filter((c) => rails.has(c.name)),
+  }
+  const launches = pairedPadLaunches(pairs)
+  if (launches) {
+    const paths = yield* routePadLaunches({
+      input: { ...input, obstacles: pairs.obstacles },
+      launches,
+    })
+    if (paths) return paths
   }
   const solver = new BusLanesPipelineSolver(pairs)
   while (!solver.solved && !solver.failed) {
