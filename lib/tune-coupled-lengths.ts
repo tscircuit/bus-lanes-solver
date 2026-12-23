@@ -98,7 +98,12 @@ export function tuneSharedCorridors({
 }: {
   input: SimpleRouteJson
   result: Trace[]
-  options: { packMeanders?: boolean; maxCandidates?: number }
+  options: {
+    packMeanders?: boolean
+    maxCandidates?: number
+    /** Prefer several low lobes over one tall loop. */
+    compactLobes?: boolean
+  }
   busTargets?: ReadonlyMap<ConnectionName, number>
 }): void {
   let attempted = 0
@@ -132,6 +137,12 @@ export function tuneSharedCorridors({
       clearance,
     })
     if (needsTangentSegments) curveShapes.push("tangent")
+    const tightRadius = Math.max(width * 1.2, clearance)
+    // Neighbouring tangent lobes turn back within one arc. Points a quarter
+    // turn apart are closest, at sqrt(2) radii, and must clear each other.
+    let tangentRadius = tightRadius
+    if (options.compactLobes)
+      tangentRadius = Math.max(tightRadius, (width + clearance) / Math.SQRT2)
     const foldingModes = [false]
     if (options.packMeanders) foldingModes.push(true)
     let accepted: Trace[] | undefined
@@ -216,7 +227,7 @@ export function tuneSharedCorridors({
               deficit,
               lobes,
               side,
-              minRadius: Math.max(width * 1.2, clearance),
+              minRadius: shape === "tangent" ? tangentRadius : tightRadius,
             })
             if (!waves) continue
             // The first rail is on the opposite side of the signed offset.

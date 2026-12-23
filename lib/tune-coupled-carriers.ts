@@ -118,14 +118,17 @@ function projectedLengths({
       for (const name of members)
         forecastLength = Math.max(forecastLength, manhattan.get(name) ?? 0)
     }
-    const target = Math.min(
-      maximum - margin,
-      Math.max(minimum + margin, forecastLength),
-    )
+    const clampToLimits = (length: number): number =>
+      Math.min(maximum - margin, Math.max(minimum + margin, length))
     const shortest = Math.min(
       ...reserved.map((c) => traceLength(input, c.trace)),
     )
-    if (target - shortest <= group.maxLengthSkew) continue
+    if (clampToLimits(forecastLength) - shortest <= group.maxLengthSkew)
+      continue
+    // The longest sibling only needs the pair to be within the skew limit. The
+    // middle of that window takes less copper and still leaves half the limit
+    // for a sibling that turns out longer than forecast.
+    const target = clampToLimits(forecastLength - group.maxLengthSkew / 2)
     for (const { trace } of reserved) {
       const name = trace.connection_name
       targets.set(name, Math.max(target, targets.get(name)!))
@@ -159,7 +162,8 @@ export function alignCoupledCarriers({
   tuneSharedCorridors({
     input: { ...input, traces, connections, buses: [] },
     result,
-    options: { packMeanders: true },
+    // Every other net still has to route around these pairs.
+    options: { packMeanders: true, compactLobes: true },
     busTargets,
   })
   const tuned = combine(carriers, result)
