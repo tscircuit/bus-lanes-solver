@@ -79,6 +79,7 @@ function connectCopper({
     if (!Number.isFinite(rate) || rate <= 0)
       throw Error("Expected a positive finite propagation delay")
     weight *= rate
+    if (a.layer !== b.layer) weight += graph.delay.viaTransitionPs ?? 0
   }
   graph.links[fromNode].set(
     toNode,
@@ -131,17 +132,22 @@ function addTraceCopper({
         const nodes = layers.map((layer) =>
           getOrAddCopperNode(graph, { ...point, layer }),
         )
+        // Adjacent edges suffice for distance. With a fixed transition
+        // delay, link each tap directly so the barrel is charged only once.
         for (let i = 1; i < nodes.length; i++) {
-          connectCopper({
-            graph,
-            fromNode: nodes[i - 1],
-            toNode: nodes[i],
-            lengthMm: viaTravel({
-              input,
-              fromLayer: layers[i - 1],
-              toLayer: layers[i],
-            }),
-          })
+          const first = graph.delay?.viaTransitionPs ? 0 : i - 1
+          for (let start = first; start < i; start++) {
+            connectCopper({
+              graph,
+              fromNode: nodes[start],
+              toNode: nodes[i],
+              lengthMm: viaTravel({
+                input,
+                fromLayer: layers[start],
+                toLayer: layers[i],
+              }),
+            })
+          }
         }
         continue
       }
@@ -225,6 +231,8 @@ function shortestCopperPathLength({
 export interface PropagationDelay {
   psPerMm: Record<Wire["layer"], number>
   viaPsPerMm: number
+  /** Additional delay per traversed barrel, independent of span. */
+  viaTransitionPs?: number
 }
 
 /** Shortest connected pad-to-pad path in board-world mm, or picoseconds
@@ -245,6 +253,9 @@ export function measureSignalPath({
   to: Terminal
   delay?: PropagationDelay
 }): number | null {
+  const viaTransitionPs = delay?.viaTransitionPs ?? 0
+  if (!Number.isFinite(viaTransitionPs) || viaTransitionPs < 0)
+    throw Error("Invalid via delay")
   const graph: CopperGraph = { points: [], links: [], delay }
   const segments = addTraceCopper({ input, traces, connectionName, graph })
   const start = getOrAddCopperNode(graph, from)
