@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import type { PairPaths } from "../lib/route-coupled-carriers"
 import { trimCoupledCarriers } from "../lib/tune-coupled-carriers"
-import { traceLength } from "../lib/trace-length"
+import { traceLength } from "../lib"
 import type { SimpleRouteJson, Via, Wire } from "../lib/types"
 
 test("pair trimming measures the same via travel in the target and the fixed launches", () => {
@@ -68,6 +68,8 @@ test("pair trimming measures the same via travel in the target and the fixed lau
   }
   const result = trimCoupledCarriers({ input, paths, copper: [] })
   const expected = traceLength(input, paths[1])
+  // Two 0.30 mm spans carry the signal. The rest of each barrel is a stub.
+  expect(expected - traceLength({}, paths[1])).toBeCloseTo(0.6, 6)
   expect(traceLength(input, result[0])).toBeCloseTo(expected, 4)
   expect(traceLength(input, result[1])).toBeCloseTo(expected, 4)
 })
