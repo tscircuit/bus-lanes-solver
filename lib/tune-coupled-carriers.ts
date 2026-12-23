@@ -22,12 +22,18 @@ interface Carrier {
 function splitLaunches(trace: PairPaths[number]): Carrier {
   const { route } = trace
   const vias = route.filter((p) => p.route_type === "via")
-  if (vias.length !== 0 && vias.length !== 2)
-    throw Error("Expected a surface route or one layer excursion")
-  // A surface pair has no separate launches. Its entire path, including
-  // both pads, belongs to the same tuning layer.
-  const from = vias.length ? route.indexOf(vias[0]) + 1 : 0
-  const to = vias.length ? route.indexOf(vias[1]) : route.length
+  // A pad on the carrier layer needs no escape. A mixed-face pair
+  // can therefore have just one barrel on either side of its corridor.
+  const section = trace.coupledSection
+  if (!section) throw Error("Missing pair corridor")
+  const from =
+    route.findLastIndex((p, i) => p.route_type === "via" && i < section[0]) + 1
+  const exit = route.findIndex(
+    (p, i) => p.route_type === "via" && i > section[1],
+  )
+  const to = exit < 0 ? route.length : exit
+  if (vias.length !== Number(from > 0) + Number(exit >= 0))
+    throw Error("Expected one continuous pair carrier")
   const carrier = route.slice(from, to)
   const start = carrier[0],
     end = carrier.at(-1)
@@ -37,8 +43,7 @@ function splitLaunches(trace: PairPaths[number]): Carrier {
     start.layer !== end.layer
   )
     throw Error("Missing pair carrier")
-  const section = trace.coupledSection
-  if (!section || section[0] < from || section[1] >= to)
+  if (section[0] < from || section[1] >= to)
     throw Error("Shared section must stay on the carrier layer")
   const rail: Trace = {
     ...trace,
@@ -70,12 +75,14 @@ function projectedLengths({
   pitch: number
 }): Map<ConnectionName, number> {
   const targets = new Map<ConnectionName, number>()
+  const manhattan = new Map<ConnectionName, number>()
   const spans = new Map<ConnectionName, number>()
   for (const { name, pointsToConnect } of input.connections) {
     if (pointsToConnect.length !== 2) continue
     const [a, b] = pointsToConnect
     const dx = Math.abs(a.x - b.x),
       dy = Math.abs(a.y - b.y)
+    manhattan.set(name, dx + dy)
     spans.set(name, Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy))
   }
   for (const { trace } of carriers)
@@ -101,7 +108,20 @@ function projectedLengths({
     const travel = Math.min(
       ...reserved.map(({ trace }) => totalViaTravel(input, trace)),
     )
-    const target = planar + travel
+    // Allow a rectilinear approach for a sibling that needs to escape
+    // congestion. A distant upper bound is never itself a tuning target.
+    const minimum = group.minLength ?? 0
+    const maximum = group.maxLength ?? Infinity
+    const margin = Math.min(group.maxLengthSkew / 2, (maximum - minimum) / 2)
+    let forecastLength = planar + travel
+    if (Number.isFinite(maximum) && span > 0) {
+      for (const name of members)
+        forecastLength = Math.max(forecastLength, manhattan.get(name) ?? 0)
+    }
+    const target = Math.min(
+      maximum - margin,
+      Math.max(minimum + margin, forecastLength),
+    )
     const shortest = Math.min(
       ...reserved.map((c) => traceLength(input, c.trace)),
     )
@@ -131,7 +151,10 @@ export function alignCoupledCarriers({
     ...byName.get(trace.connection_name)!,
     pointsToConnect: [start, end],
   }))
-  const traces = carriers.flatMap((c) => [c.entry, c.exit])
+  const traces = [
+    ...(input.traces ?? []),
+    ...carriers.flatMap((c) => [c.entry, c.exit]),
+  ]
   const result = carriers.map((c) => c.rail)
   tuneSharedCorridors({
     input: { ...input, traces, connections, buses: [] },

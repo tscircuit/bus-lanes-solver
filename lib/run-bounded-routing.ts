@@ -1,3 +1,5 @@
+export const PAIR_CORRIDOR_STEPS = 6000
+
 /** Keep child searches cancellable and charge every yield to the parent. */
 export function* runBoundedRouting<T>(
   generator: Generator<unknown, T>,

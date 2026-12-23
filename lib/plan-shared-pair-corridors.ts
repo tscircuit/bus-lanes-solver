@@ -11,7 +11,7 @@ import {
 import { length } from "./geometry"
 import { RouteConflictIndex } from "./route-conflict-index"
 import { CopperConflictIndex } from "./copper-conflict-index"
-import { runBoundedRouting } from "./run-bounded-routing"
+import { PAIR_CORRIDOR_STEPS, runBoundedRouting } from "./run-bounded-routing"
 import { fixedCopper, type Copper } from "./vector-scene"
 import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
 
@@ -243,7 +243,7 @@ export function* planSharedPairCorridors(options: {
             : { handoffOffsets: variant }),
         },
       ),
-      6000,
+      PAIR_CORRIDOR_STEPS,
     )
     let state = search.next()
     try {
