@@ -1,3 +1,10 @@
+import {
+  applyToPoint,
+  compose,
+  rotate,
+  scale,
+  translate,
+} from "transformation-matrix"
 import type { Connection, SimpleRouteJson, Point, Trace, Wire } from "./types"
 import { pairCouplingReports } from "./pair-coupling"
 import { offsetPath } from "./coupled-pair-routing"
@@ -18,8 +25,20 @@ const directions = Array.from({ length: 8 }, (_, i) => ({
   y: Math.sin((i * Math.PI) / 4),
 }))
 
-function advance(p: Point, v: Point, length: number): Point {
-  return { x: p.x + v.x * length, y: p.y + v.y * length }
+function advance({
+  point,
+  direction,
+  distance,
+}: {
+  point: Point
+  direction: Point
+  distance: number
+}): Point {
+  const unitToBoardTransform = compose(
+    translate(point.x, point.y),
+    scale(distance),
+  )
+  return applyToPoint(unitToBoardTransform, direction)
 }
 
 function cross(a: Point, b: Point): number {
@@ -53,11 +72,15 @@ function approach({
   }
 }
 
-function* turns(
-  steps: number[],
-  end: number,
-  remaining: number,
-): Generator<number[]> {
+function* turns({
+  steps,
+  end,
+  remaining,
+}: {
+  steps: number[]
+  end: number
+  remaining: number
+}): Generator<number[]> {
   const start = steps.at(-1)!
   if (start === end && steps.length > 1) yield steps
   if (
@@ -66,7 +89,11 @@ function* turns(
   )
     return
   for (const turn of [-1, 1])
-    yield* turns([...steps, (start + turn + 8) % 8], end, remaining - 1)
+    yield* turns({
+      steps: [...steps, (start + turn + 8) % 8],
+      end,
+      remaining: remaining - 1,
+    })
 }
 
 interface Spine {
@@ -108,7 +135,9 @@ function* fitSegments({
         let run = pitch
         if (k === i) run += first
         if (k === j) run += second
-        points.push(advance(points.at(-1)!, axis, run))
+        points.push(
+          advance({ point: points.at(-1)!, direction: axis, distance: run }),
+        )
       }
       // Penalize each extra turn by one pitch.
       yield {
@@ -120,16 +149,32 @@ function* fitSegments({
   }
 }
 
-function spines(a: LaunchEnd, b: LaunchEnd, pitch: number): Spine[] {
+function spines({
+  a,
+  b,
+  pitch,
+}: {
+  a: LaunchEnd
+  b: LaunchEnd
+  pitch: number
+}): Spine[] {
   const result: Spine[] = []
   for (const polarity of [1, -1]) {
     const shift = polarity === 1 ? 0 : 4
     const start = (a.heading + shift) % 8
     const end = (b.heading + shift) % 8
-    const from = advance(a.center, directions[start], a.shoulder + a.taper)
-    const to = advance(b.center, directions[end], -b.shoulder - b.taper)
+    const from = advance({
+      point: a.center,
+      direction: directions[start],
+      distance: a.shoulder + a.taper,
+    })
+    const to = advance({
+      point: b.center,
+      direction: directions[end],
+      distance: -b.shoulder - b.taper,
+    })
     // A half-turn plus one dogleg. Longer detours belong to the corridor search.
-    for (const steps of turns([start], end, 6)) {
+    for (const steps of turns({ steps: [start], end, remaining: 6 })) {
       const axes = steps.map((i) => directions[i])
       result.push(...fitSegments({ from, to, axes, pitch, polarity }))
     }
@@ -159,21 +204,22 @@ function* compensate({
     const a = trace.route[i] as Wire
     const b = trace.route[i + 1] as Wire
     const length = distance(a, b)
-    const dir = { x: (b.x - a.x) / length, y: (b.y - a.y) / length }
-    const outward = { x: -side * dir.y, y: side * dir.x }
     if (length < span + pitch) continue
     for (const near of [true, false]) {
       const start = near ? pitch / 2 : length - span - pitch / 2
-      const at = (d: number, h: number): Wire => ({
-        ...a,
-        ...advance(advance(a, dir, start + d), outward, h),
-      })
+      // Local +x follows the rail, +y points away from the other rail.
+      const foldToBoardTransform = compose(
+        translate(a.x, a.y),
+        rotate(Math.atan2(b.y - a.y, b.x - a.x)),
+        translate(start, 0),
+        scale(1, side),
+      )
       const lobe = [
-        at(0, 0),
-        at(height, height),
-        at(height + pitch, height),
-        at(span, 0),
-      ]
+        { x: 0, y: 0 },
+        { x: height, y: height },
+        { x: height + pitch, y: height },
+        { x: span, y: 0 },
+      ].map((point) => ({ ...a, ...applyToPoint(foldToBoardTransform, point) }))
       const route = [
         ...trace.route.slice(0, i + 1),
         ...lobe,
@@ -182,11 +228,12 @@ function* compensate({
       const section: [number, number] = near
         ? [i + 4, last + 4]
         : [first, i + 1]
-      const stop = near ? lobe[3] : lobe[0]
       const mid = {
-        ...stop,
-        x: stop.x - outward.x * pitch,
-        y: stop.y - outward.y * pitch,
+        ...a,
+        ...applyToPoint(foldToBoardTransform, {
+          x: near ? span : 0,
+          y: -pitch,
+        }),
       }
       if (
         distance(mate.route[i], mid) + distance(mid, mate.route[i + 1]) >
@@ -205,6 +252,41 @@ function* compensate({
       ]
     }
   }
+}
+
+function isClear(
+  rails: Trace[],
+  {
+    edge,
+    index,
+    occupied,
+    clearance,
+    gap,
+  }: {
+    edge: VectorScene
+    index: CopperConflictIndex
+    occupied: Copper[]
+    clearance: number
+    gap: number
+  },
+): boolean {
+  const copper = rails.flatMap(routeCopper)
+  for (const [i, c] of copper.entries()) {
+    if (!edge.boardEdgeIsClear(c.a, c.b)) return false
+    for (let j = 0; j < i - 1; j++) {
+      const prev = copper[j]
+      if (c.owners[0] !== prev.owners[0]) continue
+      if (segmentDistance([prev.a, prev.b], [c.a, c.b]) < 1e-7) return false
+    }
+  }
+  return (
+    !index.firstConflict(copper, occupied, clearance - 1e-7) &&
+    !index.firstConflict(copper, copper, gap - 1e-7)
+  )
+}
+
+function meetsSpacing(input: SimpleRouteJson, rails: Trace[]): boolean {
+  return pairCouplingReports(input, rails).every((report) => report.matched)
 }
 
 export function pairedElbows({
@@ -261,32 +343,24 @@ export function pairedElbows({
     Math.abs(cross(directions[a.heading], displacement)) < 1e-7
   )
     return
-  const isClear = (rails: Trace[]): boolean => {
-    const copper = rails.flatMap(routeCopper)
-    for (const [i, c] of copper.entries()) {
-      if (!edge.boardEdgeIsClear(c.a, c.b)) return false
-      for (let j = 0; j < i - 1; j++) {
-        const prev = copper[j]
-        if (c.owners[0] !== prev.owners[0]) continue
-        if (segmentDistance([prev.a, prev.b], [c.a, c.b]) < 1e-7) return false
-      }
-    }
-    return (
-      !index.firstConflict(copper, occupied, clearance - 1e-7) &&
-      !index.firstConflict(copper, copper, gap - 1e-7)
-    )
-  }
-  const meetsSpacing = (rails: Trace[]): boolean =>
-    pairCouplingReports(input, rails).every((report) => report.matched)
-  for (const { points, polarity } of spines(a, b, pitch)) {
+  const clearanceContext = { edge, index, occupied, clearance, gap }
+  for (const { points, polarity } of spines({ a, b, pitch })) {
     const rails = members.map((c, i): Trace => {
       const path = offsetPath(
         points,
         ((i === 0 ? 1 : -1) * polarity * pitch) / 2,
       )
       const [p, q] = c.pointsToConnect
-      const start = advance(p, directions[a.heading], polarity * shoulder)
-      const end = advance(q, directions[b.heading], -polarity * shoulder)
+      const start = advance({
+        point: p,
+        direction: directions[a.heading],
+        distance: polarity * shoulder,
+      })
+      const end = advance({
+        point: q,
+        direction: directions[b.heading],
+        distance: -polarity * shoulder,
+      })
       const route = [p, start, ...path, end, q].map(
         ({ x, y }): Wire => ({ x, y, width, layer, route_type: "wire" }),
       )
@@ -298,11 +372,11 @@ export function pairedElbows({
         coupledSection: [2, route.length - 3],
       }
     })
-    if (!isClear(rails)) continue
+    if (!isClear(rails, clearanceContext)) continue
     const lengths = rails.map((t) => length(t.route))
     const skew = Math.abs(lengths[0] - lengths[1])
     if (skew < 1e-7) {
-      if (meetsSpacing(rails)) return rails
+      if (meetsSpacing(input, rails)) return rails
       continue
     }
     const short = Number(lengths[1] < lengths[0])
@@ -317,7 +391,8 @@ export function pairedElbows({
       const tuned = rails.slice()
       tuned[short] = adjusted
       tuned[1 - short] = mate
-      if (isClear(tuned) && meetsSpacing(tuned)) return tuned
+      if (isClear(tuned, clearanceContext) && meetsSpacing(input, tuned))
+        return tuned
     }
   }
 }
