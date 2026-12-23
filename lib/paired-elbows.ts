@@ -250,6 +250,17 @@ export function pairedElbows({
     }),
   )
   if (!a || !b) return
+  // An aligned pair already has a straight corridor. Do not introduce
+  // turns just to redistribute its approach lengths.
+  const displacement = {
+    x: b.center.x - a.center.x,
+    y: b.center.y - a.center.y,
+  }
+  if (
+    a.heading === b.heading &&
+    Math.abs(cross(directions[a.heading], displacement)) < 1e-7
+  )
+    return
   const isClear = (rails: Trace[]): boolean => {
     const copper = rails.flatMap(routeCopper)
     for (const [i, c] of copper.entries()) {
