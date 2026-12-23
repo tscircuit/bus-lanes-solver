@@ -162,7 +162,8 @@ export function alignCoupledCarriers({
   tuneSharedCorridors({
     input: { ...input, traces, connections, buses: [] },
     result,
-    options: { packMeanders: true },
+    // Every other net still has to route around these pairs.
+    options: { packMeanders: true, compactLobes: true },
     busTargets,
   })
   const tuned = combine(carriers, result)
