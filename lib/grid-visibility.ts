@@ -3,14 +3,14 @@ import {
   type LengthSearchLabel,
 } from "./length-search-frontier"
 import { GridComponents } from "./grid-components"
+import { isConvexOutline } from "./is-convex-outline"
 import { getBoardGrid } from "./board-grid"
 import type { Point, SimpleRouteJson } from "./types"
 import type { GridHeap } from "./grid-heap"
 import { acquireGridScratch, type GridScratchLease } from "./grid-scratch"
 import { distance, length, simplify, segmentDistance } from "./geometry"
 import {
-  VectorScene,
-  clearanceToCopper,
+  type VectorScene,
   copperTooClosePrepared,
   prepareCopper,
   type PreparedCopper,
@@ -364,6 +364,7 @@ export class GridHistoryProjector {
  * Conservative occupied cells accelerate dense pad fields. Every accepted edge
  * and endpoint connector is checked against continuous copper geometry. */
 export class GridVisibilitySearch extends GridHistoryProjector {
+  private readonly checkOutlineEdges: boolean
   /** Shared continuous occupancy predicates for a search that changes layers.
    * The caller owns its frontier; no A* scratch arrays are exposed. */
   getRoutingAccess(): GridRoutingAccess {
@@ -384,8 +385,7 @@ export class GridVisibilitySearch extends GridHistoryProjector {
           const a = this.point(id),
             b = this.point(next)
           if (
-            (this.scene.input.outline?.length &&
-              !this.scene.boardEdgeIsClear(a, b)) ||
+            (this.checkOutlineEdges && !this.scene.boardEdgeIsClear(a, b)) ||
             !this.edgeClear(a.x, a.y, b.x, b.y, this.copperBuckets)
           ) {
             this.hardEdgeBlocked[id] |= neighbor.bit
@@ -466,6 +466,10 @@ export class GridVisibilitySearch extends GridHistoryProjector {
     },
   ) {
     super(scene, grid)
+    // getBoardGrid already certifies both endpoints with the full margin.
+    // Insetting a convex board preserves convexity, so the chord is clear.
+    const { outline } = scene.input
+    this.checkOutlineEdges = !!outline?.length && !isConvexOutline(outline)
     const b = this.gridBounds
     // Physical soft clearance keeps legal parallel BGA lanes available.
     this.softMargin = scene.margin
@@ -590,7 +594,13 @@ export class GridVisibilitySearch extends GridHistoryProjector {
             const id = x + row
             if (this.blocked[id] || testedBy[id] === copperStamp) continue
             testedBy[id] = copperStamp
-            if (circle) {
+            if (copper.rect && !copper.orientedRect) {
+              const { minX, minY, maxX, maxY } = copper.rect
+              const px = this.xs[x]
+              const gapX = Math.max(minX - px, 0, px - maxX)
+              const gapY = Math.max(minY - py, 0, py - maxY)
+              if (Math.hypot(gapX, gapY) < threshold) this.blocked[id] = 1
+            } else if (circle) {
               const dx = this.xs[x] - copper.a.x
               if (Math.sqrt(dx * dx + dy * dy) - copper.radius < threshold)
                 this.blocked[id] = 1
@@ -1267,7 +1277,7 @@ export class GridVisibilitySearch extends GridHistoryProjector {
           hardEdgeKnown[curId] |= bit
           hardEdgeKnown[id] |= reverse
           if (
-            (this.scene.input.outline?.length &&
+            (this.checkOutlineEdges &&
               !this.scene.boardEdgeIsClear(
                 { x: xs[x], y: ys[y] },
                 { x: px, y: py },
