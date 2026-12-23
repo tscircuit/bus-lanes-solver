@@ -20,3 +20,4 @@ export {
 } from "./tune-coupled-carriers"
 export { length as getPlanarLength } from "./geometry"
 export { assertMatchedCarriers } from "./assert-matched-carriers"
+export { traceLength } from "./trace-length"
