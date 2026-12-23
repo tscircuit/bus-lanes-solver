@@ -21,3 +21,9 @@ export {
 export { length as getPlanarLength } from "./geometry"
 export { assertMatchedCarriers } from "./assert-matched-carriers"
 export { traceLength } from "./trace-length"
+export {
+  balancePairDelay,
+  type DelayPair,
+  type DelayPath,
+} from "./balance-pair-delay"
+export type { PropagationDelay } from "./measure-signal-path"

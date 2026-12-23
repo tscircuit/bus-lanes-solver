@@ -43,6 +43,7 @@ type CopperNodeId = number
 interface CopperGraph {
   points: Terminal[]
   links: Map<CopperNodeId, number>[]
+  delay?: PropagationDelay
 }
 
 function getOrAddCopperNode(graph: CopperGraph, point: Terminal): CopperNodeId {
@@ -67,13 +68,25 @@ function connectCopper({
   lengthMm: number
 }): void {
   if (fromNode === toNode) return
+  let weight = lengthMm
+  if (graph.delay) {
+    const a = graph.points[fromNode]
+    const b = graph.points[toNode]
+    const rate =
+      a.layer === b.layer
+        ? graph.delay.psPerMm[a.layer]
+        : graph.delay.viaPsPerMm
+    if (!Number.isFinite(rate) || rate <= 0)
+      throw Error("Expected a positive finite propagation delay")
+    weight *= rate
+  }
   graph.links[fromNode].set(
     toNode,
-    Math.min(graph.links[fromNode].get(toNode) ?? Infinity, lengthMm),
+    Math.min(graph.links[fromNode].get(toNode) ?? Infinity, weight),
   )
   graph.links[toNode].set(
     fromNode,
-    Math.min(graph.links[toNode].get(fromNode) ?? Infinity, lengthMm),
+    Math.min(graph.links[toNode].get(fromNode) ?? Infinity, weight),
   )
 }
 
@@ -104,6 +117,8 @@ function addTraceCopper({
       continue
     for (const [index, point] of trace.route.entries()) {
       if (point.route_type === "via") {
+        if (graph.delay && !input.layerDepths)
+          throw Error("Via delay requires copper layer depths")
         const span = getRouteViaSpanLayers({
           fromLayer: point.from_layer,
           toLayer: point.to_layer,
@@ -197,8 +212,8 @@ function shortestCopperPathLength({
     const current = queue.pop()
     if (current.f !== shortest.get(current.node)) continue
     if (current.node === end) return current.f
-    for (const [next, lengthMm] of graph.links[current.node]) {
-      const candidate = current.f + lengthMm
+    for (const [next, weight] of graph.links[current.node]) {
+      const candidate = current.f + weight
       if (candidate >= (shortest.get(next) ?? Infinity)) continue
       shortest.set(next, candidate)
       queue.push({ node: next, f: candidate })
@@ -207,10 +222,16 @@ function shortestCopperPathLength({
   return null
 }
 
-/** Shortest connected pad-to-pad centerline in board-world mm, right-handed:
- * +X right, +Y up, +Z toward the top layer. Branch stubs add no path length.
- * Via travel contributes only when the board specifies copper depths. */
+export interface PropagationDelay {
+  psPerMm: Record<Wire["layer"], number>
+  viaPsPerMm: number
+}
+
+/** Shortest connected pad-to-pad path in board-world mm, or picoseconds
+ * with a propagation model. Branch stubs do not contribute to the path.
+ * Via travel requires the physical copper layer depths. */
 export function measureSignalPath({
+  delay,
   input,
   traces,
   connectionName,
@@ -222,8 +243,9 @@ export function measureSignalPath({
   connectionName: ConnectionName
   from: Terminal
   to: Terminal
+  delay?: PropagationDelay
 }): number | null {
-  const graph: CopperGraph = { points: [], links: [] }
+  const graph: CopperGraph = { points: [], links: [], delay }
   const segments = addTraceCopper({ input, traces, connectionName, graph })
   const start = getOrAddCopperNode(graph, from)
   const end = getOrAddCopperNode(graph, to)
