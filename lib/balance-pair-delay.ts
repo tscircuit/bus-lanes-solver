@@ -1,3 +1,4 @@
+import { applyToPoint, compose, rotate, translate } from "transformation-matrix"
 import { measureSignalPath, type PropagationDelay } from "./measure-signal-path"
 import { CopperIndex } from "./copper-index"
 import {
@@ -11,6 +12,7 @@ import type {
   Trace,
   Wire,
   Terminal,
+  Point,
   ConnectionName,
   SimpleRouteJson,
 } from "./types"
@@ -67,39 +69,40 @@ function foldBank({
   straight: number
   pitch: number
 }): Wire[] {
-  const { a, b, length } = span
-  const ux = (b.x - a.x) / length
-  const uy = (b.y - a.y) / length
+  const { a, b } = span
+  // Local +x runs from the start of the span towards its end.
+  const foldToBoardTransform = compose(
+    translate(a.x, a.y),
+    rotate(Math.atan2(b.y - a.y, b.x - a.x)),
+  )
   const flat = pitch
   const period = 4 * corner + flat + pitch
   const height = 2 * corner + straight
-  const point = (x: number, y: number): Wire => ({
-    ...a,
-    x: a.x + ux * x - uy * y,
-    y: a.y + uy * x + ux * y,
-  })
-  const result: Wire[] = []
+  const fold: Point[] = []
   for (let j = 0; j < folds; j++) {
     let x = start + j * period
-    result.push(point(x, 0))
+    fold.push({ x, y: 0 })
     if (straight > 1e-7)
-      result.push(
-        point(x + corner, sign * corner),
-        point(x + corner, sign * (corner + straight)),
+      fold.push(
+        { x: x + corner, y: sign * corner },
+        { x: x + corner, y: sign * (corner + straight) },
       )
-    result.push(
-      point(x + 2 * corner, sign * height),
-      point(x + 2 * corner + flat, sign * height),
+    fold.push(
+      { x: x + 2 * corner, y: sign * height },
+      { x: x + 2 * corner + flat, y: sign * height },
     )
     x += flat + 4 * corner
     if (straight > 1e-7)
-      result.push(
-        point(x - corner, sign * (corner + straight)),
-        point(x - corner, sign * corner),
+      fold.push(
+        { x: x - corner, y: sign * (corner + straight) },
+        { x: x - corner, y: sign * corner },
       )
-    result.push(point(x, 0))
+    fold.push({ x, y: 0 })
   }
-  return result
+  return fold.map((point) => ({
+    ...a,
+    ...applyToPoint(foldToBoardTransform, point),
+  }))
 }
 
 // Use a short 45-degree entry and exit on each fold. Solve for the
@@ -185,14 +188,25 @@ function canInsert({
   return true
 }
 
-type Measure = (signal: DelayPath) => number
+interface DelayContext {
+  input: SimpleRouteJson
+  traces: Trace[]
+  delay: PropagationDelay
+}
+
+function measureDelay(signal: DelayPath, context: DelayContext): number {
+  const delayPs = measureSignalPath({ ...context, ...signal })
+  if (delayPs === null)
+    throw Error("Missing timing path on " + signal.connectionName)
+  return delayPs
+}
+
 interface Adjustment {
   signal: DelayPath
   current: number
   target: number
   tolerance: number
-  delay: PropagationDelay
-  measure: Measure
+  context: DelayContext
 }
 
 function extendSpan({
@@ -207,7 +221,7 @@ function extendSpan({
   extra: number
 }): number | undefined {
   const { trace, index } = span
-  const { signal, current, target, tolerance, measure } = adjustment
+  const { signal, current, target, tolerance, context } = adjustment
   for (const bank of banks({ span, extra, space: space.space })) {
     if (!canInsert({ space, span, bank })) continue
     const original = trace.route
@@ -217,7 +231,7 @@ function extendSpan({
       ...original.slice(index + 1),
     ]
     // A legal fold on a branch may add nothing to the actual timing path.
-    const next = measure(signal)
+    const next = measureDelay(signal, context)
     if (next <= target + tolerance && next > current + 1e-6) return next
     trace.route = original
     return
@@ -233,7 +247,7 @@ function extendPath({
   space: RoutingSpace
   adjustment: Adjustment
 }): number | undefined {
-  const { current, target, delay } = adjustment
+  const { current, target, context } = adjustment
   // Fit the entire adjustment first. When blocked, distribute it over
   // several spans. Stop subdividing once below the requested resolution.
   const remaining = target - current
@@ -242,7 +256,7 @@ function extendPath({
     const steps = gain === remaining ? [gain, gain * 0.75] : [gain]
     for (const step of steps) {
       for (const span of spans) {
-        const extra = step / delay.psPerMm[span.a.layer]
+        const extra = step / context.delay.psPerMm[span.a.layer]
         const result = extendSpan({ span, space, adjustment, extra })
         if (result !== undefined) return result
       }
@@ -256,25 +270,22 @@ function routedCopper(input: SimpleRouteJson, traces: Trace[]): Copper[] {
 }
 
 function balanceSignal({
-  input,
-  output,
   obstacles,
   adjustment,
 }: {
-  input: SimpleRouteJson
-  output: Trace[]
   obstacles: Copper[]
   adjustment: Adjustment
 }): void {
-  const { signal, target, tolerance } = adjustment
+  const { signal, target, tolerance, context } = adjustment
+  const { input, traces } = context
   const connection = input.connections.find(
     (c) => c.name === signal.connectionName,
   )
   if (!connection) throw Error("Missing pair connection")
-  const members = output.filter(
+  const members = traces.filter(
     (t) => t.connection_name === signal.connectionName,
   )
-  const others = output.filter(
+  const others = traces.filter(
     (t) => t.connection_name !== signal.connectionName,
   )
   const staticCopper = [...obstacles, ...routedCopper(input, others)]
@@ -323,12 +334,7 @@ export function balancePairDelay({
 }): Trace[] {
   const output = traces.map((t) => ({ ...t, route: t.route.slice() }))
   const obstacles = fixedCopper(input)
-  const measure = (signal: DelayPath): number => {
-    const value = measureSignalPath({ input, traces: output, ...signal, delay })
-    if (value === null)
-      throw Error("Missing timing path on " + signal.connectionName)
-    return value
-  }
+  const context = { input, traces: output, delay }
   const claimed = new Set<ConnectionName>()
   for (const { signals, tolerancePs } of pairs) {
     for (const { connectionName } of signals) {
@@ -338,19 +344,21 @@ export function balancePairDelay({
     }
     if (!Number.isFinite(tolerancePs) || tolerancePs <= 0)
       throw Error("A positive delay tolerance is required")
-    const [a, b] = signals.map(measure)
-    if (Math.abs(a - b) <= tolerancePs) continue
-    const signal = a < b ? signals[0] : signals[1]
+    const [aPs, bPs] = signals.map((signal) => measureDelay(signal, context))
+    if (Math.abs(aPs - bPs) <= tolerancePs) continue
+    const signal = aPs < bPs ? signals[0] : signals[1]
     const adjustment = {
       signal,
-      current: Math.min(a, b),
-      target: Math.max(a, b),
+      current: Math.min(aPs, bPs),
+      target: Math.max(aPs, bPs),
       tolerance: tolerancePs,
-      delay,
-      measure,
+      context,
     }
-    balanceSignal({ input, output, obstacles, adjustment })
-    if (Math.abs(measure(signals[0]) - measure(signals[1])) > tolerancePs)
+    balanceSignal({ obstacles, adjustment })
+    const [firstPs, secondPs] = signals.map((signal) =>
+      measureDelay(signal, context),
+    )
+    if (Math.abs(firstPs - secondPs) > tolerancePs)
       throw Error(
         "Insufficient room for delay tuning on " + signal.connectionName,
       )

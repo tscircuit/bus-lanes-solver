@@ -2,6 +2,24 @@ import { test, expect } from "bun:test"
 import { measureSignalPath } from "../lib/measure-signal-path"
 import type { Wire, Trace, SimpleRouteJson } from "../lib/types"
 
+function pin({
+  x,
+  layer,
+  y = 0,
+}: {
+  x: number
+  layer: string
+  y?: number
+}): Wire {
+  return {
+    route_type: "wire",
+    x,
+    y,
+    layer,
+    width: 0.1,
+  }
+}
+
 test("electrical delay accounts for the used barrel and ignores open branches", () => {
   const input: SimpleRouteJson = {
     layerCount: 4,
@@ -11,31 +29,27 @@ test("electrical delay accounts for the used barrel and ignores open branches", 
     connections: [],
     obstacles: [],
   }
-  const pin = (x: number, layer: string, y = 0): Wire => ({
-    route_type: "wire",
-    x,
-    y,
-    layer,
-    width: 0.1,
-  })
-  const from = pin(0, "top")
-  const to = pin(5, "inner1")
+  const from = pin({ x: 0, layer: "top" })
+  const to = pin({ x: 5, layer: "inner1" })
   const trace: Trace = {
     type: "pcb_trace",
     pcb_trace_id: "pair",
     connection_name: "signal",
     route: [
       from,
-      pin(2, "top"),
+      pin({ x: 2, layer: "top" }),
       { route_type: "via", x: 2, y: 0, from_layer: "top", to_layer: "inner1" },
-      pin(2, "inner1"),
+      pin({ x: 2, layer: "inner1" }),
       to,
     ],
   }
   const stub = {
     ...trace,
     pcb_trace_id: "stub",
-    route: [pin(4, "inner1"), pin(4, "inner1", 2)],
+    route: [
+      pin({ x: 4, layer: "inner1" }),
+      pin({ x: 4, layer: "inner1", y: 2 }),
+    ],
   }
   const path = {
     input,

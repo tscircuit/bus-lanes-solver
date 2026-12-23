@@ -3,14 +3,17 @@ import { balancePairDelay, type DelayPair } from "../lib/balance-pair-delay"
 import { measureSignalPath } from "../lib/measure-signal-path"
 import type { SimpleRouteJson, Trace, Wire } from "../lib/types"
 
-test("tune a shorter path only when a clear fold fits", () => {
-  const point = (x: number, y: number): Wire => ({
+function point(x: number, y: number): Wire {
+  return {
     x,
     y,
     width: 0.1,
     route_type: "wire",
     layer: "top",
-  })
+  }
+}
+
+test("tune a shorter path only when a clear fold fits", () => {
   const connections = [
     { name: "a", pointsToConnect: [point(0, 0), point(2, 0)] },
     { name: "b", pointsToConnect: [point(0, 1), point(3, 1)] },
