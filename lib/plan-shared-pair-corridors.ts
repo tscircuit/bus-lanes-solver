@@ -8,7 +8,7 @@ import {
   pairHasUnroutedNativePads,
   routeCoupledPair,
 } from "./coupled-pair-routing"
-import { length } from "./geometry"
+import { distance, length } from "./geometry"
 import { RouteConflictIndex } from "./route-conflict-index"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { PAIR_CORRIDOR_STEPS, runBoundedRouting } from "./run-bounded-routing"
@@ -23,6 +23,34 @@ interface Choice {
   provisional: boolean
   copper: Array<{ name: ConnectionName; copper: Copper[] }>
   escapes: Trace[]
+}
+
+/** A search for new via sites, instead of using the allocated ones. */
+interface SiteRematch {
+  /** Every connection whose sites move together. */
+  connectionNames: readonly ConnectionName[]
+  neighbors: Choice[]
+  siteAttempt: number
+}
+
+/** Moving the via sites of every pair disturbs the routes planned around them,
+ * so it has to save at least 5% of the pair copper. */
+const maxMovedSiteLengthRatio = 0.95
+
+function shortestPlanLength(plans: Choice[][]): number {
+  const lengths = plans.map((plan) =>
+    plan.reduce((sum, choice) => sum + choice.length, 0),
+  )
+  return Math.min(...lengths)
+}
+
+/** True when every escape of the first set ends at a via site of the second. */
+function haveSameSites(first: Trace[], second: Trace[]): boolean {
+  const sites = second.map((escape) => escape.route.at(-1)!)
+  return first.every((escape) => {
+    const site = escape.route.at(-1)!
+    return sites.some((other) => distance(site, other) < 1e-6)
+  })
 }
 
 type PairSceneKey = string
@@ -131,15 +159,13 @@ export function* planSharedPairCorridors(options: {
     layer,
     variant,
     allowProvisionalPairTuning,
-    neighbors = [],
-    siteAttempt = 0,
+    rematch,
   }: {
     index: number
     layer: string
     variant: number | readonly [number, number]
     allowProvisionalPairTuning: boolean
-    neighbors?: Choice[]
-    siteAttempt?: number
+    rematch?: SiteRematch
   }): Generator<undefined, void> {
     const searchKey = JSON.stringify([
       index,
@@ -147,8 +173,8 @@ export function* planSharedPairCorridors(options: {
       variant,
       allowProvisionalPairTuning,
     ])
-    if (!neighbors.length && searched.has(searchKey)) return
-    if (!neighbors.length) searched.add(searchKey)
+    if (!rematch && searched.has(searchKey)) return
+    if (!rematch) searched.add(searchKey)
     const pair = pairs[index]
     const reserved = typeof variant === "number" && variant >= 100
     const sceneKey = JSON.stringify([index, layer, reserved])
@@ -200,14 +226,14 @@ export function* planSharedPairCorridors(options: {
         generatedEscapes.has(escape) &&
         pair.connectionNames.includes(escape.connection_name!),
     )
-    if (neighbors.length && nativeInput && !useNative) {
+    const allocatedEscapes = ownEscapes
+    if (rematch && nativeInput && !useNative) {
       const rematched = rematchPairEscapes({
         nativeInput,
         local,
-        connectionNames: pair.connectionNames,
-        neighbors,
+        rematch,
+        pairNames: pair.connectionNames,
         layer,
-        siteAttempt,
       })
       if (!rematched) {
         yield
@@ -216,9 +242,17 @@ export function* planSharedPairCorridors(options: {
       local = rematched.input
       ownEscapes = rematched.escapes
     }
+    // Without neighbors to avoid, unmoved sites repeat a known corridor.
+    if (
+      rematch?.neighbors.length === 0 &&
+      haveSameSites(ownEscapes, allocatedEscapes)
+    ) {
+      yield
+      return
+    }
     const localFixed =
       local.traces === input.traces ? fixed : fixedCopper(local)
-    const neighborCopper = neighbors.flatMap((choice) =>
+    const neighborCopper = (rematch?.neighbors ?? []).flatMap((choice) =>
       choice.copper.flatMap((record) => record.copper),
     )
     const search = runBoundedRouting(
@@ -353,16 +387,16 @@ export function* planSharedPairCorridors(options: {
           visit([...selected, choice], index + 1)
     }
     visit([], 0)
-    // Independent shortest corridors can block one another on every offered
-    // combination. Give each pair one bounded attempt around the other pairs'
-    // best choices instead of repeating only unconstrained searches.
-    if (
+    const isBlocked =
       freshDogbones &&
       options.preferPackageOnlyTuning &&
       !plans.length &&
       domains.every((choices) => choices.length) &&
       (!nativeInput || !allowProvisionalPairTuning)
-    ) {
+    // Independent shortest corridors can block one another on every offered
+    // combination. Give each pair one bounded attempt around the other pairs'
+    // best choices instead of repeating only unconstrained searches.
+    if (isBlocked) {
       let repairs = 0
       const pairRepairLimit = nativeInput ? 4 : 2
       const repairLimit = pairs.length * pairRepairLimit
@@ -415,14 +449,44 @@ export function* planSharedPairCorridors(options: {
               layer,
               variant,
               allowProvisionalPairTuning,
-              neighbors,
-              siteAttempt: pairRepairs - 1,
+              rematch: {
+                connectionNames: pairs[index].connectionNames,
+                neighbors,
+                siteAttempt: pairRepairs - 1,
+              },
             })
             visit([], 0)
             if (plans.length) break
           }
           if (plans.length || pairRepairs >= pairRepairLimit) break
         }
+      }
+    }
+    // The allocated via sites can put one pair in the direct path of another.
+    // Offer the sites of the other quadrants too, so that a detour is not the
+    // only way around it.
+    if (isBlocked && nativeInput) {
+      const repairedPlans = plans.splice(0)
+      const repairedDomains = domains.map((choices) => [...choices])
+      const repairedGeometry = geometry.map((keys) => new Set(keys))
+      const connectionNames = pairs.flatMap((pair) => pair.connectionNames)
+      for (const siteAttempt of [0, 1, 2, 3])
+        for (const index of pairs.keys())
+          yield* searchChoice({
+            index,
+            layer: pairLayers(index)[0],
+            variant,
+            allowProvisionalPairTuning,
+            rematch: { connectionNames, neighbors: [], siteAttempt },
+          })
+      visit([], 0)
+      const maxLength =
+        maxMovedSiteLengthRatio * shortestPlanLength(repairedPlans)
+      if (shortestPlanLength(plans) > maxLength) {
+        // Forget the moved sites, so that no later pass prefers them either.
+        plans.splice(0, plans.length, ...repairedPlans)
+        domains.splice(0, domains.length, ...repairedDomains)
+        geometry.splice(0, geometry.length, ...repairedGeometry)
       }
     }
     const busNames = new Set(input.buses?.flatMap((bus) => bus.connectionNames))
@@ -492,18 +556,17 @@ export function* planSharedPairCorridors(options: {
 function rematchPairEscapes({
   nativeInput,
   local,
-  connectionNames,
-  neighbors,
+  rematch,
+  pairNames,
   layer,
-  siteAttempt,
 }: {
   nativeInput: SimpleRouteJson
   local: SimpleRouteJson
-  connectionNames: readonly ConnectionName[]
-  neighbors: Choice[]
+  rematch: SiteRematch
+  pairNames: readonly ConnectionName[]
   layer: string
-  siteAttempt: number
 }): { input: SimpleRouteJson; escapes: Trace[] } | null {
+  const { connectionNames, neighbors, siteAttempt } = rematch
   const members = nativeInput.connections.filter((connection) =>
     connectionNames.includes(connection.name),
   )
@@ -537,7 +600,9 @@ function rematchPairEscapes({
       throw error
     return null
   }
-  const escapes = ownedSignalEscapes(nativeInput, generated.traces)
+  const escapes = ownedSignalEscapes(nativeInput, generated.traces).filter(
+    (escape) => pairNames.includes(escape.connection_name!),
+  )
   return {
     escapes,
     input: {
