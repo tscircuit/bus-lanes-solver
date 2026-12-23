@@ -37,6 +37,7 @@ function isDrillablePad(params: {
 /** The pad centre is clear of other nets' copper on every layer a through
  * via would cross. */
 function isPadCenterClear(params: {
+  input: SimpleRouteJson
   connection: Connection
   point: Terminal
   copper: Copper[]
@@ -50,7 +51,11 @@ function isPadCenterClear(params: {
       ...connection.pointsToConnect.map((p) => p.pcb_port_id),
     ].filter((id): id is string => !!id),
   )
-  const reach = options.viaDiameter / 2 + options.clearance - 1e-9
+  const clearance = Math.max(
+    options.clearance,
+    params.input.minViaEdgeToPadEdgeClearance ?? 0,
+  )
+  const reach = options.viaDiameter / 2 + clearance - 1e-9
   return copper.every(
     (c) =>
       c.owners.some((owner) => own.has(owner)) ||
@@ -59,7 +64,7 @@ function isPadCenterClear(params: {
 }
 
 export function canLaunchInPad(
-  params: Parameters<typeof isPadCenterClear>[0] & { input: SimpleRouteJson },
+  params: Parameters<typeof isPadCenterClear>[0],
 ): boolean {
   const { input, point, options } = params
   return (

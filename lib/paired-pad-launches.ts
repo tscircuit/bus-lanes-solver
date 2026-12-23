@@ -1,3 +1,4 @@
+import { pairedElbows } from "./paired-elbows"
 import { distance } from "./geometry"
 import { signalLayers } from "./flexible-signal-state"
 import { signalDogboneOptions } from "./repair-bus-dogbones"
@@ -121,17 +122,28 @@ function* tryLayer({
     connections: ports.map((p) => p.connection),
     traces: [...(input.traces ?? []), ...escapes],
   }
-  const corridor = runBoundedRouting(
-    routeCoupledPair(scene, pair, fixedCopper(scene)),
-    PAIR_CORRIDOR_STEPS,
-  )
-  let next = corridor.next()
-  while (!next.done) {
-    yield "Routing paired pad launches"
-    next = corridor.next()
+  const copper = fixedCopper(scene)
+  let rails = pairedElbows({
+    input: scene,
+    members: scene.connections,
+    pair,
+    occupied: copper,
+    index,
+  })
+  if (!rails) {
+    const corridor = runBoundedRouting(
+      routeCoupledPair(scene, pair, copper),
+      PAIR_CORRIDOR_STEPS,
+    )
+    let next = corridor.next()
+    while (!next.done) {
+      yield "Routing paired pad launches"
+      next = corridor.next()
+    }
+    rails = next.value ?? undefined
   }
-  if (!next.value) return
-  const paths = next.value.map((t) => {
+  if (!rails) return
+  const paths = rails.map((t) => {
     if (!t.connection_name) throw Error("Pair member is missing its connection")
     const owned = escapes.filter((e) => e.connection_name === t.connection_name)
     return {
