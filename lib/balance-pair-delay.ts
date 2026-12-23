@@ -25,6 +25,8 @@ export interface DelayPath {
 export interface DelayPair {
   signals: [DelayPath, DelayPath]
   tolerancePs: number
+  /** Preferred length mismatch in mm when correcting a delay violation. */
+  lengthTolerance?: number
 }
 interface Span {
   trace: Trace
@@ -194,11 +196,18 @@ interface DelayContext {
   delay: PropagationDelay
 }
 
-function measureDelay(signal: DelayPath, context: DelayContext): number {
-  const delayPs = measureSignalPath({ ...context, ...signal })
-  if (delayPs === null)
+function measurePath(
+  signal: DelayPath,
+  context: {
+    input: SimpleRouteJson
+    traces: Trace[]
+    delay?: PropagationDelay
+  },
+): number {
+  const value = measureSignalPath({ ...context, ...signal })
+  if (value === null)
     throw Error("Missing timing path on " + signal.connectionName)
-  return delayPs
+  return value
 }
 
 interface Adjustment {
@@ -207,6 +216,7 @@ interface Adjustment {
   target: number
   tolerance: number
   context: DelayContext
+  length?: { target: number; tolerance: number }
 }
 
 function extendSpan({
@@ -231,11 +241,38 @@ function extendSpan({
       ...original.slice(index + 1),
     ]
     // A legal fold on a branch may add nothing to the actual timing path.
-    const next = measureDelay(signal, context)
+    const next = measurePath(signal, context)
     if (next <= target + tolerance && next > current + 1e-6) return next
     trace.route = original
     return
   }
+}
+
+// Express both tolerances in millimetres on the candidate layer. When
+// their intervals overlap, equalize the fractions of the two budgets used.
+function jointAdjustments(
+  spans: Span[],
+  adjustment: Adjustment,
+): {
+  span: Span
+  extra: number
+  error: number
+}[] {
+  const { signal, length, context, target, current, tolerance } = adjustment
+  if (!length) return []
+  const { input, traces, delay } = context
+  const gap = length.target - measurePath(signal, { input, traces })
+  const candidates = []
+  for (const span of spans) {
+    const rate = delay.psPerMm[span.a.layer]
+    const ideal = (target - current) / rate
+    const allowance = tolerance / rate
+    const error = (gap - ideal) / (allowance + length.tolerance)
+    const extra = ideal + error * allowance
+    if (Math.abs(error) <= 1 && extra > 0)
+      candidates.push({ span, extra, error: Math.abs(error) })
+  }
+  return candidates.sort((a, b) => a.error - b.error)
 }
 
 function extendPath({
@@ -248,6 +285,10 @@ function extendPath({
   adjustment: Adjustment
 }): number | undefined {
   const { current, target, context } = adjustment
+  for (const { span, extra } of jointAdjustments(spans, adjustment)) {
+    const result = extendSpan({ span, space, adjustment, extra })
+    if (result !== undefined) return result
+  }
   // Fit the entire adjustment first. When blocked, distribute it over
   // several spans. Stop subdividing once below the requested resolution.
   const remaining = target - current
@@ -336,7 +377,7 @@ export function balancePairDelay({
   const obstacles = fixedCopper(input)
   const context = { input, traces: output, delay }
   const claimed = new Set<ConnectionName>()
-  for (const { signals, tolerancePs } of pairs) {
+  for (const { signals, tolerancePs, lengthTolerance } of pairs) {
     for (const { connectionName } of signals) {
       if (claimed.has(connectionName))
         throw Error("Repeated delay path on " + connectionName)
@@ -344,19 +385,31 @@ export function balancePairDelay({
     }
     if (!Number.isFinite(tolerancePs) || tolerancePs <= 0)
       throw Error("A positive delay tolerance is required")
-    const [aPs, bPs] = signals.map((signal) => measureDelay(signal, context))
+    if (
+      lengthTolerance !== undefined &&
+      (!Number.isFinite(lengthTolerance) || lengthTolerance <= 0)
+    )
+      throw Error("A positive length tolerance is required")
+    const [aPs, bPs] = signals.map((signal) => measurePath(signal, context))
     if (Math.abs(aPs - bPs) <= tolerancePs) continue
     const signal = aPs < bPs ? signals[0] : signals[1]
-    const adjustment = {
+    const adjustment: Adjustment = {
       signal,
       current: Math.min(aPs, bPs),
       target: Math.max(aPs, bPs),
       tolerance: tolerancePs,
       context,
     }
+    if (lengthTolerance !== undefined) {
+      const reference = aPs < bPs ? signals[1] : signals[0]
+      adjustment.length = {
+        target: measurePath(reference, { input, traces: output }),
+        tolerance: lengthTolerance,
+      }
+    }
     balanceSignal({ obstacles, adjustment })
     const [firstPs, secondPs] = signals.map((signal) =>
-      measureDelay(signal, context),
+      measurePath(signal, context),
     )
     if (Math.abs(firstPs - secondPs) > tolerancePs)
       throw Error(
