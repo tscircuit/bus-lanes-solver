@@ -8,7 +8,7 @@ export function viaTravel({
   fromLayer,
   toLayer,
 }: {
-  input: SimpleRouteJson
+  input: Pick<SimpleRouteJson, "layerDepths">
   fromLayer: string
   toLayer: string
 }): number {
@@ -20,9 +20,19 @@ export function viaTravel({
   return distance
 }
 
-export function traceLength(input: SimpleRouteJson, trace: Trace): number {
-  let total = length(trace.route)
-  if (!input.layerDepths) return total
+export function traceLength(
+  input: Pick<SimpleRouteJson, "layerDepths">,
+  trace: Trace,
+): number {
+  return length(trace.route) + totalViaTravel(input, trace)
+}
+
+export function totalViaTravel(
+  input: Pick<SimpleRouteJson, "layerDepths">,
+  trace: Trace,
+): number {
+  if (!input.layerDepths) return 0
+  let total = 0
   for (const point of trace.route) {
     if (point.route_type !== "via") continue
     total += viaTravel({

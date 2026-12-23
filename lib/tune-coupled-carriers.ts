@@ -2,7 +2,8 @@ import {
   tuneSmoothLengths,
   IncompleteLengthTuningError,
 } from "./smooth-length-tuning"
-import { distance, length } from "./geometry"
+import { distance } from "./geometry"
+import { totalViaTravel, traceLength } from "./trace-length"
 import { pairCouplingReports } from "./pair-coupling"
 import { tuneSharedCorridors } from "./tune-coupled-lengths"
 import type { ConnectionName, SimpleRouteJson, Trace, Wire } from "./types"
@@ -78,7 +79,7 @@ function projectedLengths({
     spans.set(name, Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy))
   }
   for (const { trace } of carriers)
-    targets.set(trace.connection_name, length(trace.route))
+    targets.set(trace.connection_name, traceLength(input, trace))
   for (const group of input.buses ?? []) {
     if (group.maxLengthSkew === undefined) continue
     const members = new Set(group.connectionNames)
@@ -92,10 +93,18 @@ function projectedLengths({
     }
     const forecast = span + 2 * Math.max(...reserved.map((c) => c.launch))
     const increment = 2 * pitch
-    const target = Number(
+    const planar = Number(
       (Math.round(forecast / increment) * increment).toFixed(6),
     )
-    const shortest = Math.min(...reserved.map((c) => length(c.trace.route)))
+    // Estimate the same layer excursion as the shortest reserved launch.
+    // Only the in-plane distance is quantized to the routing pitch.
+    const travel = Math.min(
+      ...reserved.map(({ trace }) => totalViaTravel(input, trace)),
+    )
+    const target = planar + travel
+    const shortest = Math.min(
+      ...reserved.map((c) => traceLength(input, c.trace)),
+    )
     if (target - shortest <= group.maxLengthSkew) continue
     for (const { trace } of reserved) {
       const name = trace.connection_name
@@ -192,7 +201,7 @@ export function trimCoupledCarriers({
     })
     const carriers = indices.map((i) => splitLaunches(paths[i]))
     const layer = carriers[0].start.layer
-    const target = Math.max(...carriers.map((c) => length(c.trace.route)))
+    const target = Math.max(...carriers.map((c) => traceLength(input, c.trace)))
     const targets = new Map(pair.connectionNames.map((name) => [name, target]))
     const fixed = output.filter((_, i) => !indices.includes(i))
     const connections = carriers.map(({ trace, start, end }) => ({
@@ -212,7 +221,7 @@ export function trimCoupledCarriers({
       ],
     }
     const rails = carriers.map((c) => {
-      if (length(c.trace.route) >= target - 1e-8) return c.rail
+      if (traceLength(input, c.trace) >= target - 1e-8) return c.rail
       return resetApproach(c.rail)
     })
     let result: Trace[]
