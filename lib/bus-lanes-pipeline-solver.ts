@@ -638,6 +638,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private child?: BusLanesSolver
   private escapes: Trace[] = []
   private attempt = 0
+  private layerAttemptOffset = 0
   private completedLanes: Trace[] = []
   private remainingInput?: SimpleRouteJson
   private followingInput?: SimpleRouteJson
@@ -668,6 +669,17 @@ export class BusLanesPipelineSolver extends BaseSolver {
   private readonly planSurfaceAccess: boolean
   /** The request as supplied, before escape site reservations. */
   private readonly suppliedInput: SimpleRouteJson
+  static forPreparedBranchTiming(
+    input: SimpleRouteJson,
+    options: BusLanesPipelineOptions,
+  ): BusLanesPipelineSolver {
+    const solver = new BusLanesPipelineSolver(input, options)
+    // Try the alternate escape orientation first around the fixed taps.
+    // The original assignment remains available after the other rotations.
+    solver.layerAttemptOffset = 1
+    return solver
+  }
+
   constructor(input: SimpleRouteJson, options: BusLanesPipelineOptions = {}) {
     super()
     if (
@@ -1022,6 +1034,12 @@ export class BusLanesPipelineSolver extends BaseSolver {
     }
   }
   private preparation?: Generator<void, void>
+  private get layerAttempt(): number {
+    return (
+      (this.attempt + this.layerAttemptOffset) % this.routingInput.layerCount
+    )
+  }
+
   private *prepare(): Generator<void, void> {
     // Reservations belong to a layer assignment. A retry starts with the
     // original obstacles, including any explicitly reserved escape sites.
@@ -1030,9 +1048,10 @@ export class BusLanesPipelineSolver extends BaseSolver {
       this.child = new BusLanesSolver(this.routingInput, this.options)
       return
     }
+    const attempt = this.layerAttempt
     const { physicalLayers, layers, groups, targets } = allocateSignalLayers(
       this.routingInput,
-      this.attempt,
+      attempt,
     )
     const plan = yield* planParallelBuses(this.routingInput, {
       reserveAccess: this.planSurfaceAccess,
@@ -1055,7 +1074,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     const handoffs = yield* planCarrierEscapes({
       input: this.routingInput,
       options: dogboneOptions,
-      attempt: this.attempt,
+      attempt,
       automaticReservations:
         this.options.reserveEscapeSites === "auto"
           ? this.input.obstacles.length - this.suppliedInput.obstacles.length
@@ -1237,7 +1256,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       surfaceRoutingAttempt = 1
     const needsSharedSurfaceRouting = buses.length > 1 || hasMaxBusLength
     if (
-      this.attempt === surfaceRoutingAttempt &&
+      attempt === surfaceRoutingAttempt &&
       this.options.smoothTuning &&
       this.options.denseSearch &&
       needsSharedSurfaceRouting &&
@@ -1306,7 +1325,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
       )
     if (
       !multilayerBus &&
-      this.attempt === 0 &&
+      attempt === 0 &&
       deferStandalonePairs &&
       (laneInput.buses?.length ?? 0) > 1 &&
       this.options.smoothTuning &&
@@ -1350,7 +1369,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
     }
     if (
       !multilayerBus &&
-      this.attempt === 0 &&
+      attempt === 0 &&
       this.options.smoothTuning &&
       this.options.denseSearch &&
       Math.abs(direction.y) >= Math.abs(direction.x) &&
@@ -1387,7 +1406,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         !hasStandalonePair &&
         (hasMaxBusLength || hasMinBusLength || hasBusLengthSkew)) ||
       (!multilayerBus &&
-        (this.attempt > 0 || Math.abs(direction.x) > Math.abs(direction.y)) &&
+        (attempt > 0 || Math.abs(direction.x) > Math.abs(direction.y)) &&
         backwardFacingPackageTerminals({
           ...this.routingInput,
           connections: this.routingInput.connections.filter((c) =>
@@ -1650,7 +1669,7 @@ export class BusLanesPipelineSolver extends BaseSolver {
         ...(this.carrierStrategy.name === "native_fallback"
           ? { carrierStrategyReason: this.carrierStrategy.reason }
           : {}),
-        layerAttempt: this.attempt,
+        layerAttempt: this.layerAttempt,
         dogbones: this.escapes.length,
         routingStage: this.completedLanes.length
           ? "remaining_signals"

@@ -13,6 +13,7 @@ import { routeAnglesAreConventional } from "./route-angle-validation"
 import { busLengthReports, pairLengthReports } from "./route-lengths"
 import { runBoundedRouting } from "./run-bounded-routing"
 import { shortenPairApproaches } from "./shorten-pair-approaches"
+import { rebuildBlockedTuningBanks } from "./smooth-length-tuning"
 import { tuneGeneratedOrdinaryEscapes } from "./tune-generated-ordinary-escapes"
 import { tuneGeneratedPairEscapes } from "./tune-generated-pair-escapes"
 import type { SimpleRouteJson, SolverOptions, Trace, Wire } from "./types"
@@ -211,6 +212,28 @@ export function* finishSurfaceTiming(
       )
       if (tuned) prepared = tuned
     }
+    let validated = false
+    if (
+      native.layerDepths &&
+      previous.escapes.length &&
+      options.smoothTuning &&
+      !paired.size &&
+      prepared.traces.some((trace) => trace.curvedSegments?.length) &&
+      !accepted()
+    ) {
+      // Retargeting an escape changes the length of its via. Give a blocked
+      // lane its original tuning space back before moving other copper.
+      const rebuilt = rebuildBlockedTuningBanks(prepared.input, prepared.traces)
+      if (rebuilt?.every(geometryIsValid)) {
+        validated = yield* validateSurfaceTiming({
+          input: prepared.input,
+          traces: rebuilt,
+          options,
+          maxSteps,
+        })
+        if (validated) prepared.traces = rebuilt
+      }
+    }
     if (!accepted()) {
       const matched = yield* solveRefinement(
         prepared.input,
@@ -278,13 +301,16 @@ export function* finishSurfaceTiming(
       }
     }
     if (!accepted()) return null
-    const valid = yield* validateSurfaceTiming({
-      input: prepared.input,
-      traces: prepared.traces,
-      options,
-      maxSteps,
-    })
-    if (!valid) return null
+    if (
+      !validated &&
+      !(yield* validateSurfaceTiming({
+        input: prepared.input,
+        traces: prepared.traces,
+        options,
+        maxSteps,
+      }))
+    )
+      return null
     return {
       native,
       pending: prepared.input,
