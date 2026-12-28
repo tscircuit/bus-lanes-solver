@@ -1,4 +1,6 @@
 import { createTerminalViaClearanceChecker } from "./terminal-via-clearance"
+import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
+import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import { foldedTuningLobes } from "./folded-tuning"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
@@ -67,6 +69,69 @@ export function matchSmoothLengths({
     if (!canReduce) throw error
     assertLengthTargets(input, required)
     return tuneSmoothLengths(input, traces, required, options)
+  }
+}
+
+/** Reuse the space occupied by a bank that no longer fits its length target
+ * after generated approaches have moved to their final copper layers. */
+export function rebuildBlockedTuningBanks(
+  input: SimpleRouteJson,
+  traces: Trace[],
+): Trace[] | null {
+  const tune = (carriers: Trace[]) => {
+    const targets = minimumLengthTargets(input, carriers)
+    assertLengthTargets(input, targets)
+    return tuneSmoothLengths(input, carriers, targets, {
+      keepPendingViaSites: true,
+    })
+  }
+  let blocked: string[]
+  try {
+    return tune(traces)
+  } catch (error) {
+    if (!(error instanceof IncompleteLengthTuningError)) return null
+    blocked = error.unfinished
+  }
+  const fixed = fixedCopper(input)
+  const reopened = [...traces]
+  for (const name of blocked) {
+    const index = reopened.findIndex((trace) => trace.connection_name === name)
+    const carrier = reopened[index]
+    if (!carrier?.curvedSegments?.length) continue
+    const connection = input.connections.find(
+      (candidate) => candidate.name === name,
+    )!
+    const { layer, width } = carrier.route[0] as Wire
+    const occupied = [
+      ...fixed,
+      ...reopened.filter((trace) => trace !== carrier).flatMap(routeCopper),
+    ]
+    const route = reduceOrdinaryTurns(
+      carrier.route,
+      new VectorScene(input, connection, width, occupied),
+    )
+    reopened[index] = chamferOrdinaryCorners(
+      input,
+      [
+        {
+          ...carrier,
+          curvedSegments: undefined,
+          route: route.map((point) => ({
+            ...point,
+            route_type: "wire",
+            layer,
+            width,
+          })),
+        },
+      ],
+      occupied,
+    )[0]
+  }
+  if (reopened.every((trace, index) => trace === traces[index])) return null
+  try {
+    return tune(reopened)
+  } catch {
+    return null
   }
 }
 

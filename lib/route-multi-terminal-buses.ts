@@ -12,7 +12,11 @@ import {
   getRouteViaSpanLayers,
 } from "@tscircuit/fanout-solver"
 import { distance } from "./geometry"
-import { busLengthReports, pairLengthReports } from "./route-lengths"
+import {
+  busLengthReports,
+  hasBusLengthConstraints,
+  pairLengthReports,
+} from "./route-lengths"
 import { getSignalPathEndpoints } from "./measure-signal-path"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { selectBranchAttachment } from "./select-branch-attachment"
@@ -301,9 +305,30 @@ function* routeMultiTerminalBusesAttempt({
         })
         if (result) return result
       }
-      const solver = new BusLanesPipelineSolver(request, options)
+      const hasPreparedTimingPaths =
+        terminalIndex === 1 &&
+        prepared.traces.length > 0 &&
+        !!input.layerDepths &&
+        input.layerCount > 2 &&
+        options.smoothTuning &&
+        !request.differentialPairs?.length &&
+        request.buses?.some(
+          (bus) =>
+            hasBusLengthConstraints(bus) &&
+            bus.lengthMatchingPaths?.some((path) =>
+              branchedNames.has(path.connectionName),
+            ),
+        )
+      const solver = hasPreparedTimingPaths
+        ? BusLanesPipelineSolver.forPreparedBranchTiming(request, options)
+        : new BusLanesPipelineSolver(request, options)
       while (!solver.solved && !solver.failed) {
         solver.step()
+        if (hasPreparedTimingPaths && solver.phase === "optimize_envelope") {
+          // Finish the selected branch paths before polishing the trunk
+          // footprint, which only sees the current two-ended request.
+          solver.tryFinalAcceptance()
+        }
         yield
       }
       if (!solver.solved) return null
