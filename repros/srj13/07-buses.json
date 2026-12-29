@@ -1,0 +1,188 @@
+[
+  {
+    "busId": "J2_U1",
+    "connectionNames": [
+      "source_trace_114",
+      "source_trace_115",
+      "source_trace_116",
+      "source_trace_117",
+      "source_trace_118",
+      "source_trace_119",
+      "source_trace_120"
+    ]
+  },
+  {
+    "busId": "J2_U2",
+    "connectionNames": [
+      "source_trace_121",
+      "source_trace_122",
+      "source_trace_123",
+      "source_trace_124",
+      "source_trace_125",
+      "source_trace_126",
+      "source_trace_127"
+    ]
+  },
+  {
+    "busId": "J3_U1",
+    "connectionNames": [
+      "source_trace_130",
+      "source_trace_131",
+      "source_trace_132",
+      "source_trace_133",
+      "source_trace_134",
+      "source_trace_135"
+    ]
+  },
+  {
+    "busId": "J4_U2",
+    "connectionNames": [
+      "source_trace_142",
+      "source_trace_143",
+      "source_trace_144",
+      "source_trace_145",
+      "source_trace_146",
+      "source_trace_147",
+      "source_trace_148",
+      "source_trace_149",
+      "source_trace_150",
+      "source_trace_151",
+      "source_trace_152",
+      "source_trace_153",
+      "source_trace_154",
+      "source_trace_155",
+      "source_trace_156",
+      "source_trace_157",
+      "source_trace_158"
+    ]
+  },
+  {
+    "busId": "J6_U2",
+    "connectionNames": [
+      "source_trace_164",
+      "source_trace_165",
+      "source_trace_166",
+      "source_trace_167",
+      "source_trace_168",
+      "source_trace_169",
+      "source_trace_170",
+      "source_trace_171",
+      "source_trace_172"
+    ]
+  },
+  {
+    "busId": "J6_U1",
+    "connectionNames": [
+      "source_trace_173",
+      "source_trace_174",
+      "source_trace_175",
+      "source_trace_176",
+      "source_trace_177",
+      "source_trace_178",
+      "source_trace_179",
+      "source_trace_180",
+      "source_trace_181"
+    ]
+  },
+  {
+    "busId": "J8_U2",
+    "connectionNames": [
+      "source_trace_195",
+      "source_trace_196",
+      "source_trace_197",
+      "source_trace_198",
+      "source_trace_199",
+      "source_trace_200",
+      "source_trace_201",
+      "source_trace_202"
+    ]
+  },
+  {
+    "busId": "J10_U1",
+    "connectionNames": [
+      "source_trace_225",
+      "source_trace_226",
+      "source_trace_227"
+    ]
+  },
+  {
+    "busId": "J11_U1",
+    "connectionNames": [
+      "source_trace_230",
+      "source_trace_231",
+      "source_trace_232",
+      "source_trace_233",
+      "source_trace_234",
+      "source_trace_235",
+      "source_trace_236",
+      "source_trace_237"
+    ]
+  },
+  {
+    "busId": "J12_U2",
+    "connectionNames": [
+      "source_trace_240",
+      "source_trace_241",
+      "source_trace_242",
+      "source_trace_243",
+      "source_trace_244",
+      "source_trace_245"
+    ]
+  },
+  {
+    "busId": "U_AUX7_U2",
+    "connectionNames": [
+      "source_trace_325",
+      "source_trace_327",
+      "source_trace_329"
+    ]
+  },
+  {
+    "busId": "U_AUX14_U2",
+    "connectionNames": [
+      "source_trace_394",
+      "source_trace_396",
+      "source_trace_398"
+    ]
+  },
+  {
+    "busId": "U_AUX15_U2",
+    "connectionNames": [
+      "source_trace_399",
+      "source_trace_401",
+      "source_trace_403"
+    ]
+  },
+  {
+    "busId": "U_AUX16_U2",
+    "connectionNames": [
+      "source_trace_406",
+      "source_trace_408",
+      "source_trace_410"
+    ]
+  },
+  {
+    "busId": "U_AUX17_U2",
+    "connectionNames": [
+      "source_trace_411",
+      "source_trace_413",
+      "source_trace_415"
+    ]
+  },
+  {
+    "busId": "U_AUX20_U2",
+    "connectionNames": [
+      "source_trace_437",
+      "source_trace_439",
+      "source_trace_441"
+    ]
+  },
+  {
+    "busId": "U_AUX27_U2",
+    "connectionNames": [
+      "source_trace_518",
+      "source_trace_520",
+      "source_trace_522"
+    ]
+  }
+]

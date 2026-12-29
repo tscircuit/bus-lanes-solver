@@ -1,33 +1,36 @@
+import { connectors } from "@tscircuit/solver-utils/connection-tree-routing/internals"
+import { createSegmentVisibilityChecker } from "./create-segment-visibility-checker"
 import { MinHeap } from "./min-heap"
 import { distance, length, simplify } from "./geometry"
 import { VectorScene } from "./vector-scene"
 import type { Point } from "./types"
-/** Analytic octilinear connections: direct, two Ls, and the two possible
- * diagonal/axis tangencies. All bends are derived from endpoint coordinates. */
-export function connectors(a: Point, b: Point): Point[][] {
-  const dx = b.x - a.x,
-    dy = b.y - a.y,
-    sx = Math.sign(dx),
-    sy = Math.sign(dy),
-    d = Math.min(Math.abs(dx), Math.abs(dy))
-  if (
-    Math.min(Math.abs(dx), Math.abs(dy)) < 1e-10 ||
-    Math.abs(Math.abs(dx) - Math.abs(dy)) < 1e-10
+export { connectors } from "@tscircuit/solver-utils/connection-tree-routing/internals"
+
+/** Return an obstacle-clear octilinear lower-bound path, when one exists. */
+export function getShortestVisibleConnector({
+  scene,
+  start,
+  end,
+  maxLength = Infinity,
+  pathCost = length,
+}: {
+  scene: VectorScene
+  start: Point
+  end: Point
+  maxLength?: number
+  pathCost?: (path: Point[]) => number
+}): Point[] | undefined {
+  const dx = Math.abs(end.x - start.x)
+  const dy = Math.abs(end.y - start.y)
+  const lowerBound = Math.max(dx, dy) + (Math.SQRT2 - 1) * Math.min(dx, dy)
+  return connectors(start, end).find(
+    (path) =>
+      length(path) <= Math.min(maxLength, lowerBound) + 1e-9 &&
+      scene.pathVisible(path) &&
+      (pathCost === length || pathCost(path) <= lowerBound + 1e-9),
   )
-    return [[a, b]]
-  const lead = (Math.max(Math.abs(dx), Math.abs(dy)) - d) / 2
-  const centered =
-    Math.abs(dx) > Math.abs(dy)
-      ? [a, { x: a.x + sx * lead, y: a.y }, { x: b.x - sx * lead, y: b.y }, b]
-      : [a, { x: a.x, y: a.y + sy * lead }, { x: b.x, y: b.y - sy * lead }, b]
-  return [
-    centered,
-    [a, { x: a.x + sx * d, y: a.y + sy * d }, b],
-    [a, { x: b.x - sx * d, y: b.y - sy * d }, b],
-    [a, { x: a.x, y: b.y }, b],
-    [a, { x: b.x, y: a.y }, b],
-  ]
 }
+
 interface Label {
   id: number
   g: number
@@ -61,23 +64,13 @@ export class VectorVisibilitySearch {
       this.geometryLoaded = true
       // A clear analytic octilinear shortest path cannot be improved by a
       // visibility search. Avoid constructing unrelated package geometry.
-      const lowerBound =
-        Math.max(
-          Math.abs(this.end.x - this.start.x),
-          Math.abs(this.end.y - this.start.y),
-        ) +
-        (Math.SQRT2 - 1) *
-          Math.min(
-            Math.abs(this.end.x - this.start.x),
-            Math.abs(this.end.y - this.start.y),
-          )
-      for (const path of connectors(this.start, this.end)) {
-        if (
-          length(path) > lowerBound + 1e-9 ||
-          !this.scene.pathVisible(path) ||
-          (this.pathCost !== length && this.pathCost(path) > lowerBound + 1e-9)
-        )
-          continue
+      const path = getShortestVisibleConnector({
+        scene: this.scene,
+        start: this.start,
+        end: this.end,
+        pathCost: this.pathCost,
+      })
+      if (path) {
         this.visibleEdges = [path]
         this.result = simplify(path)
         this.solved = true
@@ -107,6 +100,10 @@ export class VectorVisibilitySearch {
       return
     }
     const from = this.vertices[cur.id]
+    const isFirstSegmentVisible = createSegmentVisibilityChecker(
+      this.scene,
+      from,
+    )
     // The visibility graph is implicit: only geometry-derived vertices exist.
     // Each expansion examines whole vector connections, never incremental steps.
     for (let id = 1; id < this.vertices.length; id++) {
@@ -120,7 +117,9 @@ export class VectorVisibilitySearch {
           ? undefined
           : new Map(
               candidates
-                .filter((path) => this.scene.pathVisible(path))
+                .filter((path) =>
+                  this.scene.pathVisible(path, isFirstSegmentVisible),
+                )
                 .map((path) => [path, this.pathCost(path)]),
             )
       if (preferredCosts) candidates = [...preferredCosts.keys()]
@@ -131,7 +130,11 @@ export class VectorVisibilitySearch {
       for (const path of candidates) {
         const g = cur.g + pathCost(path)
         if (g >= (this.best.get(id) ?? Infinity) - 1e-9) continue
-        if (!preferredCosts && !this.scene.pathVisible(path)) continue
+        if (
+          !preferredCosts &&
+          !this.scene.pathVisible(path, isFirstSegmentVisible)
+        )
+          continue
         this.best.set(id, g)
         this.open.push({
           id,

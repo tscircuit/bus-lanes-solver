@@ -1,3 +1,4 @@
+import { orderedBankMembers } from "./bus-lane-violation"
 import { distance, length, simplify } from "./geometry"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -10,7 +11,7 @@ export function* ordinaryRunCandidates(
   a: Point,
   b: Point,
   original: Point[] = [],
-) {
+): Generator<Point[]> {
   const dx = b.x - a.x,
     dy = b.y - a.y
   const x = Math.abs(dx),
@@ -57,10 +58,15 @@ export function simplifyMatchedTraces(
   input: SimpleRouteJson,
   traces: Trace[],
 ): Trace[] {
+  const ordered = orderedBankMembers(input, traces)
   const result = structuredClone(traces)
   const fixed = fixedCopper(input)
   for (const trace of result) {
-    if (trace.coupledSection) continue
+    if (
+      trace.coupledSection ||
+      (trace.connection_name && ordered.has(trace.connection_name))
+    )
+      continue
     const connection = input.connections.find(
       (c) => c.name === trace.connection_name,
     )!

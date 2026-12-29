@@ -1,4 +1,5 @@
 export { BusLanesSolver } from "./bus-lanes-solver"
+export { routeConnectionTrees } from "./board-branches/route-board-branches"
 export type * from "./types"
 export {
   BusLanesPipelineSolver,
@@ -12,3 +13,17 @@ export {
   SingleLayerConnectivitySolver,
   type SingleLayerConnectivityOptions,
 } from "./single-layer-connectivity-solver"
+export { routeCoupledCarriers, type PairPaths } from "./route-coupled-carriers"
+export {
+  alignCoupledCarriers,
+  trimCoupledCarriers,
+} from "./tune-coupled-carriers"
+export { length as getPlanarLength } from "./geometry"
+export { assertMatchedCarriers } from "./assert-matched-carriers"
+export { traceLength } from "./trace-length"
+export {
+  balancePairDelay,
+  type DelayPair,
+  type DelayPath,
+} from "./balance-pair-delay"
+export type { PropagationDelay } from "./measure-signal-path"

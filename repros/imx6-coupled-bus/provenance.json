@@ -1,0 +1,9 @@
+{
+  "benchmark": "ShiboSoftwareDev/core-ddr-benchmark",
+  "benchmarkCommit": "bb46b37e6e72a4adb182bd81de5620f6b4aaf312",
+  "coreCommit": "fcd8a2ac8b4dfa2a29bd20abb48ca8540599ce35",
+  "capture": "https://github.com/tscircuit/core/actions/runs/49115386504",
+  "sha256": "b06d2e688d8078195f1098903a955b44f959cbd1ad70adf59ad7c89d446dc1cf",
+  "input": "Actual bundled BusLanesPipelineSolver constructor arguments from the unmodified native iMX6 user TSX circuit. Geometry, constraints, layer domains and constructor options are unchanged.",
+  "scope": "52 bus paths; the full board also requires remaining autorouter connections."
+}

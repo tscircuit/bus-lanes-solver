@@ -1,12 +1,20 @@
+import { surfaceBridgeGridStep } from "@tscircuit/solver-utils/connection-tree-routing/internals"
+export { surfaceBridgeGridStep }
+import { traceLength, viaTravel } from "./trace-length"
+import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
+import { getSurfaceTerminalAttachments } from "./get-surface-terminal-attachments"
+import { effectiveCarrierLayers } from "./effective-carrier-layers"
+import { CopperIndex } from "./copper-index"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { checkPcbTraceSelfShorts } from "@tscircuit/checks"
+import { balanceChannelBends } from "./balance-channel-bends"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { distance, length, simplify } from "./geometry"
 import { signalLayers } from "./flexible-signal-state"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
 import { joinSignalEscapes } from "./join-signal-escapes"
-import { tuningPathIsSelfClear } from "./length-tuning"
+import { routedPathIsSelfClear } from "./length-tuning"
 import { MinHeap } from "./min-heap"
 import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { signalWidth } from "./repair-bus-dogbones"
@@ -20,12 +28,12 @@ import type {
   Via,
   Wire,
 } from "./types"
-import { fixedCopper, VectorScene } from "./vector-scene"
-import { connectors } from "./vector-visibility"
+import { copperTooClose, fixedCopper, VectorScene } from "./vector-scene"
 
 export interface SurfaceBridgeOptions {
   /** Accumulated congestion cost on the native pad and carrier planes. */
   history?: {
+    layerNames?: string[]
     bounds: SimpleRouteJson["bounds"]
     step: number
     values: readonly Float32Array[]
@@ -68,6 +76,30 @@ function innerCarrier(input: SimpleRouteJson) {
     getCopperLayerNames(input.layerCount).includes(input.allowedLayers[0])
     ? input.allowedLayers[0]
     : undefined
+}
+
+export function surfaceCarrierLayers({
+  input,
+  connection,
+}: {
+  input: SimpleRouteJson
+  connection: Connection
+}): string[] {
+  const pads = connection.pointsToConnect
+  const physical = getCopperLayerNames(input.layerCount)
+  if (
+    pads.length !== 2 ||
+    pads[0].layer !== pads[1].layer ||
+    ![physical[0], physical.at(-1)!].includes(pads[0].layer)
+  )
+    return []
+  const native = pads[0].layer
+  const permitted = effectiveCarrierLayers(input, connection)
+  return permitted.filter(
+    (layer) =>
+      layer !== native &&
+      (/^inner\d+$/.test(layer) || permitted.includes(native)),
+  )
 }
 
 export function surfaceBridgeEligible(
@@ -125,6 +157,7 @@ export function* routeSurfaceBridge(
     hole > diameter
   )
     return null
+  const viaDepth = viaTravel({ input, fromLayer: surface, toLayer: bridge })
   const softPenalty = options.softPenalty ?? 20,
     viaPenalty = options.viaPenalty ?? 4,
     requestedCells = options.maxGridCells ?? 1_000_000,
@@ -155,6 +188,22 @@ export function* routeSurfaceBridge(
       maximumCarrierLength(input, connection.name),
     ),
     fixed = fixedCopper(input),
+    smtPadIndex = new CopperIndex(
+      input.allowViaInPad === true
+        ? []
+        : fixedCopper({
+            ...input,
+            traces: [],
+            obstacles: input.obstacles.filter((obstacle) => {
+              const metadata = (
+                obstacle as typeof obstacle & {
+                  circuitJsonMetadata?: { pcb_smtpad_id?: unknown }
+                }
+              ).circuitJsonMetadata
+              return typeof metadata?.pcb_smtpad_id === "string"
+            }),
+          }),
+    ),
     layers = [surface, bridge],
     carrierLayers = signalLayers(input, connection),
     scenes = layers.map(
@@ -272,6 +321,17 @@ export function* routeSurfaceBridge(
     if (lands[cell]) return lands[cell] === 1
     const at = point(cell),
       clear =
+        !smtPadIndex.some(
+          {
+            minX: at.x - hole / 2,
+            maxX: at.x + hole / 2,
+            minY: at.y - hole / 2,
+            maxY: at.y + hole / 2,
+          },
+          (pad) =>
+            physical.includes(pad.layer) &&
+            copperTooClose(at, at, pad, hole / 2 - 1e-8),
+        ) &&
         landScenes.every((scene) => scene.visible(at, at)) &&
         !oldVias.some(
           (via) =>
@@ -391,11 +451,11 @@ export function* routeSurfaceBridge(
       ? Math.round((at.y - history.bounds.minY) / history.step)
       : -1
     const historyColumns = history
-      ? Math.floor((history.bounds.maxX - history.bounds.minX) / history.step) +
+      ? Math.ceil((history.bounds.maxX - history.bounds.minX) / history.step) +
         1
       : 0
     const historyRows = history
-      ? Math.floor((history.bounds.maxY - history.bounds.minY) / history.step) +
+      ? Math.ceil((history.bounds.maxY - history.bounds.minY) / history.step) +
         1
       : 0
     const historic =
@@ -433,25 +493,28 @@ export function* routeSurfaceBridge(
     }
     return softLands[cell] === 1 ? 0 : softPenalty
   }
-  const attachments = pads.map((pad, end) => {
-    const result = new Map<number, Point[]>(),
-      cx = Math.round((pad.x - minX) / step),
-      cy = Math.round((pad.y - minY) / step)
-    for (let dx = -4; dx <= 4; dx++)
-      for (let dy = -4; dy <= 4; dy++) {
-        const x = cx + dx,
-          y = cy + dy
-        if (x < 0 || x >= columns || y < 0 || y >= rows) continue
-        const cell = x + y * columns,
-          at = point(cell),
-          path = connectors(end ? at : pad, end ? pad : at)
-            .sort((a, b) => length(a) - length(b))
-            .find((candidate) => scenes[0].pathVisible(candidate))
-        if (path) result.set(cell, path)
-      }
-    return result
-  })
-  if (!attachments[0].size || !attachments[1].size) return null
+  const anchors = pads.map((terminal) =>
+    getConnectedCopperTerminals({ input, connection, terminal }),
+  )
+  const grid = { minX, minY, columns, rows, step }
+  const attachments = anchors.map((terminalAnchors, end) =>
+    layers.map((layer, plane) =>
+      getSurfaceTerminalAttachments({
+        input,
+        connection,
+        anchors: terminalAnchors,
+        layer,
+        scene: scenes[plane],
+        grid,
+        reverse: end === 1,
+      }),
+    ),
+  )
+  if (
+    !attachments[0].some((a) => a.size) ||
+    !attachments[1].some((a) => a.size)
+  )
+    return null
   // A freshly placed first barrel must not suppress a longer middle-plane
   // path that has travelled far enough to place a second barrel. Keep those
   // drill-clear states separate while retaining a bounded raster state count.
@@ -468,33 +531,35 @@ export function* routeSurfaceBridge(
   const queue = new MinHeap<Label>(),
     costs = new Float64Array(size * maxVias * 2)
   costs.fill(Infinity)
-  for (const [cell, attachment] of attachments[0]) {
-    const g = length(attachment)
-    if (g > maxLength + 1e-8) continue
-    costs[cell] = g
-    queue.push({
-      id: cell,
-      cell,
-      count: 0,
-      g,
-      routeLength: g,
-      f: g + distance(point(cell), pads[1]),
-      attachment,
-    })
-  }
+  // An owned barrel can enter the carrier without manufacturing a new via.
+  for (const plane of [0, 1])
+    for (const [cell, attachment] of attachments[0][plane]) {
+      const g = length(attachment)
+      if (g > maxLength + 1e-8) continue
+      const id = labelId(plane, cell)
+      costs[id] = g
+      queue.push({
+        id,
+        cell,
+        count: plane,
+        g,
+        routeLength: g,
+        f: g + distance(point(cell), pads[1]),
+        attachment,
+      })
+    }
   let expanded = 0
   while (queue.length && expanded < (options.maxExpansions ?? 1_500_000)) {
     const current = queue.pop()
     if (current.g > costs[current.id] + 1e-9) continue
     if (++expanded % 64 === 0) yield
     if (
-      current.count % 2 === 0 &&
       carrierLayers.includes(current.count === 0 ? surface : bridge) &&
-      attachments[1].has(current.cell)
+      attachments[1][current.count % 2].has(current.cell)
     ) {
       const result = materialize(
         current,
-        attachments[1].get(current.cell)!,
+        attachments[1][current.count % 2].get(current.cell)!,
         point,
         input,
         connection,
@@ -508,7 +573,7 @@ export function* routeSurfaceBridge(
       )
       if (
         result &&
-        length(joinSignalEscapes(result.carrier, result.escapes).route) <=
+        traceLength(input, joinSignalEscapes(result.carrier, result.escapes)) <=
           maxLength + 1e-8
       )
         return result
@@ -576,7 +641,7 @@ export function* routeSurfaceBridge(
           cell: current.cell,
           count,
           g,
-          routeLength: current.routeLength,
+          routeLength: current.routeLength + viaDepth,
           f: g + distance(point(current.cell), pads[1]),
           firstVia,
           viaCells: [...(current.viaCells ?? []), current.cell],
@@ -587,35 +652,6 @@ export function* routeSurfaceBridge(
     }
   }
   return null
-}
-
-/** Retain the requested resolution while the whole raster fits the memory
- * budget. A long narrow envelope may need more rows than a square raster. */
-export function surfaceBridgeGridStep(
-  rangeX: number,
-  rangeY: number,
-  requested: number,
-  maxCells = 1_000_000,
-) {
-  if (
-    !Number.isFinite(requested) ||
-    requested <= 0 ||
-    !Number.isFinite(rangeX) ||
-    !Number.isFinite(rangeY) ||
-    rangeX <= 0 ||
-    rangeY <= 0 ||
-    maxCells < 4
-  )
-    return NaN
-  const cells = (step: number) =>
-    (Math.floor(rangeX / step) + 1) * (Math.floor(rangeY / step) + 1)
-  if (cells(requested) <= maxCells) return requested
-  const sum = rangeX + rangeY,
-    quadratic =
-      (sum + Math.sqrt(sum * sum + 4 * (maxCells - 1) * rangeX * rangeY)) /
-      (2 * (maxCells - 1)),
-    coarse = Math.max(requested, quadratic)
-  return cells(coarse) <= maxCells ? coarse : coarse * (1 + 1e-12)
 }
 
 function surfaceSearchBounds(
@@ -676,10 +712,11 @@ function materialize(
   for (let label: Label | undefined = found; label; label = label.parent)
     chain.push(label)
   chain.reverse()
-  let route: Trace["route"] = chain[0].attachment!.map((at) => ({
+  const route: Trace["route"] = chain[0].attachment!.map((at) => ({
     ...at,
+    layers: undefined,
     route_type: "wire",
-    layer: layers[0],
+    layer: layers[chain[0].count % 2],
     width,
   }))
   for (const label of chain.slice(1)) {
@@ -700,8 +737,9 @@ function materialize(
   route.push(
     ...goal.slice(1).map((at) => ({
       ...at,
+      layers: undefined,
       route_type: "wire" as const,
-      layer: layers[0],
+      layer: layers[found.count % 2],
       width,
     })),
   )
@@ -734,6 +772,39 @@ function materialize(
       }),
     ]
   }
+  return finishSurfaceBridge({
+    input,
+    connection,
+    route,
+    bridgeLayer: layers[1],
+    refinementCopper,
+    softTraces,
+    preservePath: softTraces.length > 0 && !negotiatedInner,
+  })
+}
+
+/** Validate and split an entire path so both pad approaches, the carrier
+ * and their manufactured vias are checked together after simplification. */
+export function finishSurfaceBridge({
+  input,
+  connection,
+  route,
+  bridgeLayer,
+  refinementCopper,
+  softTraces = [],
+  preservePath = false,
+  reference,
+}: {
+  input: SimpleRouteJson
+  connection: Connection
+  route: Trace["route"]
+  bridgeLayer: string
+  refinementCopper: ReturnType<typeof fixedCopper>
+  softTraces?: Trace[]
+  preservePath?: boolean
+  reference?: Trace
+}): SurfaceBridgeRoute | null {
+  const width = signalWidth(input, connection)
   const normalized: Trace["route"] = []
   let current: Wire[] = []
   const finish = () => {
@@ -748,7 +819,7 @@ function materialize(
         pcb_trace_id: "surface_piece",
         connection_name: connection.name,
         // Ordinary shortcuts can erase the path selected to avoid soft copper.
-        route: (softTraces.length && !negotiatedInner
+        route: (preservePath
           ? simplify(current)
           : reduceOrdinaryTurns(simplify(current), scene)
         ).map((at) => ({
@@ -765,7 +836,7 @@ function materialize(
       )[0].route as Wire[]
     if (
       !scene.pathVisible(bevel) ||
-      !tuningPathIsSelfClear(
+      !routedPathIsSelfClear(
         bevel,
         width +
           (input.minTraceToPadEdgeClearance ??
@@ -787,6 +858,7 @@ function materialize(
   }
   if (!finish()) return null
   route = normalized
+
   const takenIds = new Set(
       [...(input.traces ?? []), ...softTraces].map(
         (trace) => trace.pcb_trace_id,
@@ -815,10 +887,29 @@ function materialize(
     surfaceBridgeSelfShorts(input, connection, joined)
   )
     return null
+  if (reference) {
+    const adjusted = balanceChannelBends({
+      input,
+      connection,
+      copper: refinementCopper,
+      route,
+      reference,
+    })
+    if (
+      adjusted !== route &&
+      !surfaceBridgeSelfShorts(input, connection, {
+        ...joined,
+        route: adjusted,
+      })
+    ) {
+      route = adjusted
+      joined.route = adjusted
+    }
+  }
   if (!vias.length)
     return {
       carrier: joined,
-      escapes: connection.pointsToConnect.map((pad, end) => ({
+      escapes: [route[0] as Wire, route.at(-1)! as Wire].map((pad, end) => ({
         ...joined,
         pcb_trace_id: uniqueId(
           `surface_bridge_escape_${connection.name}_${end}`,
@@ -826,7 +917,9 @@ function materialize(
         route: [{ ...pad, route_type: "wire", width }],
       })),
     }
-  if (vias.length !== 2 && vias.length !== 4) return null
+  const startsOnBridge = (route[0] as Wire).layer === bridgeLayer
+  const endsOnBridge = (route.at(-1)! as Wire).layer === bridgeLayer
+  if (vias.length % 2 !== Number(startsOnBridge !== endsOnBridge)) return null
   // Check every manufactured barrel, including later transitions within the
   // target-owned approach, rather than only the two carrier handoffs.
   if (
@@ -843,8 +936,10 @@ function materialize(
     )
   )
     return null
-  const first = route.indexOf(vias[0]),
-    last = route.indexOf(vias[1]),
+  const first = startsOnBridge ? -1 : route.indexOf(vias[0]),
+    last = vias[startsOnBridge ? 0 : 1]
+      ? route.indexOf(vias[startsOnBridge ? 0 : 1])
+      : route.length,
     reverse = (points: Trace["route"]) =>
       [...points]
         .reverse()
@@ -862,12 +957,15 @@ function materialize(
       {
         ...joined,
         pcb_trace_id: uniqueId(`surface_bridge_escape_${connection.name}_0`),
-        route: route.slice(0, first + 2),
+        route: startsOnBridge ? [route[0]] : route.slice(0, first + 2),
       },
       {
         ...joined,
         pcb_trace_id: uniqueId(`surface_bridge_escape_${connection.name}_1`),
-        route: reverse(route.slice(last - 1)),
+        route:
+          last === route.length
+            ? [route.at(-1)!]
+            : reverse(route.slice(last - 1)),
       },
     ]
   if (generatedEscapeHolesConflict(input, [escapes[0]], [escapes[1]]))

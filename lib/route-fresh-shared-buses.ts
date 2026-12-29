@@ -74,17 +74,18 @@ export function* routeFreshSharedBuses(
   // Along rows, closest grid attachments preserve narrow package channels.
   // Across rows, consider all nearby attachments to avoid isolated cells.
   const nearestAttachments = Math.abs(direction.x) > Math.abs(direction.y)
-  for (const paired of planSharedPairCorridors(
-    allocation,
-    native.buses?.some((bus) => bus.maxLength !== undefined)
+  for (const plan of planSharedPairCorridors({
+    input: allocation,
+    terminalLayers: native.buses?.some((bus) => bus.maxLength !== undefined)
       ? layers
       : terminalLayers,
-    true,
-  )) {
-    if (!paired) {
+    freshDogbones: true,
+  })) {
+    if (!plan) {
       yield
       continue
     }
+    const paired = plan.traces
     // Large independently routed bus approaches impose an expensive topology
     // before matching. Prefer a more coupled bus candidate; standalone pairs
     // can still be extended after the bus corridors are matched.
@@ -137,18 +138,18 @@ export function* routeFreshSharedBuses(
     const widths = new Map(
       pending.connections.map((c) => [c.name, signalWidth(native, c)]),
     )
-    const route = negotiateLanes(
-      pending,
-      pending.connections,
-      fixedCopper(pending),
-      [],
-      widths,
-      undefined,
-      layers,
-      () => false,
-      true,
-      true,
-    )
+    const route = negotiateLanes({
+      input: pending,
+      connections: pending.connections,
+      fixedCopper: fixedCopper(pending),
+      pairedTraces: [],
+      traceWidths: widths,
+      reportProgress: undefined,
+      terminalLayers: layers,
+      enableTerminalReservations: () => false,
+      deferRetainedSelfClearance: true,
+      checkReachability: true,
+    })
     let state: FlexibleSignalState | undefined
     try {
       let step = route.next(),

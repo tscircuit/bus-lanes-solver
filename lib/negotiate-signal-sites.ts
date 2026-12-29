@@ -1,3 +1,5 @@
+import { getShortestVisibleConnector } from "./vector-visibility"
+import { getConnectedCopperTerminals } from "./get-connected-copper-terminals"
 import { pruneCandidateDomains } from "./prune-candidate-domains"
 import { explicitlyAllowsCarrierLayer } from "./effective-carrier-layers"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
@@ -302,6 +304,19 @@ export function* negotiateSignalSites(
     traces: [...(native.traces ?? []), ...fixedEscapes, ...stable],
   }
   if (!base.connections.length) return null
+  const directNative = getDirectNativeSignal({
+    native,
+    input: base,
+    carriers: all,
+  })
+  if (directNative)
+    return {
+      native,
+      pending: base,
+      escapes: fixedEscapes,
+      retained: stable,
+      traces: [directNative],
+    }
   const hard = fixedCopper(base),
     variants = new Map<string, SiteOption[]>()
   const existing = new Map<string, { option: SiteOption; trace?: Trace }>()
@@ -339,28 +354,33 @@ export function* negotiateSignalSites(
       ends: Array<Array<{ point: Terminal; escape: Trace }>> = [[], []]
     const carrierLayers = signalLayers(native, connection)
     for (let end = 0; end < 2; end++) {
-      const point = connection.pointsToConnect[end]
-      for (const layer of carrierLayers) {
-        if (!(point.layers ?? [point.layer]).includes(layer)) continue
-        // The physical handoff has now chosen one carrier, not a layer domain.
-        const { layers: _layers, ...fixedPoint } = point
-        const handoff = { ...fixedPoint, layer }
-        ends[end].push({
-          point: handoff,
-          escape: {
-            type: "pcb_trace",
-            pcb_trace_id: `local_surface_${connection.name}_${end}`,
-            connection_name: connection.name,
-            source_trace_id: connection.source_trace_id ?? connection.name,
-            route: [
-              {
-                ...handoff,
-                route_type: "wire",
-                width: signalWidth(native, connection),
-              },
-            ],
-          },
-        })
+      for (const point of getConnectedCopperTerminals({
+        input: native,
+        connection,
+        terminal: connection.pointsToConnect[end],
+      })) {
+        for (const layer of carrierLayers) {
+          if (!(point.layers ?? [point.layer]).includes(layer)) continue
+          // The physical handoff has now chosen one carrier, not a layer domain.
+          const { layers: _layers, ...fixedPoint } = point
+          const handoff = { ...fixedPoint, layer }
+          ends[end].push({
+            point: handoff,
+            escape: {
+              type: "pcb_trace",
+              pcb_trace_id: `local_surface_${connection.name}_${end}`,
+              connection_name: connection.name,
+              source_trace_id: connection.source_trace_id ?? connection.name,
+              route: [
+                {
+                  ...handoff,
+                  route_type: "wire",
+                  width: signalWidth(native, connection),
+                },
+              ],
+            },
+          })
+        }
       }
     }
     for (let variant = 0; variant < 4; variant++) {
@@ -781,4 +801,40 @@ export function* negotiateSignalSites(
     yield
   }
   return routed.size === base.connections.length ? finish() : null
+}
+
+/** A collision-free shortest native route needs neither vias nor a site search. */
+function getDirectNativeSignal({
+  native,
+  input,
+  carriers,
+}: {
+  native: FlexibleSignalState["native"]
+  input: FlexibleSignalState["pending"]
+  carriers: Trace[]
+}): Trace | undefined {
+  if (input.connections.length !== 1) return undefined
+  const connection = input.connections[0]
+  const [start, end] = connection.pointsToConnect
+  if (
+    start.layer !== end.layer ||
+    !signalLayers(native, connection).includes(start.layer)
+  )
+    return undefined
+  if (carriers.some((trace) => trace.connection_name === connection.name))
+    return undefined
+  const scene = new VectorScene(
+    input,
+    connection,
+    signalWidth(native, connection),
+    fixedCopper(input),
+  )
+  const path = getShortestVisibleConnector({
+    scene,
+    start,
+    end,
+    maxLength: maximumCarrierLength(native, connection.name),
+  })
+  if (!path) return undefined
+  return signalTrace(native, connection, path, start.layer)
 }

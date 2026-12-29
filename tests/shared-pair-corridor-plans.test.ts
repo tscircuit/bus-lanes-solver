@@ -50,13 +50,13 @@ test("joint pair plans preserve bus layers, explore common permitted layers, and
     ]),
   )
   const before = structuredClone(input),
-    generator = planSharedPairCorridors(input, layers),
+    generator = planSharedPairCorridors({ input, terminalLayers: layers }),
     plans: Trace[][] = []
   try {
     for (let steps = 0; steps < 5000 && plans.length < 2; steps++) {
       const state = generator.next()
       if (state.done) break
-      if (state.value) plans.push(state.value)
+      if (state.value) plans.push(state.value.traces)
     }
   } finally {
     generator.return(undefined)

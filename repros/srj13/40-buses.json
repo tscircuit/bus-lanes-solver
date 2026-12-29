@@ -1,0 +1,146 @@
+[
+  {
+    "busId": "J1_U1",
+    "connectionNames": [
+      "source_trace_160",
+      "source_trace_161",
+      "source_trace_162"
+    ]
+  },
+  {
+    "busId": "J2_U1",
+    "connectionNames": [
+      "source_trace_169",
+      "source_trace_170",
+      "source_trace_171",
+      "source_trace_172",
+      "source_trace_173",
+      "source_trace_174",
+      "source_trace_175",
+      "source_trace_176",
+      "source_trace_177",
+      "source_trace_178",
+      "source_trace_179",
+      "source_trace_180",
+      "source_trace_181",
+      "source_trace_182",
+      "source_trace_183",
+      "source_trace_184",
+      "source_trace_185"
+    ]
+  },
+  {
+    "busId": "J4_U2",
+    "connectionNames": [
+      "source_trace_204",
+      "source_trace_205",
+      "source_trace_206",
+      "source_trace_207",
+      "source_trace_208",
+      "source_trace_209",
+      "source_trace_210",
+      "source_trace_211"
+    ]
+  },
+  {
+    "busId": "J5_U2",
+    "connectionNames": [
+      "source_trace_214",
+      "source_trace_215",
+      "source_trace_216",
+      "source_trace_217",
+      "source_trace_218",
+      "source_trace_219"
+    ]
+  },
+  {
+    "busId": "J6_U2",
+    "connectionNames": [
+      "source_trace_222",
+      "source_trace_223",
+      "source_trace_224",
+      "source_trace_225"
+    ]
+  },
+  {
+    "busId": "J6_U1",
+    "connectionNames": [
+      "source_trace_226",
+      "source_trace_227",
+      "source_trace_228",
+      "source_trace_229"
+    ]
+  },
+  {
+    "busId": "J9_U2",
+    "connectionNames": [
+      "source_trace_251",
+      "source_trace_252",
+      "source_trace_253",
+      "source_trace_254",
+      "source_trace_255",
+      "source_trace_256",
+      "source_trace_257",
+      "source_trace_258",
+      "source_trace_259",
+      "source_trace_260"
+    ]
+  },
+  {
+    "busId": "J10_U1",
+    "connectionNames": [
+      "source_trace_267",
+      "source_trace_268",
+      "source_trace_269",
+      "source_trace_270",
+      "source_trace_271",
+      "source_trace_272",
+      "source_trace_273",
+      "source_trace_274",
+      "source_trace_275",
+      "source_trace_276",
+      "source_trace_277",
+      "source_trace_278",
+      "source_trace_279",
+      "source_trace_280",
+      "source_trace_281",
+      "source_trace_282",
+      "source_trace_283"
+    ]
+  },
+  {
+    "busId": "J13_U2",
+    "connectionNames": [
+      "source_trace_295",
+      "source_trace_296",
+      "source_trace_297",
+      "source_trace_298",
+      "source_trace_299",
+      "source_trace_300"
+    ]
+  },
+  {
+    "busId": "U_AUX19_U1",
+    "connectionNames": [
+      "source_trace_461",
+      "source_trace_463",
+      "source_trace_465"
+    ]
+  },
+  {
+    "busId": "U_AUX20_U1",
+    "connectionNames": [
+      "source_trace_466",
+      "source_trace_468",
+      "source_trace_470"
+    ]
+  },
+  {
+    "busId": "U_AUX22_U1",
+    "connectionNames": [
+      "source_trace_474",
+      "source_trace_476",
+      "source_trace_478"
+    ]
+  }
+]

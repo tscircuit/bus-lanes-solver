@@ -1,6 +1,6 @@
 import { connectors } from "./vector-visibility"
 import { distance, length, simplify } from "./geometry"
-import { tuningPathIsSelfClear } from "./length-tuning"
+import { tuningPathIsSelfClear, routedPathIsSelfClear } from "./length-tuning"
 import type { Point } from "./types"
 import type { VectorScene } from "./vector-scene"
 
@@ -63,7 +63,7 @@ export function reduceOrdinaryTurns(
     }
     if (!changed) break
   }
-  if (!tuningPathIsSelfClear(result, scene.width / 2 + scene.margin))
+  if (!routedPathIsSelfClear(result, scene.width / 2 + scene.margin))
     return path
   if (connectorAlternative > 0) {
     // Make one explicit equal-cost choice after stable shortening. Applying it

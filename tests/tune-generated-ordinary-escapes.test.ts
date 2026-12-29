@@ -112,6 +112,37 @@ test("ordinary matching can spend caller-owned TOP approach length while holding
   expect(next.value).not.toBeNull()
   const result = next.value!
   expect(result.matchedNames).toEqual(["data"])
+
+  const scoped = {
+    ...input,
+    allowedLayers: undefined,
+    buses: [{ ...input.buses[0], allowedLayers: ["top", "bottom"] }],
+  }
+  const byBus = tuneGeneratedOrdinaryEscapes(scoped, carriers, escapes)
+  let owned = byBus.next()
+  while (!owned.done) owned = byBus.next()
+  expect(owned.value?.matchedNames).toEqual(["data"])
+
+  const restricted = {
+    ...scoped,
+    buses: [
+      ...scoped.buses,
+      {
+        busId: "restricted",
+        connectionNames: ["data"],
+        allowedLayers: ["bottom"],
+      },
+    ],
+  }
+  const blockedWork = tuneGeneratedOrdinaryEscapes(
+    restricted,
+    carriers,
+    escapes,
+  )
+  let held = blockedWork.next()
+  while (!held.done) held = blockedWork.next()
+  expect(held.value?.matchedNames ?? []).toEqual([])
+
   expect(result.unfinishedNames).toEqual([])
   expect(JSON.stringify({ input, carriers, escapes })).toBe(before)
   expect(result.traces).toBe(carriers)

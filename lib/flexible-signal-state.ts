@@ -2,6 +2,7 @@ import {
   effectiveCarrierLayers,
   explicitlyAllowsCarrierLayer,
 } from "./effective-carrier-layers"
+import { joinSignalEscapes } from "./join-signal-escapes"
 import { signalWidth } from "./repair-bus-dogbones"
 import type { Connection, Point, SimpleRouteJson, Trace } from "./types"
 
@@ -39,5 +40,55 @@ export function signalTrace(
       layer,
       width,
     })),
+  }
+}
+
+/** Include both pad approaches when checking lengths and occupied space. */
+export function joinedSignalTraces(state: FlexibleSignalState): Trace[] {
+  const escapes = Map.groupBy(state.escapes, (trace) => trace.connection_name)
+  return [...state.retained, ...state.traces].map((carrier) =>
+    joinSignalEscapes(carrier, escapes.get(carrier.connection_name) ?? []),
+  )
+}
+
+/** Keep the pending terminals and fixed approaches in sync with a new carrier. */
+export function replaceSignalCarrier({
+  state,
+  carrier,
+  approaches,
+}: {
+  state: FlexibleSignalState
+  carrier: Trace
+  approaches: Trace[]
+}): FlexibleSignalState {
+  const name = carrier.connection_name
+  const start = carrier.route[0]
+  const end = carrier.route.at(-1)
+  if (!name || start?.route_type !== "wire" || end?.route_type !== "wire") {
+    throw Error(
+      "A replacement carrier needs two wire terminals and a connection",
+    )
+  }
+  const replace = (trace: Trace): Trace =>
+    trace.connection_name === name ? carrier : trace
+  const retained = state.retained.map(replace)
+  const escapes = [
+    ...state.escapes.filter((trace) => trace.connection_name !== name),
+    ...approaches,
+  ]
+  const connections = state.pending.connections.map((connection) => {
+    if (connection.name !== name) return connection
+    return { ...connection, pointsToConnect: [start, end] }
+  })
+  return {
+    ...state,
+    retained,
+    traces: state.traces.map(replace),
+    escapes,
+    pending: {
+      ...state.pending,
+      connections,
+      traces: [...(state.native.traces ?? []), ...escapes, ...retained],
+    },
   }
 }

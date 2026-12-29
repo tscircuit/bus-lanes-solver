@@ -1,14 +1,24 @@
+import { hasSharedPairNets } from "./has-shared-pair-nets"
+import { alignDifferentialPairTerminals } from "./align-differential-pair-terminals"
+import { getConnectionCopperOwners } from "./get-connection-copper-owners"
+import { getCoupledEndpointPads } from "./get-coupled-endpoint-pads"
+import { getPackagePadFrame } from "./package-pad-frame"
+import { applyToPoint } from "transformation-matrix"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import { sharedPairSpacingReports } from "./shared-pair-spacing"
+import { pairCouplingReports } from "./pair-coupling"
 import { tuneSmoothLengths } from "./smooth-length-tuning"
-import { minimumLengthTargets } from "./route-lengths"
 import { backwardFacingPackageTerminals } from "./backward-facing-package-terminals"
 import { extendCoupledSectionEnds } from "./extend-coupled-section"
 import { extendPackageCoupling } from "./extend-package-coupling"
 import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
-import { fixedRouteLength, maximumCarrierLength } from "./route-lengths"
+import {
+  fixedRouteLength,
+  maximumCarrierLength,
+  minimumLengthTargets,
+} from "./route-lengths"
 import { coupledPairCache } from "./coupled-pair-cache"
 import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -17,7 +27,14 @@ import { VectorScene, routeCopper, type Copper } from "./vector-scene"
 import { VectorVisibilitySearch, connectors } from "./vector-visibility"
 import { GridVisibilitySearch } from "./grid-visibility"
 import { isUnroutedComponentPad } from "./is-unrouted-component-pad"
-import type { SimpleRouteJson, Point, Trace, Connection } from "./types"
+import type {
+  SimpleRouteJson,
+  Point,
+  Trace,
+  Connection,
+  ConnectionName,
+  Terminal,
+} from "./types"
 
 /** Compare computed pair geometry independently of trace IDs and member order.
  * Keep exact coordinates and coupling annotations; no nearby route is merged. */
@@ -106,6 +123,7 @@ interface PairTopologyOptions {
     allowProvisionalPairTuning?: boolean
     /** Complete paired geometries already tried by this bounded caller. */
     excludedPairRoutes?: ReadonlySet<string>
+    terminalLayers?: ReadonlyMap<ConnectionName, Terminal["layer"][]>
   }
   variant?: number
 }
@@ -130,14 +148,29 @@ export function* routeCoupledPairTopology({
   negotiation,
   variant = negotiation?.variant ?? 0,
 }: PairTopologyOptions): Generator<void, Trace[] | null> {
+  input = alignDifferentialPairTerminals({ input, pair })
   const members = pair.connectionNames.map(
     (n) => input.connections.find((c) => c.name === n)!,
   )
   if (members.some((c) => !c || c.pointsToConnect.length !== 2))
     throw Error("Pair requires two two-terminal connections")
   const nativePairPads = pairHasUnroutedNativePads(input, pair)
-  const requireNativePackageCoupling =
-    nativePairPads && !negotiation?.allowProvisionalPairTuning
+  // Bound fresh package approaches before ordinary lanes consume their
+  // tuning space. Supplied handoffs keep their existing matching contract.
+  const boundedPackageHandoffs =
+    negotiation?.preferPackageOnlyTuning !== false &&
+    pair.maxUncoupledLength !== undefined
+  const hasEndpointPads =
+    boundedPackageHandoffs &&
+    members.every((connection) =>
+      connection.pointsToConnect.every(
+        (terminal) =>
+          getCoupledEndpointPads({ input, connection, terminal }).length > 0,
+      ),
+    )
+  const requirePackageCoupling =
+    !negotiation?.allowProvisionalPairTuning &&
+    (nativePairPads || hasEndpointPads)
   const widths = members.map(
     (c) =>
       (input.buses ?? []).find((b) => b.connectionNames.includes(c.name))
@@ -173,6 +206,14 @@ export function* routeCoupledPairTopology({
   const layer = members[0].pointsToConnect[0].layer
   if (members.some((c) => c.pointsToConnect.some((p) => p.layer !== layer)))
     throw Error("Pair requires a common signal layer")
+  const flexibleConnectionNames = [...(negotiation?.terminalLayers ?? [])]
+    .filter(
+      ([, layers]) =>
+        boundedPackageHandoffs &&
+        layers.some((availableLayer) => availableLayer !== layer),
+    )
+    .map(([name]) => name)
+    .sort()
   const clearance =
     input.minTraceToPadEdgeClearance ?? input.defaultObstacleMargin ?? 0.075
   if (gap < clearance - 1e-8) throw Error("Pair gap is below trace clearance")
@@ -196,13 +237,13 @@ export function* routeCoupledPairTopology({
     pair.connectionNames.some((n) => b.connectionNames.includes(n)),
   )
   const handoffChoices = centers.map((p, i) => {
-    const pads = originalPads
-      .flat()
-      .filter(
-        (o) =>
-          Math.abs(o.center[axis] - p[axis]) <
-          Math.abs(centers[1][axis] - centers[0][axis]) / 2,
-      )
+    const pads = members.flatMap((connection) =>
+      getCoupledEndpointPads({
+        input,
+        connection,
+        terminal: connection.pointsToConnect[i],
+      }),
+    )
     const ids = new Set(pads.map((o) => o.componentId))
     const field = input.obstacles.filter(
       (o) => o.componentId && ids.has(o.componentId),
@@ -221,7 +262,9 @@ export function* routeCoupledPairTopology({
             ),
           )
       : p[axis]
-    const margin = 2 * width + gap + clearance
+    let margin = 2 * width + gap + clearance
+    if (!nativePairPads && boundedPackageHandoffs && field.length)
+      margin = width + gap / 2 + clearance
     const front = { ...p, [axis]: edge + s * margin }
     if (!field.length) return [front]
     const left =
@@ -252,7 +295,7 @@ export function* routeCoupledPairTopology({
             ...front,
             [crossAxis]: vertical ? (left + right) / 2 : (top + bottom) / 2,
           }
-    return [
+    const approaches = [
       openFront,
       front,
       { x: left, y: p.y },
@@ -260,6 +303,34 @@ export function* routeCoupledPairTopology({
       { x: p.x, y: bottom },
       { x: p.x, y: top },
     ]
+    const frame = getPackagePadFrame(field, {
+      minX: left + margin,
+      maxX: right - margin,
+      minY: bottom + margin,
+      maxY: top - margin,
+    })
+    if (
+      boundedPackageHandoffs &&
+      !hasSharedPairNets(input) &&
+      frame.ccwRotationRadians
+    ) {
+      const center = applyToPoint(frame.boardToPackage, p)
+      approaches.push(
+        ...[
+          { x: frame.field.minX - margin, y: center.y },
+          { x: frame.field.maxX + margin, y: center.y },
+          { x: center.x, y: frame.field.minY - margin },
+          { x: center.x, y: frame.field.maxY + margin },
+        ].map((point) => applyToPoint(frame.packageToBoard, point)),
+      )
+    }
+    if (
+      boundedPackageHandoffs &&
+      (ids.size !== 1 ||
+        !field.some((obstacle) => obstacle.layers.includes(layer)))
+    )
+      approaches.unshift(p)
+    return approaches
   })
   const sharingBuses = (input.buses ?? []).filter((bus) =>
     input.connections.some(
@@ -354,7 +425,7 @@ export function* routeCoupledPairTopology({
     // Fresh native pairs must stay coupled between packages, so rank the whole
     // connection length. Existing fanouts retain their local-escape preference.
     const cost = (point: Point) =>
-      (requireNativePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
+      (requirePackageCoupling ? 1 : 2) * distance(point, centers[end]) +
       distance(point, centers[1 - end])
     handoffChoices[end].sort((a, b) => cost(a) - cost(b))
   }
@@ -374,7 +445,9 @@ export function* routeCoupledPairTopology({
     ]
   }
   const names = new Set(
-    members.flatMap((c) => [c.name, c.source_trace_id ?? c.name]),
+    members.flatMap((connection) => [
+      ...getConnectionCopperOwners({ input, connection }),
+    ]),
   )
   const corridorCopper = fixed.filter(
     (c) => !c.owners.some((n) => names.has(n)),
@@ -390,7 +463,8 @@ export function* routeCoupledPairTopology({
     connection_name: c.name,
     source_trace_id: c.source_trace_id ?? c.name,
     route: (keepVertices ? points : simplify(points)).map((p) => ({
-      ...p,
+      x: p.x,
+      y: p.y,
       route_type: "wire",
       layer,
       width,
@@ -424,7 +498,7 @@ export function* routeCoupledPairTopology({
   // Keep stable shortening first, then explicitly try its alternate for native
   // pairs; all candidates use the same continuous copper and tuning checks.
   const corridorChoices = [0, -1, 1, -2, 2].flatMap((shift) =>
-    (requireNativePackageCoupling ? [0, 1] : [0]).map((centerAlternative) => ({
+    (requirePackageCoupling ? [0, 1] : [0]).map((centerAlternative) => ({
       shift,
       centerAlternative,
     })),
@@ -439,6 +513,7 @@ export function* routeCoupledPairTopology({
         const key = JSON.stringify([
           negotiation?.preferPackageOnlyTuning ?? "legacy",
           Boolean(negotiation?.allowProvisionalPairTuning),
+          flexibleConnectionNames,
           pair,
           layer,
           width,
@@ -575,6 +650,10 @@ export function* routeCoupledPairTopology({
         for (const flip of flips) {
           const ordered = flip ? rails.toReversed() : rails
           const main = members.map((c, i) => makeTrace(c, ordered[i]))
+          // The first end's escapes depend only on which rail escapes first
+          // there, so escape orders that share it reuse those escapes. null
+          // records a first end that could not escape.
+          const firstEndEscapes: (Trace[] | null)[] = []
           for (const escapeOrders of [
             [
               [0, 1],
@@ -594,8 +673,13 @@ export function* routeCoupledPairTopology({
             ],
           ]) {
             const escapes: Trace[][] = [[], []]
+            const firstRail = escapeOrders[0][0]
+            const knownFirstEnd = firstEndEscapes[firstRail]
+            if (knownFirstEnd === null) continue
+            for (const [i, escape] of (knownFirstEnd ?? []).entries())
+              escapes[i][0] = structuredClone(escape)
             let failed = false
-            for (let end = 0; end < 2; end++)
+            for (let end = knownFirstEnd ? 1 : 0; end < 2 && !failed; end++) {
               for (const i of escapeOrders[end]) {
                 const c = members[i],
                   target = ordered[i][end === 0 ? 0 : ordered[i].length - 1],
@@ -706,6 +790,11 @@ export function* routeCoupledPairTopology({
                   ),
                 )
               }
+              if (end === 0)
+                firstEndEscapes[firstRail] = failed
+                  ? null
+                  : escapes.map((escape) => structuredClone(escape[0]))
+            }
             if (failed) continue
             let traces = extendCoupledSectionEnds(
               members.map((c, i) => ({
@@ -765,7 +854,7 @@ export function* routeCoupledPairTopology({
                 )
               )
                 continue
-              const shapeKey = requireNativePackageCoupling
+              const shapeKey = requirePackageCoupling
                 ? pairRouteKey(shaped)
                 : undefined
               if (shapeKey && finishedNativeShapes.has(shapeKey)) {
@@ -775,7 +864,7 @@ export function* routeCoupledPairTopology({
               }
               let tuningKey: string | undefined
               try {
-                if (requireNativePackageCoupling) {
+                if (requirePackageCoupling) {
                   // Repair the raw pair before ordinary lanes consume its
                   // package approach space. Native pad routing has no supplied
                   // fanout region that can excuse a separated external trunk.
@@ -810,7 +899,9 @@ export function* routeCoupledPairTopology({
                 // inside their packages. A zero-via surface pair is still fresh;
                 // retain established pre-fanouted choices on supplied copper.
                 const memberNames = new Set(
-                  members.flatMap((c) => [c.name, c.source_trace_id ?? c.name]),
+                  members.flatMap((connection) => [
+                    ...getConnectionCopperOwners({ input, connection }),
+                  ]),
                 )
                 const memberEscapes = (pairInput.traces ?? []).filter(
                   (t) =>
@@ -880,7 +971,7 @@ export function* routeCoupledPairTopology({
                   )
                 }
                 if (
-                  requireNativePackageCoupling &&
+                  requirePackageCoupling &&
                   exteriorPairSpacingReports(pairInput, tuned).some(
                     (report) => !report.matched,
                   )
@@ -905,6 +996,22 @@ export function* routeCoupledPairTopology({
             }
             if (!finished) continue
             traces = finished
+            // A declared uncoupled-length limit is a routing constraint, not
+            // only a final check: a short split route must not win over a
+            // longer coupled one.
+            const couplingReports =
+              pair.maxUncoupledLength === undefined
+                ? []
+                : pairCouplingReports(pairInput, traces)
+            const uncoupledLength = Math.max(
+              0,
+              ...couplingReports.flatMap((report) =>
+                report.conductors.map(
+                  (conductor) => conductor.uncoupledLengthMm,
+                ),
+              ),
+            )
+            if (couplingReports.some((report) => !report.matched)) continue
             if (negotiation?.excludedPairRoutes?.has(pairRouteKey(traces))) {
               excludedAlternative = true
               continue
@@ -934,14 +1041,18 @@ export function* routeCoupledPairTopology({
                 length(traces[1].route) -
                 fixedLengths[1],
             )
-            let candidateScore = negotiation
-              ? skew +
-                0.05 * traces.reduce((sum, t) => sum + length(t.route), 0)
-              : traces.reduce((sum, t) => sum + length(t.route), 0)
+            // Uncoupled length dominates for a pair with a declared limit.
+            let candidateScore =
+              (negotiation
+                ? skew +
+                  0.05 * traces.reduce((sum, t) => sum + length(t.route), 0)
+                : traces.reduce((sum, t) => sum + length(t.route), 0)) +
+              uncoupledLength
             const pending = (negotiation ? enclosed : input.connections).filter(
               (c) =>
                 !pair.connectionNames.includes(c.name) &&
-                c.pointsToConnect[0].layer === layer,
+                c.pointsToConnect[0].layer === layer &&
+                !flexibleConnectionNames.includes(c.name),
             )
             const corridorKey = pending.length
               ? JSON.stringify(traces.map((trace) => trace.route))

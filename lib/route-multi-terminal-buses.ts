@@ -1,3 +1,8 @@
+import { routeBranchChannels } from "./route-branch-channels"
+import { routeBoardBranches } from "./board-branches/route-board-branches"
+import { carrierCompactionView } from "./carrier-compaction-view"
+import { finishSurfaceTiming } from "./finish-surface-timing"
+import { joinedSignalGeometryIsValid } from "./joined-signal-geometry"
 import {
   BusLanesPipelineSolver,
   type BusLanesPipelineOptions,
@@ -6,11 +11,19 @@ import {
   getCopperLayerNames,
   getRouteViaSpanLayers,
 } from "@tscircuit/fanout-solver"
+import { distance } from "./geometry"
+import { busLengthReports, pairLengthReports } from "./route-lengths"
+import { getSignalPathEndpoints } from "./measure-signal-path"
 import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { selectBranchAttachment } from "./select-branch-attachment"
+import { joinMultiTerminalEscapes } from "./join-multi-terminal-escapes"
+import { prepareMultiTerminalFanouts } from "./prepare-multi-terminal-fanouts"
+import { prepareMultiTerminalFanoutsTogether } from "./prepare-multi-terminal-fanouts-together"
 import type {
   Connection,
+  ConnectionName,
   Obstacle,
+  PcbTraceId,
   SimpleRouteJson,
   Terminal,
   Trace,
@@ -19,13 +32,48 @@ import type {
 type ComponentId = NonNullable<Obstacle["componentId"]>
 type CopperLayer = Terminal["layer"]
 
-/** Board-world points in mm, +X right and +Y up. Route the main packages first,
- * then attach each extra terminal through existing same-net copper.
- * Timing-constrained trees need path-length semantics rather than lane skew. */
-export function* routeMultiTerminalBuses(
-  input: SimpleRouteJson,
-  options: BusLanesPipelineOptions,
-): Generator<void, Trace[] | null> {
+/** Route native terminals in board-world mm, +X right and +Y up.
+ * Keep separate two-terminal banks intact on mixed boards. For branched
+ * buses retain the sequential strategy and its shared fanout retry.
+ * Supplied copper stays immutable. */
+export function* routeMultiTerminalBuses({
+  input,
+  options,
+  supplied,
+}: {
+  input: SimpleRouteJson
+  options: BusLanesPipelineOptions
+  supplied: SimpleRouteJson
+}): Generator<void, Trace[] | null> {
+  const branches = yield* routeBoardBranches(input, options)
+  if (branches) return branches
+  const sequential = yield* routeMultiTerminalBusesAttempt({
+    input,
+    options,
+    prepareTogether: false,
+    supplied,
+  })
+  if (sequential) return sequential
+  return yield* routeMultiTerminalBusesAttempt({
+    input,
+    options,
+    prepareTogether: true,
+  })
+}
+
+/** Preserve accepted main-first routes. Reallocate fresh native escapes only
+ * after an explicit routing failure, keeping supplied copper immutable. */
+function* routeMultiTerminalBusesAttempt({
+  input,
+  options,
+  prepareTogether,
+  supplied,
+}: {
+  input: SimpleRouteJson
+  options: BusLanesPipelineOptions
+  supplied?: SimpleRouteJson
+  prepareTogether: boolean
+}): Generator<void, Trace[] | null> {
   const branchedNames = new Set(
     input.connections
       .filter((connection) => connection.pointsToConnect.length > 2)
@@ -38,7 +86,17 @@ export function* routeMultiTerminalBuses(
       bus.maxLength !== undefined ||
       bus.maxLengthSkew !== undefined
     )
-      throw Error("Multi-terminal buses do not support length constraints")
+      for (const connectionName of bus.connectionNames) {
+        if (!branchedNames.has(connectionName)) continue
+        if (
+          !bus.lengthMatchingPaths?.some(
+            (path) => path.connectionName === connectionName,
+          )
+        )
+          throw Error(
+            "A branched timing constraint requires explicit path endpoints",
+          )
+      }
   }
   for (const pair of input.differentialPairs ?? []) {
     if (pair.connectionNames.some((name) => branchedNames.has(name)))
@@ -53,7 +111,7 @@ export function* routeMultiTerminalBuses(
       (padCounts.get(obstacle.componentId) ?? 0) + 1,
     )
   }
-  const connections = input.connections.map((connection) => ({
+  let connections = input.connections.map((connection) => ({
     ...connection,
     pointsToConnect: connection.pointsToConnect
       .map((terminal) => {
@@ -73,7 +131,109 @@ export function* routeMultiTerminalBuses(
       .sort((a, b) => b.padCount - a.padCount)
       .map(({ terminal }) => terminal),
   }))
-  const completed: Trace[] = []
+  for (const connection of connections) {
+    const selectedPaths =
+      input.buses
+        ?.flatMap((bus) => bus.lengthMatchingPaths ?? [])
+        .filter((path) => path.connectionName === connection.name) ?? []
+    const paths = selectedPaths.map((path) =>
+      getSignalPathEndpoints({ input, path }),
+    )
+    if (!paths.length) continue
+    const { from, to } = paths[0]
+    if (
+      paths.some(
+        (path) =>
+          distance(path.from, from) > 1e-8 ||
+          path.from.layer !== from.layer ||
+          distance(path.to, to) > 1e-8 ||
+          path.to.layer !== to.layer,
+      )
+    )
+      throw Error(
+        "Overlapping timing constraints select different endpoint paths",
+      )
+    const first = connection.pointsToConnect.find(
+      (terminal) =>
+        terminal.layer === from.layer && distance(terminal, from) < 1e-8,
+    )
+    const second = connection.pointsToConnect.find(
+      (terminal) =>
+        terminal.layer === to.layer && distance(terminal, to) < 1e-8,
+    )
+    if (!first || !second || first === second)
+      throw Error("Timing path endpoints must belong to the routed connection")
+    connection.pointsToConnect = [
+      first,
+      second,
+      ...connection.pointsToConnect.filter(
+        (terminal) => terminal !== first && terminal !== second,
+      ),
+    ]
+  }
+  let prepared
+  if (prepareTogether) {
+    prepared = yield* prepareMultiTerminalFanoutsTogether({
+      input,
+      connections,
+    })
+    if (!prepared.escapes.length) return null
+  } else {
+    prepared = yield* prepareMultiTerminalFanouts({
+      input,
+      connections,
+      options,
+    })
+  }
+  if (!prepared) return null
+  connections = prepared.connections
+  const branchParents = new Map<ConnectionName, ConnectionName>()
+  let routingBuses = input.buses
+  if (prepared.escapes.length) {
+    const expanded: Connection[] = []
+    for (const connection of connections) {
+      expanded.push({
+        ...connection,
+        pointsToConnect: connection.pointsToConnect.slice(0, 2),
+      })
+      for (let index = 2; index < connection.pointsToConnect.length; index++) {
+        const terminal = connection.pointsToConnect[index]
+        const attachment = [...connection.pointsToConnect.slice(0, 2)].sort(
+          (a, b) => distance(a, terminal) - distance(b, terminal),
+        )[0]
+        let name = connection.name + "__tap_" + index
+        while (
+          connections.some((candidate) => candidate.name === name) ||
+          branchParents.has(name)
+        )
+          name += "_"
+        branchParents.set(name, connection.name)
+        expanded.push({
+          ...connection,
+          name,
+          source_trace_id: connection.source_trace_id ?? connection.name,
+          parentConnectionName: connection.name,
+          pointsToConnect: [attachment, terminal],
+        })
+      }
+    }
+    const branchBuses = (input.buses ?? [])
+      .map((bus) => ({
+        busId: bus.busId + "__taps",
+        name: bus.name,
+        connectionNames: [...branchParents]
+          .filter(([, parent]) => bus.connectionNames.includes(parent))
+          .map(([name]) => name),
+        allowedLayers: bus.allowedLayers,
+        traceWidth: bus.traceWidth,
+        preferredLayer: bus.preferredLayer,
+        preferredLayers: bus.preferredLayers,
+      }))
+      .filter((bus) => bus.connectionNames.length)
+    connections = expanded
+    routingBuses = [...(input.buses ?? []), ...branchBuses]
+  }
+  const completed: Trace[] = [...prepared.traces]
   const physicalLayers = getCopperLayerNames(input.layerCount)
   let groups: Connection[][] = [
     connections.map((connection) => ({
@@ -85,37 +245,74 @@ export function* routeMultiTerminalBuses(
     ...connections.map((connection) => connection.pointsToConnect.length),
   )
   for (let terminalIndex = 1; terminalIndex < terminalCount; terminalIndex++) {
+    const pendingConnections = connections
+      .filter(
+        (connection) => connection.pointsToConnect.length > terminalIndex + 1,
+      )
+      .map((connection) => ({
+        ...connection,
+        pointsToConnect: [
+          connection.pointsToConnect[0],
+          ...connection.pointsToConnect.slice(terminalIndex + 1),
+        ],
+      }))
+    const pendingRoutingAccess = [...(input.pendingRoutingAccess ?? [])]
+    if (pendingConnections.length)
+      pendingRoutingAccess.unshift({ connections: pendingConnections })
     for (const group of groups) {
       const names = new Set(group.map((connection) => connection.name))
       const request = {
         ...input,
         connections: group,
         traces: [...(input.traces ?? []), ...completed],
-        buses: input.buses
-          ?.map((bus) => ({
-            ...bus,
-            connectionNames: bus.connectionNames.filter((name) =>
-              names.has(name),
-            ),
-          }))
+        buses: routingBuses
+          ?.map((bus) => {
+            const requested = {
+              ...bus,
+              lengthMatchingPaths: bus.lengthMatchingPaths?.map((path) => ({
+                ...path,
+                ...getSignalPathEndpoints({ input, path }),
+              })),
+              connectionNames: bus.connectionNames.filter((name) =>
+                names.has(name),
+              ),
+            }
+            if (terminalIndex > 1) {
+              requested.minLength = undefined
+              requested.maxLength = undefined
+              requested.maxLengthSkew = undefined
+              requested.skewReference = undefined
+              requested.referenceConnectionNames = undefined
+              requested.lengthMatchingPaths = undefined
+            }
+            return requested
+          })
           .filter((bus) => bus.connectionNames.length > 0),
+        pendingRoutingAccess,
         differentialPairs: input.differentialPairs?.filter((pair) =>
           pair.connectionNames.every((name) => names.has(name)),
         ),
+      }
+      if (terminalIndex === 1 && !prepareTogether && !prepared.escapes.length) {
+        const result = yield* routeBranchChannels({
+          input: supplied ?? input,
+          request,
+          options,
+        })
+        if (result) return result
       }
       const solver = new BusLanesPipelineSolver(request, options)
       while (!solver.solved && !solver.failed) {
         solver.step()
         yield
       }
-      if (!solver.solved)
-        throw Error(solver.error ?? "Multi-terminal routing failed")
-      completed.push(
-        ...solver.traces.map((trace) => ({
+      if (!solver.solved) return null
+      for (const trace of solver.traces) {
+        completed.push({
           ...trace,
           pcb_trace_id: `multi_terminal_${terminalIndex}_${trace.pcb_trace_id}`,
-        })),
-      )
+        })
+      }
     }
     const branches = new Map<CopperLayer, Connection[]>()
     for (const connection of connections) {
@@ -179,5 +376,91 @@ export function* routeMultiTerminalBuses(
     }
     groups = [...branches.values()]
   }
-  return completed
+  const namesByTraceId = new Map<PcbTraceId, ConnectionName>(
+    completed
+      .filter((trace) => !prepared.escapes.includes(trace))
+      .map((trace) => [trace.pcb_trace_id, trace.connection_name!]),
+  )
+  let traces = joinMultiTerminalEscapes({
+    traces: completed.map((trace) => {
+      const parent = branchParents.get(trace.connection_name!)
+      if (!parent) return trace
+      return { ...trace, connection_name: parent }
+    }),
+    escapes: prepared.escapes,
+  })
+  if (
+    prepareTogether &&
+    traces.some(
+      (trace) =>
+        !joinedSignalGeometryIsValid({
+          input,
+          trace,
+          smoothTuning: options.smoothTuning,
+        }),
+    )
+  ) {
+    const fixed = traces.filter(
+      (trace) => !namesByTraceId.has(trace.pcb_trace_id),
+    )
+    const movable = traces
+      .filter((trace) => namesByTraceId.has(trace.pcb_trace_id))
+      .map((trace) => ({
+        ...trace,
+        connection_name: namesByTraceId.get(trace.pcb_trace_id)!,
+      }))
+    const view = carrierCompactionView({
+      input: {
+        ...input,
+        connections,
+        buses: routingBuses,
+        traces: [...(input.traces ?? []), ...fixed],
+      },
+      traces: movable,
+    })
+    if (!view) throw Error("Completed branch carriers cannot be refined")
+    const finished = yield* finishSurfaceTiming(
+      {
+        native: view.input,
+        pending: view.input,
+        retained: [],
+        traces: view.carriers,
+        escapes: [],
+      },
+      options,
+      { preserveTiming: true },
+    )
+    if (!finished)
+      throw Error("Completed branch joins cannot satisfy geometry and matching")
+    const byName = new Map<ConnectionName, Trace>(
+      [...finished.retained, ...finished.traces].map((trace) => [
+        trace.connection_name!,
+        trace,
+      ]),
+    )
+    traces = [
+      ...fixed,
+      ...view
+        .join(view.carriers.map((trace) => byName.get(trace.connection_name!)!))
+        .map((trace) => ({
+          ...trace,
+          connection_name:
+            branchParents.get(trace.connection_name!) ?? trace.connection_name,
+        })),
+    ]
+  }
+  if (
+    [
+      ...busLengthReports(input, traces),
+      ...pairLengthReports(input, traces),
+    ].some(
+      (report) =>
+        !report.aboveMinimumLength ||
+        !report.withinLengthLimit ||
+        (report.toleranceMm !== null && !report.matched),
+    )
+  ) {
+    throw Error("Completed branch paths do not meet their length constraints")
+  }
+  return traces
 }

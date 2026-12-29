@@ -199,7 +199,7 @@ test("carrier extraction and reassembly preserve vias, escapes and curve indices
   ]
   t.curvedSegments = t.curvedSegments.map((i) => i + 3)
   const before = structuredClone({ input, traces })
-  const view = carrierCompactionView(input, traces)!
+  const view = carrierCompactionView({ input, traces })!
   expect(view.carriers[0] as Trace).toEqual(carrier)
   expect(view.join(view.carriers)).toEqual(traces)
   expect(view.input.traces!.slice(0, input.traces!.length)).toEqual(

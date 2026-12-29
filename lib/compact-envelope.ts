@@ -1,9 +1,10 @@
 import { solve, type Constraint } from "yalps"
+import { traceLength } from "./trace-length"
 import { fixedRouteLength, lengthConstraints } from "./route-lengths"
 import { compactionMotionGroups } from "./compaction-motion-groups"
 import { projectCompactionDirections } from "./project-compaction-directions"
 import { CompactionCutSet } from "./compaction-cut-set"
-import { length, distance, segmentDistance } from "./geometry"
+import { distance, segmentDistance } from "./geometry"
 import { fixedCopper, clearanceToCopper, type Copper } from "./vector-scene"
 import { CopperIndex } from "./copper-index"
 import type { Point, SimpleRouteJson, Trace, Wire } from "./types"
@@ -143,7 +144,8 @@ export function* compactEnvelopeCandidate(
       )
     } else {
       const name = traces[ti].connection_name!
-      const total = length(traces[ti].route) + fixedRouteLength(input, name)
+      const total =
+        traceLength(input, traces[ti]) + fixedRouteLength(input, name)
       lengths.set(name, { terms: lengthTerms, total })
       add(lengthTerms, { max: 0 })
       for (const bus of input.buses ?? [])
@@ -166,12 +168,13 @@ export function* compactEnvelopeCandidate(
       // Cohorts reserve matching slack for simplex rounding and direction
       // projection. Other modes retain the validated boundary solution. The
       // output validator always enforces the original SRJ limits.
-      const allowedSkew = cohort
-        ? Math.max(0, tolerance - 1e-5)
-        : Math.max(
-            tolerance + 1e-8,
-            ceiling - Math.min(...members.map((m) => m.total)) + 1e-9,
-          )
+      const currentSpread = ceiling - Math.min(...members.map((m) => m.total))
+      let allowedSkew = Math.max(tolerance + 1e-8, currentSpread + 1e-9)
+      // Once escape depths are known, keep the timing margin already achieved.
+      // The area objective alone can undo intentional compensation for vias.
+      if (input.layerDepths) allowedSkew = currentSpread + 1e-9
+      if (cohort)
+        allowedSkew = Math.min(allowedSkew, Math.max(0, tolerance - 1e-5))
       variables[v] = { objective: 0 }
       add(new Map([[v, 1]]), { max: ceiling })
       for (const member of members) {

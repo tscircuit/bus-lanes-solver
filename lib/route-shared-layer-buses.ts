@@ -35,12 +35,16 @@ export function* routeSharedLayerBuses(
   const availableLayers = bounded
     ? new Map(native.connections.map((c) => [c.name, signalLayers(native, c)]))
     : terminalLayers
-  const plans = planSharedPairCorridors(allocation, availableLayers)
-  for (const paired of plans) {
-    if (!paired) {
+  const plans = planSharedPairCorridors({
+    input: allocation,
+    terminalLayers: availableLayers,
+  })
+  for (const plan of plans) {
+    if (!plan) {
       yield
       continue
     }
+    const paired = plan.traces
     const local = structuredClone(allocation)
     for (const c of local.connections) {
       const trace = paired.find((t) => t.connection_name === c.name)
@@ -120,17 +124,17 @@ export function* routeSharedLayerBuses(
       reachableLayers.set(connection.name, reachableForConnection)
     }
     if (!accessible) continue
-    const route = negotiateLanes(
-      busInput,
-      ordinary,
-      fixedCopper(local),
-      paired,
-      widths,
-      undefined,
-      bounded ? reachableLayers : new Map(),
-      () => !bounded,
-      true,
-    )
+    const route = negotiateLanes({
+      input: busInput,
+      connections: ordinary,
+      fixedCopper: fixedCopper(local),
+      pairedTraces: paired,
+      traceWidths: widths,
+      reportProgress: undefined,
+      terminalLayers: bounded ? reachableLayers : new Map(),
+      enableTerminalReservations: () => !bounded,
+      deferRetainedSelfClearance: true,
+    })
     let state = route.next(),
       steps = 0
     try {

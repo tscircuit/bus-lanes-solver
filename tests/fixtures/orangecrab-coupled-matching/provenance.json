@@ -1,0 +1,32 @@
+{
+  "board": "OrangeCrab r0.2.1",
+  "hardware": {
+    "repository": "orangecrab-fpga/orangecrab-hardware",
+    "commit": "c511d569fe2af39467041f888bc231020f40c6ac",
+    "path": "hardware/orangecrab_r0.2.1/OrangeCrab.kicad_pcb",
+    "license": "CERN-OHL-1.2",
+    "licenseFile": "../../../repros/orangecrab-byte0/LICENSE.hardware.txt"
+  },
+  "capture": {
+    "coreCommit": "756c92c20c630077732ae0bdf4269faf24c1f300",
+    "benchmarkRepository": "ShiboSoftwareDev/core-ddr-benchmark",
+    "benchmarkCommit": "243a8cd66f7fbcc847c25fbdcf522e51a342e819",
+    "busVersion": "0.0.74",
+    "run": "https://github.com/tscircuit/core/actions/runs/48130013567",
+    "phase": "BUSES",
+    "connections": 49,
+    "requestedBoardSignals": 50,
+    "inputSha256": "ba9cb8b1f9198049a5cb62c9ab5a5e39e8ec03e7b5f44749297d19cac5981a94"
+  },
+  "publicApiRequest": {
+    "physicalByteMaxLengthSkewMm": 1.27,
+    "differentialPairTraceGapMm": 0.089,
+    "maxUncoupledLength": "unspecified",
+    "note": "Adds two existing physical-byte skew requests and a legal explicit gap request on the three existing differential pairs. The gap is a user request for this regression, not a claimed manufacturer coupling requirement. Board geometry, widths, clearances, routing groups and terminals are unchanged."
+  },
+  "constructorOptions": {
+    "reserveEscapeSites": "auto",
+    "hasLaterBusRequest": false,
+    "maxRoutingTimeMs": 120000
+  }
+}

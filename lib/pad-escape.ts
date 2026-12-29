@@ -1,12 +1,17 @@
 import { applyToPoint } from "transformation-matrix"
-import { expandedSignalSites } from "../../lib/expanded-signal-sites"
-import { GridVisibilitySearch } from "../../lib/grid-visibility"
-import { packageApproachRegions } from "../../lib/package-approach-regions"
-import { getPackagePadFrame } from "../../lib/package-pad-frame"
-import type { Connection, Obstacle, SimpleRouteJson } from "../../lib/types"
-import { VectorScene, fixedCopper } from "../../lib/vector-scene"
+import { expandedSignalSites } from "./expanded-signal-sites"
+import { GridVisibilitySearch } from "./grid-visibility"
+import { packageApproachRegions } from "./package-approach-regions"
+import { getPackagePadFrame } from "./package-pad-frame"
+import type {
+  Connection,
+  Obstacle,
+  PcbPortId,
+  SimpleRouteJson,
+  Terminal,
+} from "./types"
+import { VectorScene, fixedCopper } from "./vector-scene"
 
-type PcbPortId = string
 type NativePad = Obstacle & {
   circuitJsonMetadata?: { pcb_port_id?: PcbPortId }
 }
@@ -24,7 +29,7 @@ export function getPadEscape(params: {
   input: SimpleRouteJson
   connection: Connection
   end: number
-  viaTargetLayer: string
+  viaTargetLayer: Terminal["layer"]
 }): PadEscape {
   const { input, connection, end, viaTargetLayer } = params
   const start = connection.pointsToConnect[end]
@@ -70,6 +75,41 @@ export function getPadEscape(params: {
   const extension = (input.minViaPadDiameter ?? 0.6) / 2 + width / 2 + clearance
   const padCenterInPackage = applyToPoint(boardToPackage, pad.center)
   const copper = fixedCopper(input)
+  // Search on the package's own grid, centred on this pad: its lines run
+  // through pad centres and the channels halfway between them, so a channel
+  // only one trace wide is seen.
+  const pitch = Math.min(
+    ...pads
+      .filter((other) => other.componentId === pad.componentId && other !== pad)
+      .map((other) =>
+        Math.hypot(
+          other.center.x - pad.center.x,
+          other.center.y - pad.center.y,
+        ),
+      ),
+  )
+  const step = Number.isFinite(pitch)
+    ? pitch / 2 / Math.ceil(pitch / width)
+    : width / 2
+  const halfSize =
+    (Math.ceil(
+      (Math.max(
+        padCenterInPackage.x - field.minX,
+        field.maxX - padCenterInPackage.x,
+        padCenterInPackage.y - field.minY,
+        field.maxY - padCenterInPackage.y,
+      ) +
+        extension) /
+        step,
+    ) +
+      2) *
+    step
+  const bounds = {
+    minX: pad.center.x - halfSize,
+    maxX: pad.center.x + halfSize,
+    minY: pad.center.y - halfSize,
+    maxY: pad.center.y + halfSize,
+  }
   for (const exitInPackage of [
     { x: field.minX - extension, y: padCenterInPackage.y },
     { x: field.maxX + extension, y: padCenterInPackage.y },
@@ -91,6 +131,8 @@ export function getPadEscape(params: {
       exit,
       [],
       0,
+      undefined,
+      { step, bounds },
     )
     while (!search.solved && !search.failed) search.step()
     if (search.solved) return "surface_exit"

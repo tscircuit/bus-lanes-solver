@@ -2,6 +2,7 @@ import { BusLanesSolver } from "./bus-lanes-solver"
 import { chamferOrdinaryCorners } from "./chamfer-ordinary-corners"
 import { extendPackageCoupling } from "./extend-package-coupling"
 import { exteriorPairSpacingReports } from "./exterior-pair-spacing"
+import { pairCouplingReports } from "./pair-coupling"
 import type { FlexibleSignalState } from "./flexible-signal-state"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -16,6 +17,38 @@ import { tuneGeneratedOrdinaryEscapes } from "./tune-generated-ordinary-escapes"
 import { tuneGeneratedPairEscapes } from "./tune-generated-pair-escapes"
 import type { SimpleRouteJson, SolverOptions, Trace, Wire } from "./types"
 import { fixedCopper, routeCopper, VectorScene } from "./vector-scene"
+
+/** A skew limit is the maximum acceptable mismatch. On a freshly planned
+ * pair, try equal lengths first to leave margin for manufacturing variation.
+ * Keep the original tolerance for acceptance when tuning space is limited. */
+export function* finishPairTiming({
+  state,
+  options,
+  preserveTiming = false,
+}: {
+  state: FlexibleSignalState
+  options: SolverOptions
+  preserveTiming?: boolean
+}): Generator<void, FlexibleSignalState | null> {
+  const { native } = state
+  const pairs = native.differentialPairs
+  if (pairs?.some((pair) => pair.lengthTolerance > 0)) {
+    const target = pairs.map((pair) => ({ ...pair, lengthTolerance: 0 }))
+    const balanced = yield* finishSurfaceTiming(
+      { ...state, native: { ...native, differentialPairs: target } },
+      options,
+      { preserveTiming },
+    )
+    if (balanced) {
+      return {
+        ...balanced,
+        native,
+        pending: { ...balanced.pending, differentialPairs: pairs },
+      }
+    }
+  }
+  return yield* finishSurfaceTiming(state, options, { preserveTiming })
+}
 
 /** Reserve matched bus and paired copper before unrelated surface controls use
  * its tuning corridors. Later cleanup preserves valid timing paths and curves
@@ -93,7 +126,7 @@ export function* finishSurfaceTiming(
         before
           .filter(
             (trace) =>
-              policy.preserveTiming &&
+              (policy.preserveTiming || coupled.has(trace.connection_name!)) &&
               timing.has(trace.connection_name!) &&
               geometryIsValid(trace),
           )
@@ -162,7 +195,10 @@ export function* finishSurfaceTiming(
       exteriorPairSpacingReports(
         { ...prepared.input, differentialPairs: coupledPairs },
         prepared.traces,
-      ).every((report) => report.applicable && report.matched)
+      ).every((report) => report.matched) &&
+      pairCouplingReports(prepared.input, prepared.traces).every(
+        (report) => report.matched,
+      )
     if (policy.preserveTiming && !accepted()) {
       const tuned = yield* runBoundedRouting(
         tuneGeneratedOrdinaryEscapes(
@@ -242,21 +278,13 @@ export function* finishSurfaceTiming(
       }
     }
     if (!accepted()) return null
-    const validator = BusLanesSolver.forValidation(
-      prepared.input,
-      prepared.traces,
+    const valid = yield* validateSurfaceTiming({
+      input: prepared.input,
+      traces: prepared.traces,
       options,
-    )
-    try {
-      let steps = 0
-      while (!validator.solved && !validator.failed && steps++ < maxSteps) {
-        validator.step()
-        yield
-      }
-      if (!validator.solved) return null
-    } finally {
-      if (!validator.solved && !validator.failed) validator.tryFinalAcceptance()
-    }
+      maxSteps,
+    })
+    if (!valid) return null
     return {
       native,
       pending: prepared.input,
@@ -273,6 +301,22 @@ export function* finishSurfaceTiming(
   }
 }
 
+export function* validateSurfaceTiming({
+  input,
+  traces,
+  options,
+  maxSteps = 200000,
+}: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  options: SolverOptions
+  maxSteps?: number
+}): Generator<void, boolean> {
+  const validator = BusLanesSolver.forValidation(input, traces, options)
+  const result = yield* runSurfaceSolver(validator, maxSteps)
+  return result !== null
+}
+
 function* solveRefinement(
   input: SimpleRouteJson,
   traces: Trace[],
@@ -280,6 +324,13 @@ function* solveRefinement(
   maxSteps: number,
 ): Generator<void, Trace[] | null> {
   const solver = BusLanesSolver.forRefinement(input, traces, options)
+  return yield* runSurfaceSolver(solver, maxSteps)
+}
+
+function* runSurfaceSolver(
+  solver: BusLanesSolver,
+  maxSteps: number,
+): Generator<void, Trace[] | null> {
   try {
     let steps = 0
     while (!solver.solved && !solver.failed && steps++ < maxSteps) {

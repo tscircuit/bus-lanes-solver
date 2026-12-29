@@ -135,8 +135,8 @@ for (const reverse of [false, true]) {
       smoothTuning: true,
     })
     oldCore.solve()
-    expect(oldCore.solved).toBe(false)
-    expect(oldCore.error).toContain("Final self-clearance violation")
+    expect(oldCore.solved).toBe(true)
+    expect(oldCore.error).toBeNull()
     expect(
       nativeTailDrc(native, joinSignalEscapes(carrier, escapes)).valid,
     ).toBe(true)

@@ -1,13 +1,17 @@
+import { routeSurfaceBridgeOnCarriers } from "./route-surface-bridge-on-carriers"
+import { findViaAwareSignalPocket } from "./find-signal-site-pocket"
+import { negotiateSignalSites } from "./negotiate-signal-sites"
+import { effectiveCarrierLayers } from "./effective-carrier-layers"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
 import type { FlexibleSignalState } from "./flexible-signal-state"
 import { GridHistoryProjector } from "./grid-visibility"
 import { VectorScene } from "./vector-scene"
-import { distance, segmentDistance } from "./geometry"
+import { distance, length, segmentDistance } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import {
-  routeSurfaceBridge,
   surfaceBridgeEligible,
+  surfaceCarrierLayers,
   type SurfaceBridgeOptions,
   type SurfaceBridgeRoute,
 } from "./route-surface-bridge"
@@ -47,9 +51,17 @@ export function* negotiateSurfaceRoutes(
   options: SurfaceNegotiationOptions = {},
 ): Generator<void, FlexibleSignalState | null> {
   const paired = new Set(
-      native.differentialPairs?.flatMap((pair) => pair.connectionNames) ?? [],
+      native.differentialPairs
+        ?.filter(
+          (pair) =>
+            pair.traceGap !== undefined ||
+            pair.maxUncoupledLength !== undefined,
+        )
+        .flatMap((pair) => pair.connectionNames) ?? [],
     ),
-    timed = new Set(native.buses?.flatMap((bus) => bus.connectionNames) ?? []),
+    // An ordinary control may detour around a pair. Bus lanes get only
+    // their launch and landing, even when the same request contains pairs.
+    twoViaNames = new Set(native.buses?.flatMap((bus) => bus.connectionNames)),
     frozen = new Set([...paired, ...(options.frozenConnectionNames ?? [])]),
     original = [...previous.retained, ...previous.traces],
     frozenTraces = original.filter((trace) =>
@@ -63,7 +75,11 @@ export function* negotiateSurfaceRoutes(
     )
   if (
     frozenTraces.length !== frozen.size ||
-    targets.some((connection) => !surfaceBridgeEligible(native, connection))
+    targets.some(
+      (connection) =>
+        !surfaceBridgeEligible(native, connection) &&
+        !surfaceCarrierLayers({ input: native, connection }).length,
+    )
   )
     return null
   const hard: SimpleRouteJson = {
@@ -176,22 +192,33 @@ export function* negotiateSurfaceRoutes(
   }
   const useHistory =
     targets.length > 0 &&
-    native.allowedLayers?.length === 1 &&
-    /^inner\d+$/.test(native.allowedLayers[0])
+    targets.every(
+      (connection) =>
+        connection.pointsToConnect[0].layer ===
+        targets[0].pointsToConnect[0].layer,
+    )
   const historyProjector = useHistory
     ? new GridHistoryProjector(
         new VectorScene(native, targets[0], native.minTraceWidth, hardCopper),
         { bounds: native.bounds, step: 0.1 },
       )
     : undefined
+  const historyLayerNames = [
+    ...new Set(
+      targets.flatMap((connection) => [
+        connection.pointsToConnect[0].layer,
+        ...effectiveCarrierLayers(native, connection),
+      ]),
+    ),
+  ]
   const history = historyProjector
     ? {
         bounds: native.bounds,
         step: 0.1,
-        values: [
-          new Float32Array(historyProjector.cellCount),
-          new Float32Array(historyProjector.cellCount),
-        ],
+        layerNames: historyLayerNames,
+        values: historyLayerNames.map(
+          () => new Float32Array(historyProjector.cellCount),
+        ),
       }
     : undefined
   let historyEpoch = 0
@@ -203,8 +230,8 @@ export function* negotiateSurfaceRoutes(
       options.maxSupportChecks ?? 500000,
     )
   const preferredVias = (index: number): 2 | 4 =>
-    frozen.size > paired.size &&
-    !timed.has(targets[index].name) &&
+    frozen.size > 0 &&
+    !twoViaNames.has(targets[index].name) &&
     (options.maxUntimedVias ?? 4) >= 4
       ? 4
       : 2
@@ -257,11 +284,15 @@ export function* negotiateSurfaceRoutes(
             pointsToConnect: [...connection.pointsToConnect].reverse(),
           }
         : connection
-    const result = yield* routeSurfaceBridge(input, reversed, {
-      gridStep: useHistory ? 0.1 : undefined,
-      ...settings,
-      history,
-      softTraces: soft,
+    const result = yield* routeSurfaceBridgeOnCarriers({
+      input,
+      connection: reversed,
+      options: {
+        gridStep: useHistory ? 0.1 : undefined,
+        ...settings,
+        history,
+        softTraces: soft,
+      },
     })
     if (!result) {
       searches.set(key, null)
@@ -293,6 +324,11 @@ export function* negotiateSurfaceRoutes(
           (escape) => escape.connection_name === trace.connection_name,
         ),
       })
+      if (
+        twoViaNames.has(targets[index].name) &&
+        value.joined.route.filter((p) => p.route_type === "via").length > 2
+      )
+        continue
       if (!clearOfHard(index, value)) continue
       remember(index, value)
       current[index] = value
@@ -317,7 +353,7 @@ export function* negotiateSurfaceRoutes(
       }))
     if (
       !current[index] &&
-      !timed.has(targets[index].name) &&
+      !twoViaNames.has(targets[index].name) &&
       (options.maxUntimedVias ?? 4) >= 4
     )
       current[index] = yield* search(index, hard, [], {
@@ -345,6 +381,7 @@ export function* negotiateSurfaceRoutes(
   let best = current.slice(),
     bestCount = edges(current).length,
     lastImprovement = 0
+  let triedViaPocket = false
   const lastAttempt = new Int32Array(targets.length),
     lastFailure = new Int32Array(targets.length)
   lastAttempt.fill(-100)
@@ -353,6 +390,43 @@ export function* negotiateSurfaceRoutes(
     const active = edges(current),
       counts = new Uint16Array(targets.length)
     if (!active.length) return compose(current as Candidate[])
+    if (
+      !triedViaPocket &&
+      new Set(active.flat()).size <= (options.maxClosureSize ?? 3)
+    ) {
+      triedViaPocket = true
+      const component = conflictComponents(active)[0]
+      if (
+        paired.size > 0 &&
+        component.length <= (options.maxClosureSize ?? 3) &&
+        (yield* repairClosure(component))
+      )
+        continue
+      const state = compose(current as Candidate[])
+      const names = new Set(
+        active.flatMap(([first, second]) => [
+          targets[first].name,
+          targets[second].name,
+        ]),
+      )
+      const pocket = yield* findViaAwareSignalPocket(state, names)
+      if (pocket.size) {
+        const revised = yield* negotiateSignalSites(
+          state,
+          pocket,
+          false,
+          true,
+          {
+            checkEscapeCompatibility: true,
+            allowExpandedSites: true,
+            expandEmptyDomainsOnly: false,
+            retainExistingRoutes: true,
+          },
+        )
+        if (revised) return revised
+      }
+    }
+
     if (active.length < bestCount) {
       best = current.slice()
       bestCount = active.length
@@ -367,12 +441,8 @@ export function* negotiateSurfaceRoutes(
           clearance - 1e-8,
         )
         if (hit) {
-          const plane =
-            hit[0].layer === targets[0].pointsToConnect[0].layer ? 0 : 1
-          if (
-            hit[0].layer === targets[0].pointsToConnect[0].layer ||
-            hit[0].layer === native.allowedLayers![0]
-          )
+          const plane = history.layerNames.indexOf(hit[0].layer)
+          if (plane >= 0)
             historyProjector.penalizeIntersection(
               history.values[plane],
               hit[0].a,
@@ -512,14 +582,17 @@ export function* negotiateSurfaceRoutes(
         traces: [...hard.traces!, ...stable.map((value) => value.joined)],
       }
     const viaLimits: Array<2 | 4> =
-      component.some((index) => !timed.has(targets[index].name)) &&
+      component.some((index) => !twoViaNames.has(targets[index].name)) &&
       (options.maxUntimedVias ?? 4) >= 4
         ? [4, 2]
         : [2]
-    for (const maxVias of viaLimits)
+    for (const maxVias of viaLimits) {
+      // Keep the original approach to reserved pairs. Reversing alternate
+      // lanes first can lengthen branches even at the same via count.
+      const nativeFirst = paired.size > 0 || maxVias > 2
       for (const order of permutations(component))
         for (const gridStep of [0.05, 0.025])
-          for (const orientation of orientations(component.length, maxVias > 2))
+          for (const orientation of orientations(component.length, nativeFirst))
             for (const softPenalty of [0, 2, 20, 200]) {
               const built: Candidate[] = []
               let failed = false
@@ -537,7 +610,7 @@ export function* negotiateSurfaceRoutes(
                   {
                     gridStep,
                     maxGridCells: 4000000,
-                    maxVias: timed.has(targets[index].name) ? 2 : maxVias,
+                    maxVias: twoViaNames.has(targets[index].name) ? 2 : maxVias,
                     softPenalty: at ? 0 : softPenalty,
                     viaPenalty: 2,
                     maxExpansions: options.maxClosureExpansions ?? 2000000,
@@ -567,6 +640,7 @@ export function* negotiateSurfaceRoutes(
               }
               yield
             }
+    }
     return false
   }
 }
