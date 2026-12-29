@@ -101,13 +101,15 @@ for (const blocked of [false, true]) {
     }
     const escapes: Trace[] = []
     const before = structuredClone({ input, allocation, escapes })
-    const generator = routeFreshSurfaceBuses(
-      input,
+    const generator = routeFreshSurfaceBuses({
+      native: input,
       allocation,
-      escapes,
-      new Map(input.connections.map((c) => [c.name, input.allowedLayers!])),
-      { denseSearch: true, smoothTuning: true },
-    )
+      originalEscapes: escapes,
+      terminalLayers: new Map(
+        input.connections.map((c) => [c.name, input.allowedLayers!]),
+      ),
+      options: { denseSearch: true, smoothTuning: true },
+    })
     let step = generator.next(),
       iterations = 0
     try {

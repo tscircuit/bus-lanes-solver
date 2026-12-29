@@ -10,7 +10,10 @@ import { loadAm3352SharedPairs } from "../scripts/load-am3352-shared-pairs"
 test("native AM3352 plans all three pairs within a bounded search", () => {
   const { input, terminalLayers } = loadAm3352SharedPairs()
   const before = structuredClone(input)
-  const search = planSharedPairCorridors(input, terminalLayers, true, {
+  const search = planSharedPairCorridors({
+    input,
+    terminalLayers,
+    freshDogbones: true,
     preferPackageOnlyTuning: true,
   })
   let state = search.next()
@@ -23,7 +26,7 @@ test("native AM3352 plans all three pairs within a bounded search", () => {
     expect({ jointPlan: !!state.value, steps }).toMatchObject({
       jointPlan: true,
     })
-    const traces = state.value as Trace[]
+    const traces = state.value!.traces
     expect(traces).toHaveLength(6)
     expect(input).toEqual(before)
     expect(

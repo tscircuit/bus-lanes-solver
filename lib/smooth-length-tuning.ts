@@ -4,10 +4,22 @@ import { foldedTuningLobes } from "./folded-tuning"
 import { packageApproachRegions, pointInBox } from "./package-approach-regions"
 import { tuningPathIsSelfClear } from "./length-tuning"
 import { smoothTuningLobes, roundedTuningLobes } from "./smooth-tuning"
-import { fixedRouteLength } from "./route-lengths"
+import {
+  fixedRouteLength,
+  minimumBalancedLengthTargets,
+  minimumLengthTargets,
+  assertLengthTargets,
+} from "./route-lengths"
 import { distance, length, simplify, segmentDistance } from "./geometry"
+import { createPendingViaSiteGuard } from "./pending-via-sites"
 import { VectorScene, fixedCopper, routeCopper } from "./vector-scene"
-import type { SimpleRouteJson, Trace, Point, Wire } from "./types"
+import type {
+  SimpleRouteJson,
+  Trace,
+  Point,
+  Wire,
+  ConnectionName,
+} from "./types"
 
 /** A feasible partial tuning state is diagnostic input for a joint reroute,
  * never an accepted solution. */
@@ -17,6 +29,44 @@ export class IncompleteLengthTuningError extends Error {
     readonly unfinished: string[],
   ) {
     super(`Insufficient tuning clearance for ${unfinished.join(", ")}`)
+  }
+}
+
+/** Retry only when an alternative set of targets meets the same constraints. */
+export function matchSmoothLengths({
+  input,
+  traces,
+  targets,
+  packageOnlyPairTuning,
+}: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  targets: Map<ConnectionName, number>
+  packageOnlyPairTuning: boolean
+}): Trace[] {
+  const options = { packageOnlyPairTuning, keepPendingViaSites: true }
+  try {
+    return tuneSmoothLengths(input, traces, targets, options)
+  } catch (error) {
+    if (!(error instanceof IncompleteLengthTuningError)) throw error
+    if (input.buses?.some((bus) => bus.skewReference === "mean")) {
+      const balanced = minimumBalancedLengthTargets({ input, traces })
+      assertLengthTargets(input, balanced)
+      return tuneSmoothLengths(input, traces, balanced, options)
+    }
+    // The host's via estimate can need more space than the board has.
+    // Keep every measured depth, declared length bound and skew window.
+    if (!input.estimatedViaLength || input.layerDepths) throw error
+    const required = minimumLengthTargets(
+      { ...input, estimatedViaLength: undefined },
+      traces,
+    )
+    const canReduce = [...required].some(
+      ([name, length]) => length < targets.get(name)! - 1e-9,
+    )
+    if (!canReduce) throw error
+    assertLengthTargets(input, required)
+    return tuneSmoothLengths(input, traces, required, options)
   }
 }
 
@@ -36,14 +86,41 @@ export function tuneSmoothLengths(
      * still be resolved before accepting the complete circuit. */
     candidateScore?: (trace: Trace) => number
     alignPeriods?: boolean
+    /** Completed-bus matching: a bank must leave every pad of a net routed by
+     * a later request at least one via site it still had. */
+    keepPendingViaSites?: boolean
+    /** With keepPendingViaSites: a site Core reserved for the pad's net counts
+     * as one, not only the solver's own sites beside the pad. */
+    countReservedViaSites?: boolean
+    /** Every pair declares an uncoupled budget, so the lanes may be rebuilt
+     * with minimum-clearance bends like an unpaired bus. */
+    pairsAllowUncoupledLength?: boolean
   } = {},
 ) {
   let attempted = 0
   let allowFolded = false
+  let triedWideReturn = false
+  let allowClearanceBends = false
+  const hasCoupledPairs = input.differentialPairs?.some(
+    (pair) =>
+      pair.traceGap !== undefined || pair.maxUncoupledLength !== undefined,
+  )
+  const tuningCoupledSections = traces.some((trace) => trace.coupledSection)
+  const hasCoupledSections =
+    tuningCoupledSections || input.traces?.some((trace) => trace.coupledSection)
+  // Keep the common pitch when tuning a pair or aligning adjacent lanes.
+  // Fixed pairs in the input do not constrain the pitch of a separate escape.
+  const independentBank = !options.alignPeriods && !tuningCoupledSections
+  const canChangeBendRadius =
+    options.pairsAllowUncoupledLength ||
+    (!hasCoupledPairs && !hasCoupledSections)
+  let preferWideReturns =
+    canChangeBendRadius && !options.alignPeriods && !options.candidateScore
   const fixed = fixedCopper(input)
   function* candidates(
     t: Trace,
     scene: VectorScene,
+    keepsPendingViaSites: ReturnType<typeof createPendingViaSiteGuard>,
     fractionOfDeficit = 1,
   ): Generator<Trace> {
     const connection = input.connections.find(
@@ -79,8 +156,16 @@ export function tuneSmoothLengths(
           )
         : []
     const returnSpacing = width + clearance
-    const pitch = 4 * Math.max(width * 1.2, clearance)
-    // Tune the long interior runs before considering short terminal approaches.
+    // Opposing return arms need one trace width plus the requested clearance.
+    // Keep the established bend size first; a blocked ordinary bank can retry
+    // at this physical minimum without relaxing its copper validators.
+    const minRadius = allowClearanceBends
+      ? returnSpacing / 2
+      : Math.max(width * 1.2, clearance)
+    const pitch = 4 * minRadius
+    // When displacing neighbors, candidateScore ranks the first clear banks
+    // by conflicts. Reordering equal runs changes that bounded candidate set.
+    const preferInterior = !options.candidateScore && !!t.curvedSegments?.length
     const segments = t.route
       .slice(1)
       .map((p, i) => {
@@ -91,16 +176,30 @@ export function tuneSmoothLengths(
           span > 1e-8
             ? { x: -(p.y - a.y) / span, y: (p.x - a.x) / span }
             : { x: 0, y: 0 }
-        const height = 2 * Math.max(width * 1.2, clearance)
+        const height = 2 * minRadius
         const openSides = [-1, 1].filter((side) =>
           scene.visible(midpoint, {
             x: midpoint.x + side * normal.x * height,
             y: midpoint.y + side * normal.y * height,
           }),
         ).length
-        return { i, span, openSides }
+        // Repeated return arms are equal up to roundoff. When adding length
+        // to an existing bank, keep the extra folds away from terminal exits.
+        let inset = 0
+        if (preferInterior)
+          inset = Math.min(
+            distance(midpoint, t.route[0]),
+            distance(midpoint, t.route[t.route.length - 1]),
+          )
+        return { i, span, openSides, inset }
       })
-      .sort((a, b) => b.openSides - a.openSides || b.span - a.span)
+      .sort((a, b) => {
+        if (a.openSides !== b.openSides) return b.openSides - a.openSides
+        if (Math.abs(b.span - a.span) > 1e-8 || !preferInterior)
+          return b.span - a.span
+        if (Math.abs(b.inset - a.inset) < 1e-8) return 0
+        return b.inset - a.inset
+      })
     // Keep the established wide-bank search first. Package approaches can have
     // a small free pocket at an endpoint, so retry with compact, endpoint-aligned
     // banks only after every ordinary run has exhausted the original choices.
@@ -128,14 +227,15 @@ export function tuneSmoothLengths(
         // Spread substantial deficits over several lobes without turning small
         // corrections into dozens of microscopic teeth.
         const maximumTeeth = Math.floor((span * 0.9) / pitch)
-        // Compact banks spend the available run on more rounded cells, so
-        // added length fills the allocated bank without a tall sparse lobe.
-        const preferredTeeth = Math.min(
+        let preferredTeeth = Math.min(
           maximumTeeth,
-          options.packMeanders
-            ? maximumTeeth
-            : Math.max(2, Math.ceil(delta / (12 * width))),
+          Math.max(2, Math.ceil(delta / (12 * width))),
         )
+        if (options.packMeanders) {
+          preferredTeeth = maximumTeeth
+          // An isolated correction below one bend diameter needs only one lobe.
+          if (independentBank && delta <= 2 * minRadius) preferredTeeth = 1
+        }
         const counts = Array.from(
           { length: maximumTeeth },
           (_, i) => i + 1,
@@ -144,13 +244,34 @@ export function tuneSmoothLengths(
             Math.abs(a - preferredTeeth) - Math.abs(b - preferredTeeth) ||
             b - a,
         )
-        function* placements() {
+        function* placements(): Generator<{
+          teeth: number
+          fraction: number
+          position: number
+          radius?: number
+        }> {
           if (folded) {
             for (const teeth of [1, 2, 3])
               for (const fraction of [0.9, 0.65, 0.4])
                 for (const position of [0.5, 0, 1])
                   yield { teeth, fraction, position }
             return
+          }
+          // A two-width radius leaves three widths between the return arms.
+          // A square lobe adds 2πr. Without packing, leave one diameter
+          // of extra straight run on each leg to reduce the number of turns.
+          if (!compact && !pair && !t.coupledSection && preferWideReturns) {
+            const radius = Math.max(minRadius, 2 * width)
+            let lengthPerLobe = 2 * Math.PI * radius
+            if (!options.packMeanders) lengthPerLobe += 4 * radius
+            const teeth = Math.min(
+              Math.floor((0.9 * span) / (4 * radius)),
+              Math.ceil(delta / lengthPerLobe),
+            )
+            if (teeth > 1) {
+              triedWideReturn = true
+              yield { teeth, fraction: 0.9, position: 0.5, radius }
+            }
           }
           if (options.alignPeriods) {
             const projection = a.x * ux + a.y * uy
@@ -189,7 +310,12 @@ export function tuneSmoothLengths(
             }
           }
         }
-        for (const { teeth, fraction, position } of placements()) {
+        for (const {
+          teeth,
+          fraction,
+          position,
+          radius = minRadius,
+        } of placements()) {
           const w = (span * fraction) / teeth
           if (!folded && w < pitch) continue
           for (const side of [1, -1])
@@ -213,17 +339,10 @@ export function tuneSmoothLengths(
                 !folded &&
                 ++attempted > (options.maxCandidates ?? Infinity)
               ) {
-                if (options.packMeanders) return
+                if (triedWideReturn || options.packMeanders) return
                 throw Error("Smooth tuning candidate budget exhausted")
               }
-              const lobes = createLobes(
-                start,
-                end,
-                delta,
-                teeth,
-                side,
-                Math.max(width * 1.2, clearance),
-              )
+              const lobes = createLobes(start, end, delta, teeth, side, radius)
               if (
                 !lobes ||
                 (regions.length &&
@@ -244,7 +363,12 @@ export function tuneSmoothLengths(
                 continue
               if (
                 !terminalViaCopperIsClear(next) ||
-                !tuningPathIsSelfClear(next, returnSpacing)
+                !tuningPathIsSelfClear(next, returnSpacing) ||
+                !keepsPendingViaSites(
+                  bump,
+                  connection.pointsToConnect[0].layer,
+                  width,
+                )
               )
                 continue
               const candidate: Trace = {
@@ -295,10 +419,10 @@ export function tuneSmoothLengths(
       }),
   )
   const partialBanks = new Map<number, number>()
+  const tuningOrder = [...pending]
   let allowPartial = false
-  let changed = true
-  while (pending.size && changed) {
-    changed = false
+  while (pending.size) {
+    let changed = false
     for (const index of pending) {
       const connection = input.connections.find(
         (c) => c.name === traces[index].connection_name,
@@ -309,13 +433,25 @@ export function tuneSmoothLengths(
         (result[index].route[0] as Wire).width,
         [...fixed, ...result.flatMap(routeCopper)],
       )
+      const keepsPendingViaSites = options.keepPendingViaSites
+        ? createPendingViaSiteGuard({
+            input,
+            traces: result,
+            countReservedSites: options.countReservedViaSites ?? false,
+          })
+        : () => true
       let next: Trace | undefined
       if (!options.candidateScore)
-        next = candidates(result[index], scene).next().value
+        next = candidates(result[index], scene, keepsPendingViaSites).next()
+          .value
       else {
         let best = Infinity,
           evaluated = 0
-        for (const candidate of candidates(result[index], scene)) {
+        for (const candidate of candidates(
+          result[index],
+          scene,
+          keepsPendingViaSites,
+        )) {
           const score = options.candidateScore(candidate)
           if (score < best) {
             best = score
@@ -330,7 +466,12 @@ export function tuneSmoothLengths(
       // pending lane has exhausted those candidates.
       if (!next && allowPartial && (partialBanks.get(index) ?? 0) < 8) {
         for (const fraction of [0.5, 0.25]) {
-          next = candidates(result[index], scene, fraction).next().value
+          next = candidates(
+            result[index],
+            scene,
+            keepsPendingViaSites,
+            fraction,
+          ).next().value
           if (next) {
             partialBanks.set(index, (partialBanks.get(index) ?? 0) + 1)
             break
@@ -346,10 +487,16 @@ export function tuneSmoothLengths(
         pending.delete(index)
       changed = true
     }
-    if (!changed && !allowPartial) {
+    if (changed) continue
+    // A wide bank may take the only space available to the next lane. Retry
+    // the original carriers and budget before splitting any correction.
+    preferWideReturns = false
+    if (triedWideReturn) {
+      triedWideReturn = false
+    } else if (!allowPartial) {
       allowPartial = true
-      changed = true
-    } else if (!changed && !allowFolded && options.packMeanders) {
+      continue
+    } else if (!allowFolded) {
       // Preserve all ordinary and partial-bank solutions before trying folded
       // pockets. Their separate bounded budget cannot starve package tuning.
       allowFolded = true
@@ -359,7 +506,18 @@ export function tuneSmoothLengths(
       // can make a previously solved small deficit impossible to fold.
       for (const index of pending) result[index] = traces[index]
       partialBanks.clear()
-      changed = true
+      continue
+    } else if (!allowClearanceBends && canChangeBendRadius) {
+      // Last resort for crowded banks, still using the requested clearance.
+      allowClearanceBends = true
+    } else break
+    allowFolded = allowPartial = false
+    attempted = 0
+    partialBanks.clear()
+    pending.clear()
+    for (const index of tuningOrder) {
+      result[index] = traces[index]
+      pending.add(index)
     }
   }
   if (pending.size)

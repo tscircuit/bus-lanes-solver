@@ -20,7 +20,7 @@ import { tuneCoupledLengths } from "./tune-coupled-lengths"
 import { negotiateLanes } from "./negotiate-lanes"
 import { pendingPackageExits } from "./pending-lane-certificates"
 import { pairCouplingReports } from "./pair-coupling"
-import { tuningPathIsSelfClear } from "./length-tuning"
+import { routedPathIsSelfClear } from "./length-tuning"
 import {
   pairHasUnroutedNativePads,
   routeCoupledPairTopology,
@@ -37,6 +37,7 @@ import type {
   SimpleRouteJson,
   SolverOptions,
   Connection,
+  ConnectionName,
   Trace,
   Point,
   Wire,
@@ -55,18 +56,38 @@ import {
   assertLengthTargets,
   lengthConstraints,
   minimumLengthTargets,
+  hasLengthConstraints,
   pairLengthReports,
 } from "./route-lengths"
 import { busLengthReports } from "./route-lengths"
 import { spreadTuningLanes } from "./spread-tuning-lanes"
-import { tuneSmoothLengths } from "./smooth-length-tuning"
+import { matchSmoothLengths } from "./smooth-length-tuning"
+import { tuneLengthsWithDisplacement } from "./tune-lengths-with-displacement"
 import { tuneLengths } from "./length-tuning"
 import { layerColor } from "./layer-colors"
+
+/** Untimed provisional approaches retain their existing escape-retry reserve.
+ * Matching uses the work already allocated by the shared pipeline budget. */
+export function getProvisionalCarrierSearchIterations({
+  input,
+  availableIterations,
+  canNegotiateGeneratedSites,
+}: {
+  input: SimpleRouteJson
+  availableIterations: number
+  canNegotiateGeneratedSites: boolean
+}): number {
+  if (canNegotiateGeneratedSites && !hasLengthConstraints(input))
+    return Math.min(availableIterations, 12000)
+  return availableIterations
+}
+type LaneOptions = SolverOptions & { recoveredCarrierEscapes?: boolean }
+
 /** Routes on an implicit clearance-offset visibility graph in board-world mm.
  * Every step expands a geometric vertex or commits a complete lane. */
 export class BusLanesSolver extends BaseSolver {
   readonly input: SimpleRouteJson
-  readonly options: SolverOptions
+  readonly options: LaneOptions
   phase = "validate"
   failureCode: string | null = null
   traces: Trace[] = []
@@ -100,7 +121,7 @@ export class BusLanesSolver extends BaseSolver {
   }
   constructor(
     input: SimpleRouteJson,
-    options: SolverOptions = {},
+    options: LaneOptions = {},
     private readonly terminalLayers: ReadonlyMap<string, string[]> = new Map(),
   ) {
     super()
@@ -241,6 +262,32 @@ export class BusLanesSolver extends BaseSolver {
           bus.minLength > (bus.maxLength ?? Infinity))
       )
         throw Error("Invalid minimum bus length")
+    for (const bus of input.buses ?? []) {
+      if (new Set(bus.connectionNames).size !== bus.connectionNames.length)
+        throw Error("Duplicate member within a bus")
+      if (
+        bus.skewReference !== undefined &&
+        !["range", "mean", "references"].includes(bus.skewReference)
+      )
+        throw Error("Unknown bus skew reference")
+      if (bus.skewReference !== undefined && bus.maxLengthSkew === undefined)
+        throw Error("A skew reference requires a maximum skew")
+      if (bus.skewReference === "references") {
+        const references = bus.referenceConnectionNames ?? []
+        if (
+          !references.length ||
+          new Set(references).size !== references.length ||
+          bus.connectionNames.every((name) => references.includes(name)) ||
+          references.some(
+            (name) =>
+              !names.has(name) &&
+              !input.traces?.some((trace) => trace.connection_name === name),
+          )
+        )
+          throw Error("Invalid bus reference members")
+      } else if (bus.referenceConnectionNames !== undefined)
+        throw Error("Reference members require reference-relative skew")
+    }
     for (const b of input.buses ?? [])
       if (
         b.maxLengthSkew !== undefined &&
@@ -253,22 +300,32 @@ export class BusLanesSolver extends BaseSolver {
       if (
         members.length < 1 ||
         new Set(members).size !== members.length ||
-        members.some((n) => !names.has(n))
+        members.some(
+          (name) =>
+            !names.has(name) &&
+            !input.buses?.some((bus) =>
+              bus.referenceConnectionNames?.includes(name),
+            ),
+        )
       )
         throw Error("Invalid length matching members")
     }
-    const claimed = new Set<string>()
+    const busWidths = new Map<ConnectionName, number>()
     for (const b of input.buses ?? [])
       for (const name of b.connectionNames) {
         const c = input.connections.find((c) => c.name === name)
-        if (!c || claimed.has(name))
-          throw Error(`Missing or duplicated bus member ${name}`)
-        claimed.add(name)
+        if (!c) throw Error(`Missing or duplicated bus member ${name}`)
         const layer = c.pointsToConnect[0].layer
         if (b.allowedLayers && !b.allowedLayers.includes(layer))
           throw Error(`${b.busId}: forbidden layer ${layer}`)
         const width = b.traceWidth
-        if (width !== undefined) this.widths.set(name, width)
+        if (width !== undefined) {
+          const previousWidth = busWidths.get(name)
+          if (previousWidth !== undefined && previousWidth !== width)
+            throw Error("Overlapping buses request conflicting trace widths")
+          busWidths.set(name, width)
+          this.widths.set(name, width)
+        }
       }
     for (const width of this.widths.values())
       if (!Number.isFinite(width) || width <= 0 || width < input.minTraceWidth)
@@ -281,7 +338,7 @@ export class BusLanesSolver extends BaseSolver {
           b: p,
           layer: p.layer,
           radius: this.widths.get(c.name)! / 2,
-          owners: [c.name],
+          owners: [c.name, c.source_trace_id ?? c.name],
         })
     const negotiatePairs = this.useNegotiation
     const paired = new Set(
@@ -516,19 +573,20 @@ export class BusLanesSolver extends BaseSolver {
         }
       }
       this.reservePackageExits ??= backwardFacingPackageTerminals(this.input)
-      this.negotiated ??= negotiateLanes(
-        this.input,
-        this.orders[0],
-        this.fixed,
-        this.pairedTraces,
-        this.widths,
-        (pass, conflicts) => {
+      this.negotiated ??= negotiateLanes({
+        input: this.input,
+        connections: this.orders[0],
+        fixedCopper: this.fixed,
+        pairedTraces: this.pairedTraces,
+        traceWidths: this.widths,
+        reportProgress: (pass, conflicts) => {
           this.congestionPass = pass
           this.conflictingLanes = conflicts
         },
-        this.terminalLayers,
-        () => this.reservePackageExits!,
-      )
+        terminalLayers: this.terminalLayers,
+        enableTerminalReservations: () => this.reservePackageExits!,
+        analyticFallback: this.options.analyticFallback,
+      })
       const step = this.negotiated.next()
       if (!step.done) {
         this.traces = step.value
@@ -731,7 +789,12 @@ export class BusLanesSolver extends BaseSolver {
             candidate.map((t) => [t.route, t.coupledSection, t.curvedSegments]),
           )
           if (attemptedShapes.has(shapeKey)) continue
-          attemptedShapes.add(shapeKey)
+          // The default cheap probe must not suppress the full-budget fallback.
+          if (
+            !quickOriginal ||
+            this.options.originalCorridorTuningCandidates !== undefined
+          )
+            attemptedShapes.add(shapeKey)
           if (
             this.options.smoothTuning &&
             !routeAnglesAreConventional(candidate)
@@ -754,9 +817,10 @@ export class BusLanesSolver extends BaseSolver {
               // Narrow banks need more curve period/offset combinations.
               // Keep that extra bounded work local to packed candidates.
               let maxCandidates = 16384
+              if (quickOriginal) maxCandidates = 512
               if (corridor === original)
                 maxCandidates =
-                  this.options.originalCorridorTuningCandidates ?? 512
+                  this.options.originalCorridorTuningCandidates ?? maxCandidates
               else if (demandPackedCorridors.has(corridor))
                 maxCandidates = 65536
               const packMeanders =
@@ -772,7 +836,10 @@ export class BusLanesSolver extends BaseSolver {
                 },
               )
             } else {
-              this.traces = tuneSmoothLengths(input, candidate, targets, {
+              this.traces = matchSmoothLengths({
+                input,
+                traces: candidate,
+                targets,
                 packageOnlyPairTuning,
               })
             }
@@ -818,8 +885,72 @@ export class BusLanesSolver extends BaseSolver {
       this.phase = "route"
       return
     }
+    // Prefer the next carrier assignment for ordinary pairs. When an escape
+    // needed repair, changing layers can lose that handoff. Keep its pair
+    // together and give unfinished single lanes a chance to move around it.
+    const hasPairs = original.some((trace) => trace.coupledSection)
+    if (
+      this.options.smoothTuning &&
+      (!hasPairs || this.options.recoveredCarrierEscapes) &&
+      original.some((trace) => !trace.coupledSection)
+    ) {
+      try {
+        this.acceptDisplacedLayout(original)
+        return
+      } catch (e) {
+        error = e
+      }
+    }
     this.fail("length_matching_failed", String(error))
     return
+  }
+  /**
+   * Last length-matching attempt with movable neighboring lanes. The layout is
+   * validated here rather than in the `validate_output` phase, so one that
+   * misses a bound counts as one more failed matching attempt; the carrier
+   * layers it gave the connections are then taken back off the input.
+   */
+  private acceptDisplacedLayout(original: Trace[]): void {
+    const terminalLayersBefore = this.input.connections.map((connection) =>
+      connection.pointsToConnect.map((point) => point.layer),
+    )
+    try {
+      this.matchWithDisplacement(original)
+      this.validateOutput()
+    } catch (error) {
+      for (const [
+        connectionIndex,
+        connection,
+      ] of this.input.connections.entries())
+        for (const [pointIndex, point] of connection.pointsToConnect.entries())
+          point.layer = terminalLayersBefore[connectionIndex]![pointIndex]!
+      throw error
+    }
+  }
+  /** The lanes missing the most length take room from unfinished neighbors,
+   * on any carrier layer their terminals reach. Connections adopt the layer
+   * their lane ends on. */
+  private matchWithDisplacement(original: Trace[]): void {
+    const input = this.input
+    const candidate = chamferOrdinaryCorners(input, original, this.fixed)
+    const targets = minimumLengthTargets(input, candidate)
+    assertLengthTargets(input, targets)
+    this.traces = tuneLengthsWithDisplacement({
+      input,
+      traces: candidate,
+      targets,
+      terminalLayers: this.terminalLayers,
+    })
+    for (const trace of this.traces) {
+      const connection = input.connections.find(
+        (candidate) => candidate.name === trace.connection_name,
+      )!
+      for (const point of connection.pointsToConnect)
+        point.layer = (trace.route[0] as Wire).layer
+    }
+    this.traces = simplifyMatchedTraces(input, this.traces)
+    if (!routeAnglesAreConventional(this.traces))
+      throw Error("Length tuning introduced a sharp corner")
   }
   private validateOutput() {
     if (this.options.smoothTuning && !routeAnglesAreConventional(this.traces))
@@ -848,15 +979,20 @@ export class BusLanesSolver extends BaseSolver {
         throw Error("Carrier layer does not match its terminals")
       const scene = this.scene(c)
       if (
-        !tuningPathIsSelfClear(
+        !routedPathIsSelfClear(
           t.route,
           this.widths.get(c.name)! / 2 + scene.margin,
         )
       )
         throw Error("Final self-clearance violation")
+      // Connections are undirected. Both declared terminals must still be
+      // reached when a pair's private geometry view reverses its negative leg.
+      const first = t.route[0]
+      const last = t.route.at(-1)!
+      const [start, end] = c.pointsToConnect
       if (
-        distance(t.route[0], c.pointsToConnect[0]) > 1e-8 ||
-        distance(t.route.at(-1)!, c.pointsToConnect[1]) > 1e-8
+        (distance(first, start) > 1e-8 || distance(last, end) > 1e-8) &&
+        (distance(first, end) > 1e-8 || distance(last, start) > 1e-8)
       )
         throw Error("Broken lane endpoints")
       for (let i = 1; i < t.route.length; i++) {

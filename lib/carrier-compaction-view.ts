@@ -1,12 +1,31 @@
 import { distance } from "./geometry"
 import type { SimpleRouteJson, Trace, Wire } from "./types"
 
-/** Work on the longest continuous carrier run of each completed connection.
+/** Compact each planned via-to-via span or the longest continuous run.
  * The surrounding local escapes, including every via, become fixed copper.
- * Reassembly preserves route indices and annotations because compaction only
- * translates vertices; it never inserts or removes them. */
-export function carrierCompactionView(input: SimpleRouteJson, traces: Trace[]) {
+ * Reassembly adjusts annotations when refinement changes the carrier vertices. */
+export function carrierCompactionView({
+  input,
+  traces,
+  preserveEscapes = false,
+}: {
+  input: SimpleRouteJson
+  traces: Trace[]
+  preserveEscapes?: boolean
+}): {
+  input: SimpleRouteJson
+  carriers: Trace[]
+  join: (result: Trace[]) => Trace[]
+} | null {
   const runs = traces.map((trace) => {
+    // A planned escape can be longer than the bus span. Moving it after
+    // access planning can close the only way out of a neighboring pad.
+    if (preserveEscapes) {
+      const vias: number[] = []
+      for (const [index, point] of trace.route.entries())
+        if (point.route_type === "via") vias.push(index)
+      if (vias.length === 2) return { start: vias[0] + 1, end: vias[1] - 1 }
+    }
     let best = { start: 0, end: 0, length: 0 }
     let start = 0,
       span = 0
@@ -45,6 +64,25 @@ export function carrierCompactionView(input: SimpleRouteJson, traces: Trace[]) {
     carriers.map((trace) => [trace.connection_name, trace]),
   )
   if (input.connections.some((c) => !byName.has(c.name))) return null
+  // Fixed pieces need distinct IDs from the carrier and from each other.
+  const fixed = [...(input.traces ?? [])]
+  for (const [index, trace] of traces.entries()) {
+    const { start, end } = runs[index]
+    if (start > 0) {
+      fixed.push({
+        ...trace,
+        pcb_trace_id: `prefix_${trace.pcb_trace_id}`,
+        route: trace.route.slice(0, start + 1),
+      })
+    }
+    if (end < trace.route.length - 1) {
+      fixed.push({
+        ...trace,
+        pcb_trace_id: `suffix_${trace.pcb_trace_id}`,
+        route: trace.route.slice(end),
+      })
+    }
+  }
   const local: SimpleRouteJson = {
     ...input,
     connections: input.connections.map((c) => {
@@ -57,33 +95,40 @@ export function carrierCompactionView(input: SimpleRouteJson, traces: Trace[]) {
         ],
       }
     }),
-    traces: [
-      ...(input.traces ?? []),
-      ...traces.flatMap((trace, i) => {
-        const { start, end } = runs[i]
-        return [
-          ...(start
-            ? [{ ...trace, route: trace.route.slice(0, start + 1) }]
-            : []),
-          ...(end < trace.route.length - 1
-            ? [{ ...trace, route: trace.route.slice(end) }]
-            : []),
-        ]
-      }),
-    ],
+    traces: fixed,
   }
   return {
     input: local,
     carriers,
-    join: (result: Trace[]) =>
-      traces.map((trace, i) => ({
-        ...trace,
-        route: [
-          ...trace.route.slice(0, runs[i].start),
-          ...result[i].route,
-          ...trace.route.slice(runs[i].end + 1),
-        ],
-      })),
+    join: (result: Trace[]): Trace[] =>
+      traces.map((trace, i) => {
+        const { start, end } = runs[i]
+        const carrier = result[i]
+        const offset = carrier.route.length - (end - start + 1)
+        const joined: Trace = {
+          ...trace,
+          route: [
+            ...trace.route.slice(0, start),
+            ...carrier.route,
+            ...trace.route.slice(end + 1),
+          ],
+        }
+        if (trace.curvedSegments || carrier.curvedSegments) {
+          joined.curvedSegments = [
+            ...(trace.curvedSegments ?? []).filter((index) => index <= start),
+            ...(carrier.curvedSegments ?? []).map((index) => index + start),
+            ...(trace.curvedSegments ?? [])
+              .filter((index) => index > end)
+              .map((index) => index + offset),
+          ]
+        }
+        if (trace.coupledSection || carrier.coupledSection) {
+          joined.coupledSection = carrier.coupledSection?.map(
+            (index) => index + start,
+          ) as Trace["coupledSection"]
+        }
+        return joined
+      }),
   }
 }
 

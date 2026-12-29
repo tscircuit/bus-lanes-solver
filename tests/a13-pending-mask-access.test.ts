@@ -10,7 +10,7 @@ import {
   type SimpleRouteJson,
 } from "../lib"
 import { expectCompletedRouting } from "./fixtures/expect-completed-routing"
-import { getPadEscape } from "./fixtures/pad-escapes"
+import { getPadEscape } from "../lib/pad-escape"
 
 type Fixture = {
   ramByte0Request: SimpleRouteJson

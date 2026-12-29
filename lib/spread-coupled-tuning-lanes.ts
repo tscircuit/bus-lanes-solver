@@ -5,6 +5,7 @@ import { alignCoupledSectionBoundaries } from "./align-coupled-section-boundarie
 import { sharedStraightSection } from "./shared-straight-section"
 import { coalesceSharedRuns } from "./coalesce-shared-runs"
 import { interPackageTuningWindow } from "./inter-package-tuning-window"
+import { roundSharedTuningCorners } from "./round-shared-tuning-corners"
 import { offsetPath } from "./coupled-pair-routing"
 import { distance, simplify } from "./geometry"
 import { tuningPathIsSelfClear } from "./length-tuning"
@@ -62,6 +63,95 @@ function bevel(
     } else result.push(b)
   }
   return [...result, points.at(-1)!]
+}
+
+function getPairedBankTraces({
+  rails,
+  centerPath,
+  separation,
+  curvedSegments = [],
+}: {
+  rails: Trace[]
+  centerPath: Point[]
+  separation: number
+  curvedSegments?: number[]
+}): Trace[] | null {
+  const offsets = [-separation / 2, separation / 2].sort(
+    (a, b) =>
+      distance(
+        offsetPath(centerPath, a)[0],
+        rails[0].route[rails[0].coupledSection![0]],
+      ) -
+      distance(
+        offsetPath(centerPath, b)[0],
+        rails[0].route[rails[0].coupledSection![0]],
+      ),
+  )
+  const result: Trace[] = []
+  for (const [side, trace] of rails.entries()) {
+    const [start, end] = trace.coupledSection!
+    const points = offsetPath(centerPath, offsets[side])
+    if (
+      distance(points[0], trace.route[start]) > 1e-7 ||
+      distance(points.at(-1)!, trace.route[end]) > 1e-7
+    )
+      return null
+    const wire = trace.route[0] as Wire
+    const route = [
+      ...trace.route.slice(0, start),
+      ...points.map(
+        (point): Wire => ({
+          ...point,
+          route_type: "wire",
+          layer: wire.layer,
+          width: wire.width,
+        }),
+      ),
+      ...trace.route.slice(end + 1),
+    ]
+    result.push({
+      ...trace,
+      route,
+      coupledSection: [start, start + points.length - 1],
+      curvedSegments: [
+        ...remapCurvedSegments(trace, route),
+        ...curvedSegments.map((index) => start + index),
+      ].sort((a, b) => a - b),
+    })
+  }
+  return result
+}
+
+function getCoupledBankTraces({
+  input,
+  rails,
+  centerPath,
+  separation,
+  clearance,
+}: {
+  input: SimpleRouteJson
+  rails: Trace[]
+  centerPath: Point[]
+  separation: number
+  clearance: number
+}): Trace[] | null {
+  const pair = input.differentialPairs?.find((pair) =>
+    pair.connectionNames.includes(rails[0].connection_name!),
+  )
+  if (pair?.maxUncoupledLength === undefined)
+    return getPairedBankTraces({ rails, centerPath, separation })
+  const rounded = roundSharedTuningCorners({
+    points: centerPath,
+    spacing: separation,
+    width: (rails[0].route[0] as Wire).width,
+    clearance,
+  })
+  return getPairedBankTraces({
+    rails,
+    centerPath: rounded.points,
+    separation,
+    curvedSegments: rounded.curvedSegments,
+  })
 }
 
 /** Port of the reference's compact-bays/bays.py. Open ordered tuning banks
@@ -365,49 +455,18 @@ export function spreadCoupledTuningLanes(
                 })),
               })
             } else {
-              const centerPath = path.map(xy),
-                rails = channel.traces
-              const separation =
-                channel.width - (rails[0].route[0] as Wire).width
-              const offsets = [-separation / 2, separation / 2].sort(
-                (a, b) =>
-                  distance(
-                    offsetPath(centerPath, a)[0],
-                    rails[0].route[rails[0].coupledSection![0]],
-                  ) -
-                  distance(
-                    offsetPath(centerPath, b)[0],
-                    rails[0].route[rails[0].coupledSection![0]],
-                  ),
-              )
-              for (const [k, trace] of rails.entries()) {
-                const [s, e] = trace.coupledSection!,
-                  points = offsetPath(centerPath, offsets[k])
-                if (
-                  distance(points[0], trace.route[s]) > 1e-7 ||
-                  distance(points.at(-1)!, trace.route[e]) > 1e-7
-                )
-                  continue
-                replacements.push({
-                  ...trace,
-                  coupledSection: [s, s + points.length - 1],
-                  curvedSegments: remapCurvedSegments(trace, [
-                    ...trace.route.slice(0, s),
-                    ...points,
-                    ...trace.route.slice(e + 1),
-                  ]),
-                  route: [
-                    ...trace.route.slice(0, s),
-                    ...points.map((p) => ({
-                      ...p,
-                      route_type: "wire" as const,
-                      layer: (trace.route[0] as Wire).layer,
-                      width: (trace.route[0] as Wire).width,
-                    })),
-                    ...trace.route.slice(e + 1),
-                  ],
-                })
-              }
+              const rails = channel.traces
+              const railWidth = (rails[0].route[0] as Wire).width
+              const separation = channel.width - railWidth
+              const proposal = getCoupledBankTraces({
+                input,
+                rails,
+                centerPath: path.map(xy),
+                separation,
+                clearance,
+              })
+              if (!proposal) continue
+              replacements.push(...proposal)
             }
           }
         }

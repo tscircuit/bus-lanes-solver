@@ -7,7 +7,11 @@ import { reduceOrdinaryTurns } from "./reduce-ordinary-turns"
 import { signalWidth } from "./repair-bus-dogbones"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import type { Connection, SimpleRouteJson, Terminal, Trace, Via } from "./types"
-import { fixedCopper, VectorScene } from "./vector-scene"
+import { clearanceToCopper, fixedCopper, VectorScene } from "./vector-scene"
+
+/** Longest surface escape to an expanded site, in mm. Every site via and
+ * escape point therefore lies within this distance of its pad. */
+export const MAX_SITE_SURFACE_LENGTH = 2
 
 export interface ExpandedSignalSite {
   point: Terminal
@@ -27,6 +31,7 @@ interface ExpandedSignalSiteRequest {
   connection: Connection
   targetLayer: string
   allowPadEdgeSites?: boolean
+  keepAnnulusOffPad?: boolean
 }
 
 const viaHoleClearance = (input: SimpleRouteJson) =>
@@ -209,6 +214,7 @@ export function* expandedSignalSites({
   connection,
   targetLayer,
   allowPadEdgeSites = false,
+  keepAnnulusOffPad = false,
 }: ExpandedSignalSiteRequest): Generator<
   void,
   [ExpandedSignalSite[], ExpandedSignalSite[]]
@@ -264,7 +270,7 @@ export function* expandedSignalSites({
         .filter((d) => d > 1e-4),
     )
     if (!Number.isFinite(pitch)) continue
-    const surfaceLimit = Math.min(2, 2.5 * pitch)
+    const surfaceLimit = Math.min(MAX_SITE_SURFACE_LENGTH, 2.5 * pitch)
     // Sample half-pitch channels even when their clearance is narrower than
     // one raster cell. A length-limited escape stays inside this local square.
     const pitchSteps = Math.max(
@@ -313,6 +319,11 @@ export function* expandedSignalSites({
           layer: targetLayer,
         })
     }
+    const sourcePadCopper = fixedCopper({
+      ...input,
+      obstacles: [owner],
+      traces: [],
+    })
     const viaScenes = physical.map(
       (layer) =>
         new VectorScene(
@@ -344,6 +355,15 @@ export function* expandedSignalSites({
         : {}
       for (const [index, point] of candidates.entries()) {
         if (index === gridCandidateCount && ends[end].length) break
+        if (
+          input.allowViaInPad !== true &&
+          sourcePadCopper.some(
+            (padCopper) =>
+              clearanceToCopper(point, point, padCopper) <
+              (keepAnnulusOffPad ? diameter : hole) / 2 - 1e-8,
+          )
+        )
+          continue
         if (viaScenes.some((scene) => !scene.visible(point, point))) continue
         if (
           existingVias.some(

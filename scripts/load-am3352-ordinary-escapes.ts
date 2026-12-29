@@ -36,7 +36,10 @@ export function loadAm3352OrdinaryEscapes(): FlexibleSignalState {
   Object.assign(native, { allowViaInPad: false })
   delete native.allowedLayers
   allocation.buses = native.buses
-  const plans = planSharedPairCorridors(allocation, terminalLayers, true, {
+  const plans = planSharedPairCorridors({
+    input: allocation,
+    terminalLayers,
+    freshDogbones: true,
     preferPackageOnlyTuning: true,
   })
   let next = plans.next(),
@@ -45,7 +48,7 @@ export function loadAm3352OrdinaryEscapes(): FlexibleSignalState {
     while (!next.done && !next.value && steps++ < 20_000) next = plans.next()
     if (!next.value)
       throw Error("Public AM3352 fixture did not produce a joint pair seed")
-    const retained: Trace[] = next.value
+    const retained: Trace[] = next.value.traces
     const escapes = allocation.traces!.map((escape) => {
       const carrier = retained.find(
         (trace) => trace.connection_name === escape.connection_name,

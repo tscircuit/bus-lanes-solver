@@ -1,14 +1,16 @@
+import { traceLength } from "./trace-length"
 import { getCopperLayerNames } from "@tscircuit/fanout-solver"
 import { CopperConflictIndex } from "./copper-conflict-index"
 import { generatedEscapeHolesConflict } from "./expanded-signal-sites"
 import { finishSurfaceTiming } from "./finish-surface-timing"
 import { type FlexibleSignalState, signalLayers } from "./flexible-signal-state"
-import { distance, length } from "./geometry"
+import { distance } from "./geometry"
 import { joinSignalEscapes } from "./join-signal-escapes"
 import { tuningPathIsSelfClear } from "./length-tuning"
 import { routeAnglesAreConventional } from "./route-angle-validation"
 import {
   busLengthReports,
+  hasBusLengthConstraints,
   fixedRouteLength,
   pairLengthReports,
 } from "./route-lengths"
@@ -72,7 +74,9 @@ function* prepare(
       fullNative.differentialPairs?.flatMap((pair) => pair.connectionNames),
     ),
     timing = new Set([
-      ...(fullNative.buses?.flatMap((bus) => bus.connectionNames) ?? []),
+      ...(fullNative.buses
+        ?.filter(hasBusLengthConstraints)
+        .flatMap((bus) => bus.connectionNames) ?? []),
       ...paired,
     ]),
     supplied = fullNative.traces ?? [],
@@ -99,6 +103,15 @@ function* prepare(
       timing.has(connection.name),
     ),
     traces: supplied,
+    buses: fullNative.buses
+      ?.map((bus) => ({
+        ...bus,
+        connectionNames: bus.connectionNames.filter((name) => timing.has(name)),
+        lengthMatchingPaths: bus.lengthMatchingPaths?.filter((path) =>
+          timing.has(path.connectionName),
+        ),
+      }))
+      .filter((bus) => bus.connectionNames.length),
   }
   if (native.connections.length !== timing.size) return null
   if (
@@ -116,7 +129,7 @@ function* prepare(
     return null
   const input = () => ({ ...native, traces: [...supplied, ...escapes] })
   const total = (trace: Trace, owned: Trace[]) =>
-    length(joinSignalEscapes(trace, owned).route) +
+    traceLength(fullNative, joinSignalEscapes(trace, owned)) +
     fixedRouteLength(fullNative, trace.connection_name!)
   const totals = new Map(
     carriers.map((trace) => [
