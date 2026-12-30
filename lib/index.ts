@@ -13,6 +13,11 @@ export {
   SingleLayerConnectivitySolver,
   type SingleLayerConnectivityOptions,
 } from "./single-layer-connectivity-solver"
+export {
+  NegotiatedLaneSolver,
+  type NegotiatedLaneOptions,
+  type NegotiatedLaneStage,
+} from "./negotiated-lane-solver"
 export { routeCoupledCarriers, type PairPaths } from "./route-coupled-carriers"
 export {
   alignCoupledCarriers,

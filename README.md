@@ -325,6 +325,19 @@ addition to all four real AM62L captures.
 
 Future changes must be submitted through pull requests with inspected completed snapshots for every declared AM3352 sample. See [AGENTS.md](./AGENTS.md).
 
+### Negotiated routing stages
+
+`NegotiatedLaneSolver` can route two-terminal top-layer connections in explicit
+priority stages. Custom `stages` must include every requested connection exactly
+once; missing, unknown or duplicate connection names are rejected before search.
+The solver clones stage definitions, so promotions do not modify caller options.
+
+A successful stage is not a successful board: after all stages, the solver checks
+physical connectivity of every original endpoint against all generated and supplied
+copper in the original coordinate frame. Disconnected output sets `failed`, keeps
+`solved` false, and does not publish candidate traces as completed output. Callers
+must still validate copper DRC and their routing constraints before acceptance.
+
 ### Meander geometry
 
 The integrated matcher packs rounded meanders into narrow banks before trying
