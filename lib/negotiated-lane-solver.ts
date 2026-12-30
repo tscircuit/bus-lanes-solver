@@ -1,11 +1,12 @@
 import { BaseSolver } from "@tscircuit/solver-utils"
+import { validateOriginalEndpointConnectivity } from "@tscircuit/fanout-solver"
 import type { GraphicsObject } from "graphics-debug"
 import { layerColor } from "./layer-colors"
 import { routeNegotiatedLanes } from "./negotiated-lane-router"
-import type { SimpleRouteJson, Trace } from "./types"
+import type { ConnectionName, SimpleRouteJson, Trace } from "./types"
 
 export interface NegotiatedLaneStage {
-  connectionNames: string[]
+  connectionNames: ConnectionName[]
   /** Router options for this stage only (zone, viaCost, maxIters, ...). */
   options?: Record<string, unknown>
 }
@@ -70,6 +71,8 @@ export class NegotiatedLaneSolver extends BaseSolver {
     this.options = structuredClone(options)
     this.MAX_ITERATIONS = 64
     if (options.stages && !options.stages.length) throw Error("No stages")
+    const stages = this.options.stages ?? defaultStages(this.input)
+    validateStageConnectionCoverage(this.input, stages)
     if (
       input.connections.some(
         (c) =>
@@ -147,13 +150,30 @@ export class NegotiatedLaneSolver extends BaseSolver {
       ),
       ...(options.router ?? {}),
     }
-    this.stages = options.stages ?? defaultStages(input)
+    this.stages = stages
   }
 
   override _step() {
     const stage = this.stages[this.stageIndex]
     if (!stage) {
-      this.traces = this.done.flat()
+      const traces = this.done.flat()
+      const connectivity = validateOriginalEndpointConnectivity({
+        inputSrj: this.input,
+        routedSrj: {
+          ...this.input,
+          traces: [...(this.input.traces ?? []), ...traces],
+        },
+      } as Parameters<typeof validateOriginalEndpointConnectivity>[0])
+      if (
+        !connectivity.valid ||
+        connectivity.connectedConnectionCount !== this.input.connections.length
+      ) {
+        this.error =
+          "Negotiated lanes failed final endpoint connectivity validation"
+        this.failed = true
+        return
+      }
+      this.traces = traces
       this.solved = true
       return
     }
@@ -281,6 +301,39 @@ export class NegotiatedLaneSolver extends BaseSolver {
       ),
     }
   }
+}
+
+/** Explicit stages must partition the requested connections before routing. */
+function validateStageConnectionCoverage(
+  input: SimpleRouteJson,
+  stages: NegotiatedLaneStage[],
+): void {
+  const requestedConnections = new Set(
+    input.connections.map((connection) => connection.name),
+  )
+  if (requestedConnections.size !== input.connections.length)
+    throw Error("Negotiated lanes require unique connection names")
+  const stagedConnections = new Set<ConnectionName>()
+  for (const stage of stages) {
+    for (const connectionName of stage.connectionNames) {
+      if (!requestedConnections.has(connectionName))
+        throw Error(
+          `Negotiated lane stages contain unknown connection: ${connectionName}`,
+        )
+      if (stagedConnections.has(connectionName))
+        throw Error(
+          `Negotiated lane stages contain duplicate connection: ${connectionName}`,
+        )
+      stagedConnections.add(connectionName)
+    }
+  }
+  const missingConnections = input.connections.filter(
+    (connection) => !stagedConnections.has(connection.name),
+  )
+  if (missingConnections.length)
+    throw Error(
+      `Negotiated lane stages are missing connections: ${missingConnections.map((connection) => connection.name).join(", ")}`,
+    )
 }
 
 /** All differential pairs first, then every other net in one joint negotiation.
